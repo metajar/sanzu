@@ -47,7 +47,11 @@ type lookupOut struct {
 	// under any replica of the shard is covered by an Active part on a replica that answered this lookup:
 	// no committed unit of the cell can be missing from it (down, lagging or unread replicas included)
 	keeperRead, keeperOK bool
-	// for the operator (the hold's ERROR): replicas of the shard that did not answer, and the parts Keeper
+	// elsewhere: the view of another shard, where rows of the claim may lie, misses something (the same test). So
+	// while all replicas of one shard are silent, no shard stores anything: without that shard's answer "not stored"
+	// is not known. The partition's offsets could not be committed anyway: each block has rows of every shard
+	elsewhere bool
+	// for the operator (the hold's ERROR): replicas that did not answer, and the parts Keeper
 	// lists that no answering replica covers (keeper read only)
 	silent   []string
 	blockers []KeeperPart
@@ -113,6 +117,25 @@ func (s *Sink) lookup(ctx context.Context, ci claimInfo, rem []*item) (lookupOut
 // lookupK: with keeper, Keeper's list of the shard's committed parts is read first (BEFORE the lookup: a
 // part committed after it was listed is the lookup's to see, or a later unit's), then lookupOut.keeperOK.
 func (s *Sink) lookupK(ctx context.Context, ci claimInfo, rem []*item, keeper bool) (lookupOut, error) {
+	// A row can lie on another shard than its own: the shard count or a weight changed after it was stored. So "not
+	// stored" needs the same completeness there (out.elsewhere); units and gens stay the claim's shard's business.
+	topo := s.topology()
+	others := map[int]KeeperView{} // of other shards with a silent replica: Keeper's list, read before the lookup too
+	for sh := range topo.Replicas {
+		if sh == ci.shard || ci.shard >= len(topo.Replicas) || !s.shardSilent(sh) {
+			continue
+		}
+		err := s.withRetry(ctx, ci.partition, "keeper_parts", func(ctx context.Context) error {
+			v, ok, e := s.be.KeeperParts(ctx, ci.day, sh)
+			if e == nil && ok {
+				others[sh] = v
+			}
+			return e
+		})
+		if err != nil {
+			return lookupOut{}, err
+		}
+	}
 	var kview KeeperView
 	kread := false
 	keeper = keeper || s.shardSilent(ci.shard) // a shard with a silent replica: Keeper decides completeness
@@ -157,7 +180,6 @@ func (s *Sink) lookupK(ctx context.Context, ci claimInfo, rem []*item, keeper bo
 		answered[r] = true
 	}
 	out.answered = answered
-	topo := s.topology()
 	out.anyAnswered = len(answered) > 0
 	if ci.shard < len(topo.Replicas) {
 		out.anyAnswered = false
@@ -188,24 +210,47 @@ func (s *Sink) lookupK(ctx context.Context, ci claimInfo, rem []*item, keeper bo
 		// A shard none of whose replicas answered is unknown, not empty: whoever listed Keeper's parts for it
 		// (no replica, or one that stopped answering) vouches for nothing.
 		out.keeperRead = true
-		out.keeperOK = out.anyAnswered && len(kview.Replicas) > 0
-		for _, kp := range kview.Parts {
-			covered := false
-			for _, r := range kp.CoveredOn {
-				covered = covered || answered[r]
-			}
-			if !covered {
-				out.keeperOK = false
-				out.blockers = append(out.blockers, kp)
-			}
-		}
+		out.blockers = notCovered(kview, answered)
+		out.keeperOK = out.anyAnswered && len(kview.Replicas) > 0 && len(out.blockers) == 0
 	}
 	// while a replica of the shard is silent, its lookups read Keeper first (to tell a dropped replica
 	// from a down one); a lookup every replica answered ends that
 	s.setShardSilent(ci.shard, len(out.silent) > 0 || len(out.dropped) > 0)
+	for sh, reps := range topo.Replicas {
+		if sh == ci.shard || ci.shard >= len(topo.Replicas) {
+			continue
+		}
+		var silent []string
+		for _, r := range reps {
+			if !answered[r] {
+				silent = append(silent, r)
+			}
+		}
+		s.setShardSilent(sh, len(silent) > 0)
+		if len(silent) == 0 {
+			continue
+		}
+		v, read := others[sh]
+		blockers := notCovered(v, answered)
+		if !read || len(silent) == len(reps) || len(v.Replicas) == 0 || len(blockers) > 0 {
+			out.elsewhere = true
+			out.silent = append(out.silent, silent...)
+			out.blockers = append(out.blockers, blockers...)
+		}
+	}
 	out.rawUnits = res.Units
 	out.gen, out.genFrom, out.genWhy = s.generation(res.Gens)
 	return out, nil
+}
+
+// notCovered: the parts Keeper lists that no replica that answered covers.
+func notCovered(v KeeperView, answered map[string]bool) (out []KeeperPart) {
+	for _, kp := range v.Parts {
+		if !slices.ContainsFunc(kp.CoveredOn, func(r string) bool { return answered[r] }) {
+			out = append(out, kp)
+		}
+	}
+	return out
 }
 
 // generation (R1) returns the highest generation the replicas show, from when on it could be used (the earliest
@@ -270,10 +315,19 @@ type sentRow struct {
 type confirmation struct {
 	hits     map[int64]bool // the rows that are stored
 	vanished []int64        // hits the detail query did not find
-	openOnly []int64        // hits it found only in parts without evidence (unconfirmed)
-	complete bool           // every replica of the shard that answered the lookup answered it too
+	openOnly []int64        // hits it found only in parts without evidence (unconfirmed, elsewhere)
+	complete bool           // every replica that answered the lookup answered it too
 	ours     map[int64]bool // those of hits that are stored under a unit this claim got an OK for
-	young    []string       // parts of hits that are not ours, young enough to heal
+	// young: per shard, the parts of hits that are not ours, young enough to heal
+	young map[int][]string
+	// elsewhere: parts on other shards that hold rows of the claim without evidence that they are committed. No
+	// token of the claim fences them: it waits until they are committed or gone
+	elsewhere []string
+	// unplaced: replicas in no shard of the topology that hold rows of the claim (the sink's topology is out of date):
+	// neither stored nor missing
+	unplaced []string
+	// awaited: the rows that are only in such parts (elsewhere, unplaced)
+	awaited []int64
 	// unconfirmed: the parts that hold rows of the claim without evidence that they are committed
 	unconfirmed []string
 	// stale: those of them older than ConfirmAge (see confirm)
@@ -286,6 +340,8 @@ type confirmation struct {
 // replica, which stays while Keeper is away and is detached once it is back. A part
 // older than ConfirmAge without evidence is stale: the claim waits until it is
 // listed or gone, because its token may no longer fence the rows.
+// A committed copy on any shard counts: the shard count or a weight may have changed since the row was stored. Part
+// names repeat across shards (20261209_0_0_0 exists on each), so the evidence is kept by shard and part name.
 // sent: what INSERTs of this claim returned OK for.
 func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookupOut, sent map[sentRow]bool) (cf confirmation, err error) {
 	hits := lk.hits
@@ -317,40 +373,48 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 	if err != nil {
 		return cf, err
 	}
-	// Part names repeat per shard (20261209_0_0_0 exists on every shard), so only the claim's own
-	// shard's replicas may count: a same-named part elsewhere is another part, and must neither make a
-	// part look present on two replicas nor stand in for a part that vanished.
-	var shardHosts []string
-	if topo := s.topology(); ci.shard < len(topo.Replicas) {
-		shardHosts = topo.Replicas[ci.shard]
+	type shardPart struct {
+		shard int
+		part  string
 	}
-	if len(shardHosts) > 0 {
-		mine := parts[:0:0]
-		for _, ph := range parts {
-			if contains(shardHosts, ph.Replica) {
-				mine = append(mine, ph)
-			}
+	topo := s.topology()
+	known := len(myHostsOf(topo, ci.shard)) > 0 // else no replica is known: everything is the claim's shard
+	shardOf := map[string]int{}
+	for sh, reps := range topo.Replicas {
+		for _, r := range reps {
+			shardOf[r] = sh
 		}
-		parts = mine
+	}
+	// keyOf: ok is false for a replica of no known shard
+	keyOf := func(ph PartHit) (k shardPart, ok bool) {
+		if !known {
+			return shardPart{ci.shard, ph.Part}, true
+		}
+		sh, ok := shardOf[ph.Replica]
+		return shardPart{sh, ph.Part}, ok
 	}
 	cf.complete = true
 	ans := map[string]bool{}
 	for _, r := range answered {
 		ans[r] = true
 	}
-	if topo := s.topology(); ci.shard < len(topo.Replicas) {
-		for _, r := range topo.Replicas[ci.shard] {
+	if known {
+		for r := range shardOf {
 			if !ans[r] && lk.answered[r] { // one silent already then is the lookup's to judge (Keeper, dropped)
 				cf.complete = false
 			}
 		}
 	}
-	replicas := map[string]map[string]bool{} // part -> replicas holding it
+	replicas := map[shardPart]map[string]bool{} // part -> replicas holding it
 	for _, ph := range parts {
-		if replicas[ph.Part] == nil {
-			replicas[ph.Part] = map[string]bool{}
+		k, ok := keyOf(ph)
+		if !ok {
+			continue
 		}
-		replicas[ph.Part][ph.Replica] = true
+		if replicas[k] == nil {
+			replicas[k] = map[string]bool{}
+		}
+		replicas[k][ph.Replica] = true
 	}
 	wantTime := map[int64]int64{}
 	for _, it := range rem {
@@ -364,41 +428,64 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 	provenSet := map[string]bool{}
 	var provenParts []string
 	defer func() { s.addProven(ci, provenParts) }()
-	youngSet := map[string]bool{}
-	open := map[int64][]string{} // rows found in parts without evidence
-	old := map[string]bool{}     // of those parts, the ones older than ConfirmAge
+	youngSet := map[shardPart]bool{}
+	cf.young = map[int][]string{}
+	open := map[int64][]shardPart{} // rows found in parts without evidence
+	old := map[shardPart]bool{}     // of those parts, the ones older than ConfirmAge
 	found := map[int64]bool{}
+	strange := map[int64]string{} // rows on a replica of no known shard
 	for _, ph := range parts {
 		if ph.Time != wantTime[ph.Offset] {
 			continue // another row: it says nothing about the claim's, whose part this answer may miss
 		}
+		k, ok := keyOf(ph)
+		if !ok {
+			strange[ph.Offset] = ph.Replica
+			continue
+		}
+		mine := k.shard == ci.shard
 		found[ph.Offset] = true
-		if len(replicas[ph.Part]) >= 2 || ph.InKeeper || s.cfg.Variant.AgeIsEvidence && ph.Age >= s.cfg.ConfirmAge {
+		if len(replicas[k]) >= 2 || ph.InKeeper || s.cfg.Variant.AgeIsEvidence && ph.Age >= s.cfg.ConfirmAge {
 			out[ph.Offset] = true
-			ours := sent[sentRow{ph.Offset, ph.Gen, ph.Unit}]
+			ours := mine && sent[sentRow{ph.Offset, ph.Gen, ph.Unit}] // units of another shard are numbered apart
 			if ours {
 				cf.ours[ph.Offset] = true
 			}
-			if !ci.plain && len(shardHosts) > 0 && !provenSet[ph.Part] {
+			if !ci.plain && known && mine && !provenSet[ph.Part] {
 				provenSet[ph.Part] = true
 				provenParts = append(provenParts, ph.Part)
 			}
-			if !ours && ph.Age-took < s.cfg.IdenticalRetryTimeout && !youngSet[ph.Part] &&
-				(len(shardHosts) == 0 || contains(shardHosts, ph.Replica)) { // part names repeat across shards
-				youngSet[ph.Part] = true
-				cf.young = append(cf.young, ph.Part)
+			if !ours && ph.Age-took < s.cfg.IdenticalRetryTimeout && !youngSet[k] {
+				youngSet[k] = true
+				cf.young[k.shard] = append(cf.young[k.shard], ph.Part)
 			}
 		} else {
-			open[ph.Offset] = append(open[ph.Offset], ph.Part)
-			old[ph.Part] = old[ph.Part] || ph.Age >= s.cfg.ConfirmAge
+			open[ph.Offset] = append(open[ph.Offset], k)
+			old[k] = old[k] || ph.Age >= s.cfg.ConfirmAge
+		}
+	}
+	await := map[int64]bool{}
+	for o, r := range strange {
+		if !out[o] {
+			await[o] = true
+			if !contains(cf.unplaced, r) {
+				cf.unplaced = append(cf.unplaced, r)
+			}
 		}
 	}
 	for o, ps := range open {
-		for _, p := range ps {
-			if !out[o] && !contains(cf.unconfirmed, p) {
-				cf.unconfirmed = append(cf.unconfirmed, p)
-				if old[p] {
-					cf.stale = append(cf.stale, p)
+		for _, k := range ps {
+			switch {
+			case out[o]:
+			case k.shard != ci.shard:
+				await[o] = true
+				if !contains(cf.elsewhere, k.part) {
+					cf.elsewhere = append(cf.elsewhere, k.part)
+				}
+			case !contains(cf.unconfirmed, k.part):
+				cf.unconfirmed = append(cf.unconfirmed, k.part)
+				if old[k] {
+					cf.stale = append(cf.stale, k.part)
 				}
 			}
 		}
@@ -407,12 +494,14 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 	// part), or its only holder went silent in between. Not knowing which, the caller waits.
 	for _, o := range hitOffs {
 		switch {
+		case await[o]:
 		case !found[o]:
 			cf.vanished = append(cf.vanished, o)
 		case !out[o]:
 			cf.openOnly = append(cf.openOnly, o)
 		}
 	}
+	cf.awaited = slices.Sorted(maps.Keys(await))
 	cf.hits = out
 	return cf, nil
 }
@@ -441,6 +530,7 @@ func (s *Sink) tokenFor(ci claimInfo, rem []*item, gen uint32, n int) string {
 func (s *Sink) sendIdentical(ctx context.Context, ci claimInfo, req InsertRequest, lookedUpAt time.Time, qids *[]string) (sendOutcome, error) {
 	start := s.cfg.Now()
 	b := s.cfg.BackoffInitial
+	rows := rowSetOf(req.Rows)
 	first := true
 	for {
 		rel, err := s.slot(ctx)
@@ -453,7 +543,7 @@ func (s *Sink) sendIdentical(ctx context.Context, ci claimInfo, req InsertReques
 		}
 		first = false
 		t0 := s.cfg.Now()
-		req.QueryID = s.newQueryID()
+		req.QueryID = s.newQueryID(rows)
 		if qids != nil {
 			*qids = append(*qids, req.QueryID)
 		}
@@ -497,14 +587,20 @@ func (s *Sink) sendIdentical(ctx context.Context, ci claimInfo, req InsertReques
 	}
 }
 
+// fetchesPending: on any shard, for a row may lie on another than its own.
 func (s *Sink) fetchesPending(ctx context.Context, ci claimInfo) (bool, error) {
 	var pend bool
-	err := s.withRetry(ctx, ci.partition, "replication_queue", func(ctx context.Context) error {
-		var e error
-		pend, e = s.be.FetchesPending(ctx, ci.day, ci.shard)
-		return e
-	})
-	return pend, err
+	for sh := range max(len(s.topology().Replicas), ci.shard+1) {
+		err := s.withRetry(ctx, ci.partition, "replication_queue", func(ctx context.Context) error {
+			var e error
+			pend, e = s.be.FetchesPending(ctx, ci.day, sh)
+			return e
+		})
+		if err != nil || pend {
+			return pend, err
+		}
+	}
+	return false, nil
 }
 
 func without(items []*item, drop map[int64]bool) []*item {
@@ -535,10 +631,12 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		idx         int    // unit index of the next INSERT (from the last lookup)
 		gen         uint32 // the generation the last lookup returned
 		healDone    = map[string]bool{}
+		awaited     = map[int64]bool{}     // rows that showed only on another shard without evidence, or on an unknown replica
 		unitless    = map[string]bool{}    // parts without units that held unconfirmed hits (see disagree)
 		vanishSince map[int64]time.Time    // per row: its hit has been invisible with a complete view since
 		vanishUnits map[uint32][]unitRange // the cell's units at the last lookup with such a hit
 		vanishCount []unitRange            // those of them that counted
+		gaveUp      []InsertRequest        // the INSERTs that unverified is about, one per token
 		unverified  bool                   // gave up an identical retry: a rollup may be short if rows turn out stored
 		wantKeeper  bool                   // read Keeper's committed parts before each lookup
 		needKeeper  bool                   // send only on Keeper's word (an identical retry was given up)
@@ -624,6 +722,13 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			}
 			continue
 		}
+		// A row that was waited for and no longer shows may be missing from this one answer only: it counts as a hit that
+		// the detail query has to find, and settles like any other if it does not.
+		for _, it := range rem {
+			if awaited[it.row.Offset] {
+				lk.hits[it.row.Offset] = true
+			}
+		}
 		hits := lk.hits
 		var unconfirmed, stale []string
 		var ours map[int64]bool
@@ -636,8 +741,17 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			if err != nil {
 				return nil, err
 			}
-			if len(cf.young) > 0 {
-				if err := s.healStored(ctx, ci, rem, cf.young, gen, healDone, seenAt); err != nil {
+			for _, sh := range slices.Sorted(maps.Keys(cf.young)) {
+				on := ci // the shard that holds the parts: their logs, rows and deduplication records are there
+				on.shard = sh
+				var parts []string
+				for _, p := range cf.young[sh] { // once: a claim that has to wait sees them again at every lookup
+					if k := fmt.Sprintf("asked:%d:%s", sh, p); !healDone[k] {
+						healDone[k] = true
+						parts = append(parts, p)
+					}
+				}
+				if err := s.healStored(ctx, on, rem, parts, gen, healDone, seenAt); err != nil {
 					return nil, err
 				}
 			}
@@ -647,6 +761,17 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				lk.complete, lk.keeperOK = false, false
 			}
 			s.cfg.Log.Debug("confirm", "p", ci.partition, "confirmed", len(cf.hits), "vanished", len(cf.vanished))
+			if why := s.awaitText(cf); why != "" {
+				// before any settle: while it shows, such a row is never settled away
+				for _, o := range cf.awaited {
+					awaited[o] = true
+				}
+				vanishSince = nil
+				if err := hold(ReasonVisibility, why, lk); err != nil {
+					return nil, err
+				}
+				continue
+			}
 			hits, ours, unconfirmed, stale = cf.hits, cf.ours, cf.unconfirmed, cf.stale
 			// A row that shows only in a part without evidence may be committed in another part, which this one answer
 			// misses: "not stored" needs the same proof as for a vanished one. With a stale part the claim waits anyway.
@@ -732,6 +857,9 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 					s.cfg.Log.Warn("a lookup hit stayed invisible with every replica answering and nothing queued: another row holds this identity (or its part is gone); the claim's own row is treated as not stored", "partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "offsets", cf.vanished)
 				}
 				vanishSince = nil
+				for _, o := range unseen {
+					delete(awaited, o)
+				}
 			}
 		}
 		progress := len(hits) > 0
@@ -749,8 +877,11 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			m.Rows("inserted", ins)
 			m.Rows("already_stored", already)
 			if unverified {
-				m.RollupsUnverified(1)
-				unverified = false
+				for _, r := range gaveUp {
+					s.countUnverified(ci, "rows of an INSERT whose outcome stayed unknown are stored; its rollups may be short",
+						unverifiedGaveUp, "the INSERT was not repeated until it returned OK", r.Token, rowTimes(r.Rows), "rows", len(r.Rows))
+				}
+				unverified, gaveUp = false, nil
 			}
 			rem = without(rem, hits)
 			noProg, tried, askQIDs = 0, nil, nil
@@ -898,7 +1029,10 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		case sendStale:
 		case sendGaveUp:
 			unverified = !s.cfg.Variant.NoIdenticalRetry // the broken variant does not even notice
-			needKeeper = unverified                      // its record may be gone: only a view that misses nothing may send again
+			if unverified && !slices.ContainsFunc(gaveUp, func(r InsertRequest) bool { return r.Token == req.Token }) {
+				gaveUp = append(gaveUp, req)
+			}
+			needKeeper = unverified // its record may be gone: only a view that misses nothing may send again
 		case sendDataErr:
 			// a data error may come from a materialized view after the raw part committed
 			stored, serr := s.storedAfterError(ctx, ci, rem)
@@ -906,7 +1040,8 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				return nil, serr
 			}
 			if len(stored) > 0 {
-				m.RollupsUnverified(1)
+				s.countUnverified(ci, "rows are stored although their INSERT failed for its data in a materialized view; their rollups may be short",
+					unverifiedDataError, "a materialized view rejected the data", req.Token, rowTimes(req.Rows), "rows", len(req.Rows), "stored", len(stored))
 				m.Rows("inserted", len(stored))
 				rem = without(rem, stored)
 				continue
@@ -990,11 +1125,31 @@ func (s *Sink) resolvePlain(ctx context.Context, ci claimInfo, rem []*item) ([]f
 	}
 }
 
+// awaitText: why a claim has to wait for rows that show where nothing tells whether they are stored ("": it does not).
+// For a replica of no known shard the topology is read again.
+func (s *Sink) awaitText(cf confirmation) string {
+	var why []string
+	if len(cf.unplaced) > 0 {
+		sort.Strings(cf.unplaced)
+		s.refreshTopology()
+		why = append(why, "rows of the claim are on a replica that the sink knows in no shard (the cluster definition has changed): "+strings.Join(cf.unplaced, ","))
+	}
+	if len(cf.elsewhere) > 0 {
+		sort.Strings(cf.elsewhere)
+		why = append(why, "rows of the claim are in a part on another shard (the shards or their weights were changed) that is on one replica only and not listed in Keeper: ClickHouse lists, drops or detaches it: "+strings.Join(cf.elsewhere, ","))
+	}
+	return strings.Join(why, "; ")
+}
+
 // evidence (R2): what the lookup did not find is not there. Keeper's list decides when it was read (every
-// committed part is covered by a replica that answered), else every replica of the shard must have answered.
+// committed part is covered by a replica that answered), else every replica of the shard must have answered. The
+// same holds for every other shard, where a row may lie since a change of the shards.
 func (s *Sink) evidence(lk lookupOut, needKeeper bool) bool {
 	if s.cfg.Variant.SilentIsEmpty && !lk.anyAnswered {
 		return true
+	}
+	if lk.elsewhere {
+		return false
 	}
 	if lk.keeperRead {
 		return lk.keeperOK
@@ -1038,6 +1193,7 @@ func rowsOf(items []*item) []*Row {
 func (s *Sink) storedAfterError(ctx context.Context, ci claimInfo, rem []*item) (map[int64]bool, error) {
 	b := s.cfg.BackoffInitial
 	missed := false // the last answer, with a complete view, did not find the hits
+	waited := false // rows showed where nothing tells whether they are stored (awaitText): no single answer clears them
 	for {
 		lk, err := s.lookup(ctx, ci, rem)
 		if err != nil {
@@ -1048,13 +1204,21 @@ func (s *Sink) storedAfterError(ctx context.Context, ci claimInfo, rem []*item) 
 				return lk.hits, nil
 			}
 			cf, err := s.confirm(ctx, ci, rem, lk, nil)
-			none := err == nil && len(cf.hits) == 0 && cf.complete && s.evidence(lk, false)
+			none := err == nil && len(cf.hits) == 0 && len(cf.awaited) == 0 && cf.complete && s.evidence(lk, false)
+			if err == nil && s.awaitText(cf) != "" {
+				waited = true
+			}
 			if err != nil || len(cf.hits) > 0 || none && missed {
 				return cf.hits, err
 			}
 			missed = none
 		} else if s.evidence(lk, false) {
-			return nil, nil
+			if !waited || missed {
+				return nil, nil
+			}
+			missed = true
+		} else {
+			missed = false
 		}
 		s.setBlocked(ci.partition, ReasonVisibility)
 		if err := s.sleep(ctx, b); err != nil {

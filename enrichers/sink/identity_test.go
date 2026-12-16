@@ -29,6 +29,8 @@ type podCH struct {
 	// KeeperParts: Keeper's parts per shard (1-based) and Keeper replica name, Active parts per hostName()
 	zkParts map[int]map[string][]string
 	active  map[string][]string
+	// afterDetail runs after the detail query's answer (mu held)
+	afterDetail func()
 }
 
 type pod struct {
@@ -155,7 +157,12 @@ func (f *podCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					write(map[string]any{"h": h, "part": podPart, "o": o, "t": 1765000000})
 				}
 			}
+			write(map[string]any{"h": h, "part": "", "o": 0, "t": 0})
 		})
+		withGhost()
+		if f.afterDetail != nil {
+			f.afterDetail()
+		}
 	case strings.Contains(q, "_block_number"):
 		write(map[string]any{"o": 10, "t": 1765000000, "p": 3})
 	case strings.Contains(q, "system.parts"):
@@ -220,6 +227,26 @@ var (
 	allServices = []string{"chi-x-0-0", "chi-x-0-1", "chi-x-1-0", "chi-x-1-1"}
 	podQuery    = LookupQuery{Partition: 3, Day: 20261210, Offsets: []int64{10, 11}, Times: []int64{1765000000, 1765000000}}
 )
+
+// A replica that the detail query skipped and that is back for the next query did not answer for its rows.
+func TestDetailNamesOnlyReplicasItsRowsCameFrom(t *testing.T) {
+	f := newPodCH()
+	b := checked(t, f)
+	f.set(func() {
+		f.pods[1].down = true
+		f.afterDetail = func() { f.pods[1].down = false }
+	})
+	for _, q := range []LookupQuery{podQuery, {Partition: 3, Day: 20261210, Offsets: []int64{99}, Times: []int64{1765000000}}} { // with and without hits
+		f.set(func() { f.pods[1].down = true })
+		_, answered, err := b.Detail(context.Background(), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"chi-x-0-0", "chi-x-1-0", "chi-x-1-1"}; !slices.Equal(answered, want) {
+			t.Errorf("offsets %v: answered %v, want %v", q.Offsets, answered, want)
+		}
+	}
+}
 
 // Lookup and Detail speak system.clusters names, the names of Topology.Replicas.
 func TestPodHostNamesAreTranslated(t *testing.T) {

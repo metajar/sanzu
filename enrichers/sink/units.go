@@ -271,9 +271,9 @@ func (s *Sink) unitOKNext(ci claimInfo, gen uint32) int {
 	return cs.okNext
 }
 
-// newQueryID names one INSERT attempt (InsertCreated finds it in system.part_log).
-func (s *Sink) newQueryID() string {
-	return fmt.Sprintf("sanzu-sink-%s-%d", s.qidPrefix, s.qidSeq.Add(1))
+// newQueryID names one INSERT attempt with these rows (queryid.go; InsertCreated finds it in system.part_log).
+func (s *Sink) newQueryID(rows RowSet) string {
+	return QueryID{Process: s.qidPrefix, Seq: s.qidSeq.Add(1), Weights: LayoutWeights(s.topology()), Rows: rows}.String()
 }
 
 func randomHex(n int) string {
