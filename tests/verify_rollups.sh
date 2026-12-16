@@ -45,6 +45,7 @@ case "$*" in
       *view*)
         n=$(cat "$COUNT"); echo $((n + 1)) >"$COUNT"
         if [ "$n" = 0 ]; then printf '%b' "$ANSWER1"; else printf '%b' "$ANSWER2"; fi ;;
+      *"formatDateTime(toDateTime("*) echo "hour $(echo "$sql" | sed 's/.*toDateTime(\([0-9]*\)).*/\1/')" ;;
       *"SELECT host_name"*) printf "${HOSTS:-ch-1\nch-2\n}" ;;
       # the hours given are 1800000000 .. +2 h; now is 5 h, the 6-day limit NOTBEFORE
       *timezone*) printf '%s\t%s\t1800018000\t%s\tUTC\n' "${FIRST:-1800000000}" "${END:-1800007200}" "${NOTBEFORE:-1799500000}" ;;
@@ -110,7 +111,13 @@ SH2
         has "Only the sketches differ" "sketch ($m)"
         t 0 "gone at the second look ($m)" "$ADD$OK" "$OK" $m --from "$F" --to "$T"
         t 5 "still changing ($m)" "$ADD$OK" "$SK$OK" $m --from "$F" --to "$T"
-        t 5 "no rows at all ($m)" "$NONE" "$NONE" $m --from "$F" --to "$T"
+        # an hour without any row is never OK, also when another hour has rows, and it is named
+        t 4 "no rows at all ($m)" "$NONE" "$NONE" $m --from "$F" --to "$T"; has "hour 1800000000" "no rows ($m)"; has "hour 1800003600" "no rows ($m)"
+        ! grep -q "OK:" "$tmp/err" || fail "no rows at all ($m): it says OK"
+        t 4 "the second hour is empty ($m)" "$OK" "$NONE" $m --from "$F" --to "$T"; has "hour 1800003600" "second empty ($m)"
+        ! grep -q "hour 1800000000" "$tmp/err" || fail "an hour with rows is called empty ($m)"
+        t 4 "the first hour is empty ($m)" "$NONE" "$OK" $m --from "$F" --to "$T"; has "hour 1800000000" "first empty ($m)"
+        t 0 "rows on one shard only ($m)" '#\tch-1\t10\t7\t0\t0\t0\n#\tch-2\t0\t0\t0\t0\t0\n' "$OK" $m --from "$F" --to "$T"
         t 5 "one replica answers ($m)" '#\tch-1\t10\t7\t0\t0\t0\n' "$OK" $m --from "$F" --to "$T"
         for DOWN in system.clusters timezone view; do export DOWN; t 5 "$DOWN fails ($m)" "$OK" "$OK" $m --from "$F" --to "$T"; done; unset DOWN
         END=1800000000; export END; t 2 "empty range ($m)" "$OK" "$OK" $m --from "$F" --to "$F"; unset END
