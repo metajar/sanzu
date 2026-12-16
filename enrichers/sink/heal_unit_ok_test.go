@@ -59,7 +59,7 @@ func TestHealedUnitIsNotUsedAgain(t *testing.T) {
 		}
 		s.Close()
 		<-run.done
-		if l := strings.Join(lc.recs, "\n"); !strings.Contains(l, "this process used units 1..1") {
+		if l := strings.Join(lc.lines(), "\n"); !strings.Contains(l, "this process used units 1..1") {
 			t.Errorf("no line names the used units:\n%s", l)
 		}
 	}

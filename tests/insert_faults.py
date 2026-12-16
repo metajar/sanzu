@@ -56,7 +56,8 @@ each record's partition and offset, and compared with the stored IDs, ID by ID. 
   empty-server  (one shard) clickhouse-02 is killed and comes back with empty volumes while Keeper still lists it. The
                 operator's way out with the shipped scripts: raise_generation.sh --dropped-replica must refuse (5) and print one
                 SYSTEM DROP REPLICA per missing table; those are run, then rebuild_tables.sh and a raise without the flag.
-                Everything was on both servers before the kill, so nothing may be lost. Only when FAULTS names it
+                Everything was on both servers before the kill, so nothing may be lost. Only when FAULTS names it,
+                and only if DESTROY_SERVER_OF names the project of a stack that was started from this source tree
   shard-down    (SANZU_SHARDS=2 only, else skipped) both replicas of shard 2 stopped for SHARD_DOWN_S while records
                 for both shards are produced: shard 2's records hold with no timeout, shard 1 goes on
 
@@ -2673,6 +2674,39 @@ REBUILD = os.path.join(ROOT, "clickhouse", "rebuild_tables.sh")
 SEVEN = tuple("%s_local" % t for t in DEDUP_TABLES) + ("sink_generation",)  # the replicated tables the scripts speak of
 
 
+def why_not_destroy(project, allowed, tree, labels, volumes):
+    """Why EMPTY_SERVER and its volumes may not be destroyed, or None. The harness does not start the stack, so whoever did
+    must name it (allowed: DESTROY_SERVER_OF), and the container must have been started from this source tree. labels: the
+    container's; volumes: {name: labels} of all its named volumes."""
+    key = "com.docker.compose."
+    if not project or project == "docker":
+        return "the project must have a name of its own (COMPOSE_PROJECT_NAME in the env file), not %r" % project
+    if allowed != project:
+        return "DESTROY_SERVER_OF must name the project %r, it is %r" % (project, allowed)
+    if (labels.get(key + "project"), labels.get(key + "service")) != (project, EMPTY_SERVER):
+        return "the container is %s of project %s" % (labels.get(key + "service"), labels.get(key + "project"))
+    if os.path.realpath(labels.get(key + "project.working_dir") or "/") != os.path.realpath(os.path.join(tree, "deploy/docker")):
+        return "the stack was started from %s, not from this tree" % labels.get(key + "project.working_dir")
+    want = {"%s_%s-%s" % (project, EMPTY_SERVER, v) for v in ("data", "cold")}
+    if set(volumes) != want or any((l or {}).get(key + "project") != project for l in volumes.values()):
+        return "its volumes are %s, want %s of this project" % (sorted(volumes), sorted(want))
+
+
+def server_to_destroy():
+    """(container, volumes) of EMPTY_SERVER, or Fail: asked before the first record and again right before the kill."""
+    project, cid, labels, volumes = ENV.get("COMPOSE_PROJECT_NAME"), None, {}, {}
+    if project and project != "docker" and os.environ.get("DESTROY_SERVER_OF") == project:
+        cid = container(EMPTY_SERVER)
+        c = json.loads(run(["docker", "inspect", cid]))[0]
+        labels = c["Config"]["Labels"] or {}
+        volumes = {v["Name"]: v["Labels"] for m in c["Mounts"] if m["Type"] == "volume"
+                   for v in json.loads(run(["docker", "volume", "inspect", m["Name"]]))}
+    why = why_not_destroy(project, os.environ.get("DESTROY_SERVER_OF"), ROOT, labels, volumes)
+    if why:
+        raise Fail("empty-server: refused, nothing done: %s" % why)
+    return cid, sorted(volumes)
+
+
 def drop_commands(text):
     """[(server to run it on, replica name, table)] of the SYSTEM DROP REPLICA lines that raise_generation.sh prints."""
     return re.findall(r"^\s*on (\S+): SYSTEM DROP REPLICA '([^']+)' FROM TABLE sanzu\.(\w+)\s*$", text, re.M)
@@ -2716,10 +2750,10 @@ def fault_empty_server(ds, info):
         info["stored_at_fault"] = ds.stored()
         shard = ch("SELECT getMacro('shard')").strip()
         before = int(ch("SELECT count() FROM sanzu.flows_local"))
-        cid = container(EMPTY_SERVER)
+        cid, volumes = server_to_destroy()
         run(["docker", "kill", cid])
         run(["docker", "rm", "-f", cid])
-        run(["docker", "volume", "rm"] + ["%s_%s-%s" % (prefix(), EMPTY_SERVER, v) for v in ("data", "cold")])
+        run(["docker", "volume", "rm"] + volumes)
         run(COMPOSE + ["up", "-d", "--no-deps", "--no-build", EMPTY_SERVER], timeout=180)
         wait_healthy(EMPTY_SERVER)
         left = sorted(tables() & set(SEVEN))
@@ -5086,6 +5120,8 @@ def main(definitions):
         raise Fail("unknown FAULTS %s (known: %s)" % (unknown, " ".join(ALL_FAULTS)))
     if SHARDS == 1 and set(FAULTS) == {"shard-down"}:
         raise Fail("shard-down needs 2 shards and is the only fault asked for: run `make test-eo-shard-down`")
+    if "empty-server" in FAULTS:
+        server_to_destroy()
     wait_healthy(*(s for s in SERVICES if s != "connect"))
     ensure_mode()
     CONNECT_WATCH.start()

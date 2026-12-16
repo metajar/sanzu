@@ -30,7 +30,7 @@ func TestOwnCheckWhenTheLogsCannotBeRead(t *testing.T) {
 	}
 	e.want(t, "later", 0, 11, 0)
 	named := map[string]int{}
-	for _, l := range e.lc.recs {
+	for _, l := range e.lc.lines() {
 		if strings.Contains(l, "the server logs do not say whether") {
 			for i := range 11 {
 				if strings.Contains(l, ceToken(i)) {
