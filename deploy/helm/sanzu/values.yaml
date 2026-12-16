@@ -173,6 +173,8 @@ clickhouse:
     maxEntrySizeInRows: 1000000
   # system.query_log / query_thread_log / query_views_log keep the text of every query (the IPs a
   # user searched for): keep them as long as raw flows (sanzu.flows TTL, PRD X3).
+  # At least 4: after a start the exactly-once sink reads up to 3 days back which units earlier
+  # INSERTs used (5 covers the longest look-back, 108 h computed).
   queryLogTTLDays: 15
   # Every other system log (text_log, metric_log, asynchronous_metric_log, part_log, trace_log,
   # processors_profile_log, ... all that ClickHouse 26.8 enables) expires after this many days.
