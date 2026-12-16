@@ -124,6 +124,7 @@ sys.path.insert(0, os.path.join(ROOT, "loadtest"))
 import flowpb  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import eo_lib  # noqa: E402
+import insert_overlaps  # noqa: E402
 
 KCAT_IMAGE = os.environ.get("KCAT_IMAGE", "edenhill/kcat:1.7.1")
 RECORDS = int(os.environ.get("RECORDS", "150000"))
@@ -3274,6 +3275,14 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
                 problems.append("%s: %s" % (fault, e))
         if not stop:
             settle()
+            if MODE == "exactly-once" and fault not in RB:
+                try:  # a figure, not a check: it never fails the fault
+                    info["overlaps"] = insert_overlaps.evaluate(rows, system_on, REPLICAS, t0, time.time())
+                    for line in insert_overlaps.text(info["overlaps"]):
+                        log("%s: overlaps: %s" % (fault, line))
+                except Exception as e:
+                    info["overlaps"] = {"error": str(e)[:300]}
+                    log("%s: overlaps: could not be counted: %s" % (fault, e))
             if "after_drain" in info:  # before after_fault, which would rebuild a wrong rollup
                 info["violations"] += info["after_drain"]()
         info["claim_waiting"] = claim_waiting_warnings(log_since)
@@ -3352,6 +3361,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
     if since_ch_crash is not None:
         note["since_ch_crash_s"] = since_ch_crash
     note["rollup_findings"] = list(FAULT_FINDINGS)
+    if "overlaps" in info:
+        note["overlaps"] = info["overlaps"]
     note["heal_reasons"] = info.get("heal_reasons")
     note["heal_details"] = HEAL_DETAILS.get(log_since)
     note["attempt"] = attempt

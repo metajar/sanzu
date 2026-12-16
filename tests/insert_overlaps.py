@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Tokens that more than one INSERT of the sink used, from query_log and part_log of every replica (read-only).
+
+While a partition changes hands two Connects can send one deduplication token with different rows. Raw keeps one
+of the INSERTs, but each rollup deduplicates for itself and can keep the other one's rows: the rollup is then
+wrong although no INSERT failed. This counts how often that happened:
+
+  1. tokens used by INSERTs of two different processes;
+  2. of those, the ones whose INSERTs had different row counts;
+  3. of those, the ones where raw and a rollup were created by different INSERTs (each is printed).
+
+tests/insert_faults.py prints it for every fault (note "overlaps"), tests/handover_load.py for its run. By hand,
+over the logs of a running stack (this checkout's .env; SANZU_SHARDS=2 for two shards):
+
+  python3 tests/insert_overlaps.py [--since EPOCH] [--until EPOCH] [--json FILE]     (default: the last 24 h)
+
+How it decides:
+  process   the random part of the sink's query id, sanzu-sink-<process>-<n>
+  created   the INSERT's NewPart row in part_log has error 0 (389: ClickHouse dropped the part as a duplicate). An
+            INSERT forwarded to another server has another query id there: initial_query_id leads back
+  rows      of the raw part the INSERT wrote, dropped or not; without one read_rows / 6 (the block is read once for
+            raw and once per rollup), only for an INSERT that finished and was not forwarded
+Equal row counts are taken as equal rows; the logs cannot prove that. A server that was killed has lost the last
+seconds of its logs: such tokens are under "not decidable", or not seen at all ("restarted" names the server).
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import time
+
+RAW = "flows_local"
+ROLLUPS = ("flows_1m_local", "flows_5m_local", "flows_1h_local", "flows_distinct_5m_local", "flows_distinct_1h_local")
+TABLES = (RAW,) + ROLLUPS
+DEDUPLICATED = 389  # INSERT_WAS_DEDUPLICATED
+QID = re.compile(r"^sanzu-sink-([0-9a-f]+)-\d+$")
+LISTED = 50  # tokens listed per kind
+
+
+def collect(rows, system_on, replicas, since, until):
+    """(queries, parts, servers started inside the window) from every replica; fails if one does not answer.
+    rows(sql): TSV rows through clickhouse-01; system_on(replica, statement): a SYSTEM statement there."""
+    queries, parts, restarted = [], [], []
+    for r in replicas:
+        system_on(r, "SYSTEM FLUSH LOGS")
+        if int(rows("SELECT toUnixTimestamp(now()) - uptime() FROM remote('%s', system.one)" % r)[0][0]) > since:
+            restarted.append(r)
+        # one minute of margin on both sides: a part or a query of the window can be logged just outside it
+        when = ("event_date >= toDate(toDateTime(%d)) AND event_time >= toDateTime(%d) AND event_time <= toDateTime(%d)"
+                % (since - 60, since - 60, until + 60))
+        for qid, init, tok, typ, start, ms, read, addr in rows(
+                "SELECT query_id, initial_query_id, Settings['insert_deduplication_token'], toString(type), "
+                "toUnixTimestamp64Micro(query_start_time_microseconds), query_duration_ms, read_rows, toString(address) "
+                "FROM remote('%s', system.query_log) WHERE %s AND query_kind = 'Insert' AND "
+                "(user = 'sanzu_ingest' OR initial_user = 'sanzu_ingest')" % (r, when)):
+            queries.append(dict(host=r, qid=qid, init=init or qid, token=tok, type=typ, start=int(start) / 1e6, ms=int(ms),
+                                read_rows=int(read), address=addr))
+        for table, qid, error, n, at in rows(
+                "SELECT table, query_id, error, rows, toUnixTimestamp64Micro(event_time_microseconds) "
+                "FROM remote('%s', system.part_log) WHERE %s AND database = 'sanzu' AND event_type = 'NewPart' AND "
+                "query_id != '' AND table IN (%s)" % (r, when, ", ".join("'%s'" % t for t in TABLES))):
+            parts.append(dict(host=r, table=table, qid=qid, error=int(error), rows=int(n), at=int(at) / 1e6))
+    return queries, parts, restarted
+
+
+def pct(values, p):
+    v = sorted(values)
+    return round(v[min(len(v) - 1, int(round(p / 100.0 * (len(v) - 1))))], 1) if v else None
+
+
+def spread(values):
+    return {"n": len(values), "p50": pct(values, 50), "p99": pct(values, 99), "max": pct(values, 100)}
+
+
+def merge(queries, parts):
+    """{initial query id: one INSERT as its client sent it}, and the raw parts created by a query that is not logged."""
+    inserts, root = {}, {}
+    for q in queries:
+        root[q["qid"]] = q["init"]
+        if q["qid"] != q["init"]:
+            continue
+        i = inserts.setdefault(q["qid"], {"qid": q["qid"], "type": "QueryStart", "made": {}, "dropped": set(), "raw_rows": 0,
+                                          "forwarded": False})
+        if q["type"] != "QueryStart" or i["type"] == "QueryStart":
+            i.update((k, q[k]) for k in ("token", "type", "start", "ms", "read_rows", "address", "host"))
+    unknown = 0
+    for q in queries:
+        if q["qid"] != q["init"] and q["init"] in inserts:
+            inserts[q["init"]]["forwarded"] = True
+    for p in parts:
+        i = inserts.get(root.get(p["qid"], p["qid"]))
+        if i is None:
+            unknown += p["table"] == RAW and p["error"] == 0
+            continue
+        if p["table"] == RAW and p["error"] in (0, DEDUPLICATED):
+            i["raw_rows"] += p["rows"]
+        if p["error"] == 0:
+            i["made"][p["table"]] = max(p["at"], i["made"].get(p["table"], 0))
+        elif p["error"] == DEDUPLICATED:
+            i["dropped"].add(p["table"])
+    for i in inserts.values():
+        m = QID.match(i["qid"])
+        i["process"] = m.group(1) if m else None
+        by_read = (i["read_rows"] // len(TABLES) if i["type"] == "QueryFinish" and not i["forwarded"]
+                   and i["read_rows"] and i["read_rows"] % len(TABLES) == 0 else None)
+        i["sources_differ"] = bool(i["raw_rows"] and by_read and i["raw_rows"] != by_read)
+        i["rows"], i["rows_from"] = ((i["raw_rows"], "part_log") if i["raw_rows"] else
+                                     (by_read, "read_rows") if by_read else (None, "unknown"))
+    return inserts, unknown
+
+
+def handovers(sent):
+    """Changes of the process that writes a partition, per partition in the order the INSERTs started. The gap runs
+    from the end of the previous owner's last INSERT to the start of the new one's; below 0 they ran at the same time."""
+    gaps, partitions = [], {}
+    for i in sorted(sent, key=lambda i: i["start"]):
+        partitions.setdefault(i["token"].split(":")[1], []).append(i)
+    for seq in partitions.values():
+        end = {}
+        for a, b in zip([None] + seq, seq):
+            if a is not None and a["process"] != b["process"]:
+                gaps.append(1000 * (b["start"] - end[a["process"]]))
+            end[b["process"]] = max(end.get(b["process"], 0), b["start"] + b["ms"] / 1e3)
+    return {"n": len(gaps), "at_the_same_time": sum(g < 0 for g in gaps), "gap_ms": spread(gaps)}
+
+
+def classify(queries, parts, since=0, until=float("inf")):
+    """The figures, from what collect() returns. A token counts if one of its INSERTs started in the window."""
+    inserts, unknown = merge(queries, parts)
+    sent = [i for i in inserts.values() if i["process"] and i["token"].count(":") >= 2]
+    tokens = {}
+    for i in sent:
+        tokens.setdefault(i["token"], []).append(i)
+    tokens = {t: sorted(v, key=lambda i: i["start"]) for t, v in tokens.items()
+              if any(since <= i["start"] <= until for i in v)}
+    sent = [i for v in tokens.values() for i in v]
+    out = {"inserts": len(sent), "tokens": len(tokens), "processes": len({i["process"] for i in sent}),
+           "not_the_sinks": len(inserts) - len([i for i in inserts.values() if i["process"]]),
+           "raw_parts_of_unlogged_queries": unknown, "handovers": handovers(sent),
+           "rows_from": {k: sum(i["rows_from"] == k for i in sent) for k in ("part_log", "read_rows", "unknown")},
+           "rows_sources_differ": sum(i["sources_differ"] for i in sent),
+           "sent_again_by_the_same_process": 0, "two_processes": 0, "different_rows": 0, "split": 0,
+           "equal_rows_split": 0, "same_process_split": 0, "rollup_without_a_part": 0, "created_twice": 0,
+           "not_decidable": 0, "split_flows": {}, "split_tokens": [], "other_tokens": []}
+    # how long after raw the rollup parts of one INSERT that created all six came: the gap another INSERT can get into
+    whole = [i["made"] for i in sent if set(i["made"]) == set(TABLES)]
+    out["raw_to_first_rollup_ms"] = spread([1000 * (min(m[t] for t in ROLLUPS) - m[RAW]) for m in whole])
+    out["raw_to_last_rollup_ms"] = spread([1000 * (max(m[t] for t in ROLLUPS) - m[RAW]) for m in whole])
+    for token, used in sorted(tokens.items()):
+        if len(used) < 2:
+            continue
+        makers = {t: [i for i in used if t in i["made"]] for t in TABLES}
+        out["created_twice"] += any(len(m) > 1 for m in makers.values())
+        split = [t for t in ROLLUPS if makers[RAW] and makers[t]
+                 and {i["qid"] for i in makers[t]} != {i["qid"] for i in makers[RAW]}]
+        lacking = [t for t in ROLLUPS if makers[RAW] and not makers[t]]
+        out["rollup_without_a_part"] += bool(lacking)
+        two = len({i["process"] for i in used}) > 1
+        known = {i["rows"] for i in used if i["rows"] is not None}
+        differ = len(known) > 1
+        unsure = not makers[RAW] or (not differ and any(i["rows"] is None for i in used))
+        out["two_processes" if two else "sent_again_by_the_same_process"] += 1
+        kind = None
+        if two:
+            out["different_rows"] += differ
+            out["not_decidable"] += unsure
+            kind = "split" if split and differ else "equal_rows_split" if split and not unsure else None
+        elif split:
+            kind = "same_process_split"
+        if kind:
+            out[kind] += 1
+        if not (kind or lacking or (two and unsure)):
+            continue
+        first = makers[RAW][0] if makers[RAW] else None
+        entry = {"token": token, "kind": kind or ("not_decidable" if unsure else "rollup_without_a_part"), "inserts": [
+            {k: i[k] for k in ("qid", "type", "rows", "rows_from", "ms", "address", "host")}
+            | {"start": round(i["start"], 3), "created": sorted(i["made"]), "dropped": sorted(i["dropped"])} for i in used],
+            "rollups": {}}
+        for t in split:
+            m = makers[t][0]
+            flows = m["rows"] - first["rows"] if None not in (m["rows"], first["rows"]) else None
+            entry["rollups"][t] = {"by": m["qid"], "ms_after_raw": round(1000 * (m["made"][t] - first["made"][RAW]), 1),
+                                   "flows_against_raw": flows}
+            if kind == "split" and flows:
+                out["split_flows"][t] = out["split_flows"].get(t, 0) + flows
+        if lacking:
+            entry["without_a_part"] = lacking
+        listed = out["split_tokens" if kind == "split" else "other_tokens"]
+        if len(listed) < LISTED:
+            listed.append(entry)
+    return out
+
+
+def evaluate(rows, system_on, replicas, since, until):
+    queries, parts, restarted = collect(rows, system_on, replicas, int(since), int(until))
+    return dict(classify(queries, parts, since, until), restarted=restarted)
+
+
+def clock(t):
+    return time.strftime("%H:%M:%S", time.gmtime(t)) + ".%03d" % (int(t * 1000) % 1000)
+
+
+def text(o):
+    """The figures as lines."""
+    h, a, b = o["handovers"], o["raw_to_first_rollup_ms"], o["raw_to_last_rollup_ms"]
+    out = ["tokens used by INSERTs of two processes %d; of those with different row counts %d; of those raw and a rollup "
+           "created by different INSERTs %d%s" % (
+               o["two_processes"], o["different_rows"], o["split"], "" if not o["split_flows"] else
+               " (flows against raw: %s)" % ", ".join("%s %+d" % kv for kv in sorted(o["split_flows"].items()))),
+           "among %d INSERTs, %d tokens, %d processes, %d hand-overs of a partition (%d with both at the same time; gap ms "
+           "p50 %s, max %s)" % (o["inserts"], o["tokens"], o["processes"], h["n"], h["at_the_same_time"], h["gap_ms"]["p50"],
+                                h["gap_ms"]["max"]),
+           "raw part to the same INSERT's rollup parts, ms: first p50 %s p99 %s max %s, last p50 %s p99 %s max %s (%d INSERTs)"
+           % (a["p50"], a["p99"], a["max"], b["p50"], b["p99"], b["max"], a["n"]),
+           "beside them: not decidable %d, split with equal row counts (a heal) %d, split within one process %d, sent again "
+           "by the same process %d, a rollup without a part %d, a table with two created parts %d" % (
+               o["not_decidable"], o["equal_rows_split"], o["same_process_split"], o["sent_again_by_the_same_process"],
+               o["rollup_without_a_part"], o["created_twice"])]
+    if o["rows_sources_differ"] or o["rows_from"]["unknown"] or o["raw_parts_of_unlogged_queries"] or o.get("restarted"):
+        out.append("limits: row count unknown for %d INSERTs, part_log and read_rows disagree for %d, raw parts of unlogged "
+                   "queries %d, restarted inside the window: %s" % (
+                       o["rows_from"]["unknown"], o["rows_sources_differ"], o["raw_parts_of_unlogged_queries"],
+                       ", ".join(o.get("restarted") or ()) or "none"))
+    for e in o["split_tokens"]:
+        out.append("SPLIT %s: %s; %s" % (e["token"], "; ".join(
+            "%s %s rows, sent %s, %d ms, %s, created %s" % (
+                i["qid"], i["rows"], clock(i["start"]), i["ms"], i["type"], ",".join(i["created"]) or "nothing")
+            for i in e["inserts"]), "; ".join("%s by %s %+.1f ms after raw" % (t, r["by"], r["ms_after_raw"])
+                                             for t, r in sorted(e["rollups"].items()))))
+    return out
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--since", type=float, default=time.time() - 86400)
+    p.add_argument("--until", type=float, default=time.time())
+    p.add_argument("--json")
+    a = p.parse_args()
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import insert_faults as f
+    o = evaluate(f.rows, f.system_on, f.REPLICAS, a.since, a.until)
+    print("\n".join(text(o)))
+    if a.json:
+        with open(a.json, "w") as fh:
+            json.dump(o, fh, indent=1)
+
+
+if __name__ == "__main__":
+    main()

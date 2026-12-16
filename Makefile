@@ -40,6 +40,7 @@ test: ## Unit-level checks that need no running stack
 	python3 tests/eo_lib.py --selftest
 	python3 tests/connect_watch_selftest.py
 	python3 tests/insert_faults_selftest.py
+	python3 tests/insert_overlaps_selftest.py
 	tests/loadtest_static.sh
 	cd enrichers/build/connect && go test -count=1 ./golden/ ./flow/
 	tests/connect_patches.sh
@@ -113,7 +114,7 @@ dlq-replay: ## Inspect/re-send flows-dlq on the running stack, e.g. ARGS="--dry-
 	docker run --rm --network "$(or $(shell sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null),docker)_default" \
 		-e SANZU_DELIVERY -e CLICKHOUSE_URLS -e CLICKHOUSE_USER -e CLICKHOUSE_PASSWORD -v "$(CURDIR)/connect:/connect:ro" --entrypoint sh sanzu-connect:$(SANZU_VERSION) /connect/dlq/replay.sh $(ARGS)
 
-.PHONY: test-eo-faults test-eo-2shard test-eo-shard-down
+.PHONY: test-eo-faults test-eo-2shard test-eo-shard-down test-handover-load
 test-insert-faults: up ## Start the stack, then the at-least-once control of the fault matrix: nothing missing, rollups = raw, duplicates reported (~6 min; docs/benchmarks/insert-faults.md)
 	SANZU_DELIVERY=at-least-once python3 tests/insert_faults.py
 
@@ -131,6 +132,11 @@ test-eo-shard-down: ## Recreate the stack as 2 shards x 2 replicas, stop shard 2
 	$(COMPOSE) -f deploy/docker/compose.2shard.yaml up -d --wait --build
 	SANZU_SHARDS=2 SANZU_DELIVERY=exactly-once FAULTS=shard-down python3 tests/insert_faults.py; rc=$$?; \
 		$(COMPOSE) -f deploy/docker/compose.2shard.yaml down -v; exit $$rc
+
+test-handover-load: ## Recreate the stack, 8000 rows/s with a second Connect that keeps joining and leaving, count tokens two Connects used; once per HANDOVER_FSYNC value (default "0 1", about 30 min each), then remove it
+	rc=0; for m in $${HANDOVER_FSYNC:-0 1}; do \
+		$(COMPOSE) down -v --remove-orphans && $(COMPOSE) up -d --wait --build && LOADTEST_FSYNC=$$m python3 tests/handover_load.py || rc=1; \
+	done; $(COMPOSE) down -v --remove-orphans; exit $$rc
 
 test-provenance: up ## Start the stack, then check every stored flow names its flows-raw record and the provenance audit finds injected duplicates and gaps (leaves it running)
 	python3 tests/provenance.py
