@@ -2555,7 +2555,7 @@ def verify_rollups(hour, start=None):
         time.sleep(VERIFY_RETRY_S)
     if p.returncode == 0:
         return out, []
-    what = {1: "the rollups differ from raw", 5: "ERROR: it could not check the hour, twice"}.get(p.returncode, "ERROR")
+    what = {1: "the rollups differ from raw", 4: "an hour of the range holds no row in any table", 5: "ERROR: it could not check the hour, twice"}.get(p.returncode, "ERROR")
     return out, ["delete-and-replay: verify_rollups.sh exit %d (%s): %s" % (p.returncode, what, out)]
 
 
