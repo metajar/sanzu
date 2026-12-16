@@ -90,7 +90,7 @@ the traffic (the other goflow2 pod counted 0). The k8s-lab-done.md counting is k
 equal, `flows_1m/5m/1h` = raw on all four replicas, `provenance.py` 0/0, no waiting claim, no Connect restart, DLQ unchanged, no integrity alert.
 The one thing that was not exact is **before Kafka**: goflow2 lost flows while its Kafka broker went away (below).
 
-**What these runs do not show for the sink** (2026-12-15, drafted; from the evidence audit of the kept pod logs). The script checks counts and has no evidence of an INSERT meeting a fault. "Exact in every run" holds for the counts. The `keeper` run is weak for the sink: Connect's logs hold one line each and no error, so no INSERT is shown to have met the Keeper loss, and it does not show that the sink survived one in the middle of an INSERT. The `drain` runs show a rolling loss of pods (a Connect pod got SIGTERM and was replaced), but not a rebalance during INSERTs: no count of replayed or uncommitted records was kept.
+**What these runs do not show for the sink** (2026-12-15; from the evidence audit of the kept pod logs). The script checks counts and has no evidence of an INSERT meeting a fault. "Exact in every run" holds for the counts. The `keeper` run is weak for the sink: Connect's logs hold one line each and no error, so no INSERT is shown to have met the Keeper loss, and it does not show that the sink survived one in the middle of an INSERT. The `drain` runs show a rolling loss of pods (a Connect pod got SIGTERM and was replaced), but not a rebalance during INSERTs: no count of replayed or uncommitted records was kept.
 
 | run (results file `k8s-chaos-<id>`) | fault | all pods Ready after | Kafka records | raw rows per replica x shards | goflow2 vs Kafka |
 |---|---|---|---|---|---|

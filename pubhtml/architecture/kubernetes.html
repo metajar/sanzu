@@ -227,7 +227,9 @@
 <ol class="steps">
   <li><span class="step-title">Pick a backup</span><p>Each run is under <code>&lt;s3Endpoint&gt;&lt;yyyymmddThhmmssZ&gt;/</code>.</p></li>
   <li><span class="step-title">Match the cluster</span><p>The schema must exist (an install or upgrade runs the migrations Job), with the same number of shards as when the backup was taken.</p></li>
-  <li><span class="step-title">Empty the two tables and restore</span><p><code>RESTORE</code> needs empty targets, so this deletes their current rows.</p></li>
+  <li><span class="step-title">Stop Connect, empty the two tables and restore</span><p>Scale Connect to 0 first; Kafka keeps the records for 48 hours. <code>RESTORE</code> needs empty targets, so this deletes their current rows.</p></li>
+  <li><span class="step-title">Rebuild the hours after the backup from raw</span><p>The restored tables hold nothing newer than the backup. Rebuild every whole hour from the hour of the backup to the hour of now for both tables. Nothing alerts for this gap beyond the last 48 to 49 hours.</p></li>
+  <li><span class="step-title">Raise the generation, verify, start Connect</span><p>Run <code>clickhouse/raise_generation.sh</code>, then <code>clickhouse/verify_rollups.sh</code> over the rebuilt hours, then scale Connect up.</p></li>
 </ol>
 <pre><code>kubectl -n &lt;ns&gt; exec -it chi-&lt;chi&gt;-&lt;cluster&gt;-0-0-0 -c clickhouse -- clickhouse-client \
   --user sanzu_admin --ask-password --multiquery --query "

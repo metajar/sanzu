@@ -87,6 +87,8 @@ clickhouse:
   # the chart refuses others). The migrations use the operator's {cluster} macro, so any valid
   # name works on a new install. Renaming an existing one is not supported.
   cluster: sanzu
+  # Never lower it: the rows of a removed shard are gone from all queries, and nothing moves them.
+  # To raise it, follow docs/operations-runbook.md, "Changing the shard layout" (Connect to 0 first).
   shardsCount: 1
   replicasCount: 2
   # Data volume of each replica: everything but the raw flows older than 3 days (see coldStorage).
@@ -173,6 +175,8 @@ clickhouse:
     maxEntrySizeInRows: 1000000
   # system.query_log / query_thread_log / query_views_log keep the text of every query (the IPs a
   # user searched for): keep them as long as raw flows (sanzu.flows TTL, PRD X3).
+  # At least 5: after a start the exactly-once sink reads up to 108 h back which units earlier
+  # INSERTs used.
   queryLogTTLDays: 15
   # Every other system log (text_log, metric_log, asynchronous_metric_log, part_log, trace_log,
   # processors_profile_log, ... all that ClickHouse 26.8 enables) expires after this many days.

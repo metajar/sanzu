@@ -86,9 +86,9 @@ Connect memory limit 1G = the shipped default, no overrides):
   them (the generator's offsets between the test records are dated now, outside the audited window); missing,
   duplicates and unexplained still are.
 - **Dead-lettered records are accounted for**: `missing > dead_lettered` fails, not `missing`.
-- **Interleaved days in one partition cost one INSERT per run** (one claim = one day partition, design 3.2):
+- **Interleaved days in one partition cost one INSERT per run, in the sink before commit d254994 (2026-12-14); history, no longer true.** Since d254994 one claim covers all rows of one partition, day and shard (`cutClaims`, `enrichers/sink/claims.go`): the burst is gone. Not measured since in this document: no run of these faults on the new code is recorded here. The old measurement: (one claim = one day run, design 3.2)
   `midnight-alt` made 93 INSERTs for 200 rows.
-  With `midnight`'s +-2 s skew this is about 1,810 day runs, each 1 INSERT + 1 detail lookup, serial per partition:
+  With `midnight`'s +-2 s skew this was about 1,810 day runs, each 1 INSERT + 1 detail lookup, serial per partition:
   at about 7 INSERTs/s the drain after the kill takes about 250 s. So the wait for the commit is by progress, not a
   fixed time: it fails after `NO_PROGRESS_S` (120) with no committed offset of a partition still behind advancing and
   no `sanzu_sink_inserts_total` / `detail_lookups_total` increase in any Connect, or at `DRAIN_MAX_S` (900); the
@@ -174,14 +174,13 @@ both. The hole came from Redpanda Connect's `kafka_franz` rebuilding the tracker
 **Fix:** tokens are now the unit index of the cell, which fences a stale writer whatever it holds
 ([delivery.md](../delivery.md#how-it-works)), and the Connect build is patched
 ([delivery.md](../delivery.md#redpanda-connect-patch)). Results with the fix:
-<!-- TODO(lead): test-eo-faults results with unit tokens -->
 
-> **What the cited runs show, fault by fault (2026-12-15, drafted; from the evidence audit of every cited run).** A fault counts as shown only where its run met live work of its own: unfinished or re-sent INSERTs, or thousands of `already_stored` rows (live traffic alone gives at most about 850). Not shown, or shown only in part:
+> **What the cited runs show, fault by fault (2026-12-15; from the evidence audit of every cited run).** A fault counts as shown only where its run met live work of its own: unfinished or re-sent INSERTs, or thousands of `already_stored` rows (live traffic alone gives at most about 850). Not shown, or shown only in part:
 >
-> - **Leaving a group with work unfinished** (`rebalance-leave-graceful`, the leave half of `rebalance-leave-kill`): shown in no cited run. At the leave 149,452-150,000 of 150,000 records were stored (`final20`, `final22`), 98,154-100,000 of 100,000 in the first matrix (matrix A). "Rebalance" is backed by the join and the stall, not the leave. (`final19`, before the fix, found a duplicate in `rebalance-leave-graceful`, so two writers met there, at the join or the leave.) TODO(lead): results of the final runs with records left at the leave.
-> - **`midnight-alt`**: no cited run proves it (matrix A: nothing replayed, 0 `already_stored`; `final22`: its 200 records are not shown replayed, 152 `already_stored` in all). TODO(lead): results of the final runs.
+> - **Leaving a group with work unfinished** (`rebalance-leave-graceful`, the leave half of `rebalance-leave-kill`): shown in no cited run. At the leave 149,452-150,000 of 150,000 records were stored (`final20`, `final22`), 98,154-100,000 of 100,000 in the first matrix (matrix A). "Rebalance" is backed by the join and the stall, not the leave. (`final19`, before the fix, found a duplicate in `rebalance-leave-graceful`, so two writers met there, at the join or the leave.) Not shown today: a final run with records left at the leave.
+> - **`midnight-alt`**: no cited run proves it (matrix A: nothing replayed, 0 `already_stored`; `final22`: its 200 records are not shown replayed, 152 `already_stored` in all). Not shown today: a final run of `midnight-alt` that replays records.
 > - **`replay-late`**: weak in matrix A and `final25` (all records stored at the freeze, no count of uncommitted rows).
-> - **`zombie-late`**: matrix A had both Connects delayed; only `final22` shows two writers meeting (`claims_lost` 2, 25,352 `already_stored`), and there too both Connects were delayed. TODO(lead): results of `zombie-late` with a fast second writer.
+> - **`zombie-late`**: matrix A had both Connects delayed; only `final22` shows two writers meeting (`claims_lost` 2, 25,352 `already_stored`), and there too both Connects were delayed. Not shown today: `zombie-late` with a fast second writer.
 > - **`rebalance-stall`**: weak in matrix A and in the `68fe3db` two-shard run; hit in `final10`, `final12`, `final15`, `final20`, `final22` and the `1bb7366` rerun. **`stall`**: `final22` and `final23` missed, `final24` hit.
 > - **`keeper-stall`, `keeper-stall-nodedup` and `mv-fail-*` in matrix A and B**: the failed INSERTs were mostly live traffic's, and the duplicate check looked at the test's own records only; `final22` covers `keeper-stall` (17 % unstored) and `mv-fail` (11 %, 50 %) with the test's own records.
 > - **`sigterm-during-unknown-insert`, SIGKILL variant** (`final2`, `final16`): the replay is shown, the cut INSERT is not. `ch-kill` in `final17-full` did not hit.
@@ -189,7 +188,7 @@ both. The hole came from Redpanda Connect's `kafka_franz` rebuilding the tracker
 >
 > The verdicts rest on `already_stored`, not on the unstored share at the moment of the join. What the other cited faults showed (`connect-kill`, `lost-reply`, `retry-block`, `group-reset`, `replica-down-*`, the rebalance join and stall) met live work. Final runs now print a per-fault `hit:` line.
 
-**The harness clears all deduplication records between faults, symmetrically (exactly-once).** (Drafted for the generation design: the harness then raises the generation once per fault, with `usable_from` = now and Connect stopped, instead of clearing records; the paragraph describes the current harness until that lands.) This is test hygiene, not an operator procedure
+**The harness clears all deduplication records between faults, symmetrically (exactly-once).** (for the generation design: the harness then raises the generation once per fault, with `usable_from` = now and Connect stopped, instead of clearing records; the paragraph describes the current harness until that lands.) This is test hygiene, not an operator procedure
 ([runbook](../operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)). Between faults, with Connect stopped, the harness sets `replicated_deduplication_window` to 0 on
 `flows_local`, the three rollup locals and the two sketch locals, waits until all six tables hold no record, restores the window, and starts Connect (at window 0 the cleanup thread removes every record within one cleanup period, 46 s measured, and an INSERT at window 0 writes none; if no record is held, nothing is cleared). Empty
 everywhere is the same everywhere, which is what the sink assumes. An operator must not do any of this ([runbook](../operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)).
@@ -198,7 +197,7 @@ everywhere is the same everywhere, which is what the sink assumes. An operator m
 when it cannot prove that the source parts of a merge chain are older than its deduplication window, and counts rather than assumes. The harness
 causes this itself: its cleanup after each fault (`ALTER … DELETE` with `mutations_sync = 2`) rewrites every part of the day as young, and the symmetric
 clear above leaves Keeper without a covering record for about 12 minutes. This is not new (`rebalance-leave-graceful` failed on it on d70c9eb).
-**What the harness requires after every fault** (drafted for the generation design): 0 duplicates. No record of the fault is stored twice (compared ID by ID on every replica, and by the provenance audit), and the whole raw table, live traffic included, has no more duplicate (partition, offset) rows than before the fault (an increase still there 30 s later fails). `keeper-stall-nodedup`, which sets the deduplication window to 0, is reported only; `mv-race` has its own judge.
+**What the harness requires after every fault** (for the generation design): 0 duplicates. No record of the fault is stored twice (compared ID by ID on every replica, and by the provenance audit), and the whole raw table, live traffic included, has no more duplicate (partition, offset) rows than before the fault (an increase still there 30 s later fails). `keeper-stall-nodedup`, which sets the deduplication window to 0, is reported only; `mv-race` has its own judge.
 
 The judge's rule: a fault whose counted heals are all `reason=no_log`, with no rollup finding (the rollups are compared to raw exactly, before any
 rebuild), is noted, not failed. Any finding, any other reason, or `STRICT_EO=1` still fails. Every noted count is listed in the run summary
@@ -218,7 +217,6 @@ restore it.
 needs is only on the stopped replica. The fault requires the partition still to be blocked with reason `visibility`, still holding,
 after three timeouts, and then a drain with no duplicate. The alert is checked in `replica-down-wait`, whose Connect Prometheus
 scrapes. The `replica-down-timeout` results on this page are from the old behaviour. Results with the new one:
-<!-- TODO(lead): replica-down-timeout results -->
 
 **How `mv-race` arms its constraint.** `ADD`/`DROP CONSTRAINT` on a Replicated table runs on one replica per shard
 and the others apply it from the replication log, so writer A's INSERT could land where it was not yet in force.
@@ -964,7 +962,7 @@ Six runs of five of the faults, three per setting, were made first, with a versi
 `connect-kill` 15,235 to 64,701 in all six; `retry-block` 35,000 in each `async_insert=1` run and 0
 in each `async_insert=0` run; `stall` 0, 1,507 and 2,724 with `async_insert=1`, 0 in all three with
 `async_insert=0`; none elsewhere. No distinct ID was missing and no rollup differed from raw. The
-first `async_insert=1` run had no `keeper-stall`. In that run `ch-kill` and `stall` recorded no evidence of meeting an INSERT (not auditable, 2026-12-15, drafted); the analysis of its `stall` below shows the double flush.
+first `async_insert=1` run had no `keeper-stall`. In that run `ch-kill` and `stall` recorded no evidence of meeting an INSERT (not auditable, 2026-12-15); the analysis of its `stall` below shows the double flush.
 
 ## Limits of this evidence
 

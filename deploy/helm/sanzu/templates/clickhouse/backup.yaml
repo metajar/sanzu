@@ -18,7 +18,8 @@ hosts finish; any host failing makes it fail, and the Job exits non-zero.
   1. Pick the backup: list the bucket prefix (each run is <s3Endpoint><yyyymmddThhmmssZ>/).
   2. Make sure the schema exists (helm install/upgrade runs the migrations Job) and the cluster
      has the same number of shards as when the backup was taken.
-  3. RESTORE needs the target tables empty. Empty them (this deletes their current rows):
+  3. Stop Connect first (scale deploy/<release>-connect to 0; Kafka keeps the records). RESTORE needs the
+     target tables empty. Empty them (this deletes their current rows):
        kubectl -n <ns> exec -it chi-<chi>-<cluster>-0-0-0 -c clickhouse -- clickhouse-client \
          --user sanzu_admin --ask-password --multiquery --query "
          TRUNCATE TABLE sanzu.flows_5m_local ON CLUSTER '<cluster>' SYNC;
@@ -31,7 +32,12 @@ hosts finish; any host failing makes it fail, and the Job exits non-zero.
      fails with REPLICA_ALREADY_EXISTS because the backup keeps the Keeper paths, so create the scratch
      tables with their own Keeper path first and RESTORE ... AS scratch.<t> ... SETTINGS
      allow_different_table_def=1. Commands: deploy/helm/README.md, "Backups (PRD S10)".)
-  4. Not backed up (PRD S10): raw flows (flows_local, 15-day TTL) and flows_1m (7-day TTL).
+  4. Rebuild the hours after the backup from raw (docs/rollups.md, "Rebuild a rollup from raw"), for both
+     tables, from the hour of the backup to the hour of now. The restored tables hold nothing newer, and
+     no alert covers the gap beyond the last 48 to 49 hours.
+  5. Raise the generation (clickhouse/raise_generation.sh), verify (clickhouse/verify_rollups.sh), then scale
+     Connect up. Steps 3 to 5 are what docs/benchmarks/k8s-restore-drill.md runs, except the raise and the verify script.
+  6. Not backed up (PRD S10): raw flows (flows_local, 15-day TTL) and flows_1m (7-day TTL).
 ----------------------------------------------------------------------------------------------
 */ -}}
 {{- if .Values.backup.enabled }}
