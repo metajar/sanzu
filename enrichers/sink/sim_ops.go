@@ -155,6 +155,7 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32, queryID stri
 	if !f.truth.used[c][unit] || f.held(c)[unit] {
 		return
 	}
+	SimUnitReuse.Add(1)
 	now := f.clock.Now()
 	// The index was chosen at the claim's last lookup before the send that landed: what the INSERT log showed
 	// later, when an identical retry lands, was not available to that choice.
@@ -647,3 +648,6 @@ func (f *fakeCH) retriedWithin(hour int64, d time.Duration) bool {
 	at, ok := f.resentHour[hour]
 	return ok && f.clock.Now().Sub(at) <= d
 }
+
+// SimUnitReuse counts the INSERTs under a unit that was used before and whose rows are gone, whatever excuses them.
+var SimUnitReuse atomic.Int64
