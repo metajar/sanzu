@@ -15,6 +15,8 @@ The real drill (--yes-destroy-rollups), in this order, following deploy/helm/REA
 docs/rollups.md "Rebuild a rollup from raw" (no invented procedure):
   1. run the backup CronJob on demand (kubectl create job --from=cronjob/...) and wait for it;
   2. record flow counts per 5-minute and per hour bucket for flows_5m, flows_1h and raw, on every replica;
+  Before that, in the preflight and again directly before step 3: the group's lag at or below --lag-ok (within 60 s);
+  and, unless --no-stop-hours, docs/rollups.md has the sketch-rebuild-sql block (the dry run only says so).
   3. scale Connect to 0 (Kafka keeps the traffic; docs/rollups.md: "nothing is writing into the range"), then
      TRUNCATE TABLE sanzu.flows_5m_local / flows_1h_local ON CLUSTER ... SYNC and RESTORE them FROM S3(sanzu_backup, ...);
   4. close the gap: buckets newer than the backup are missing from the restored rollups, so rebuild whole hours
@@ -232,7 +234,7 @@ class Drill:
             return
         status = keeper_hit.stop_hours_step(self.stop_ts, self.stop_oldest, now, time.sleep, self.run_script, self.add,
                                             log, self.cl.ns, a.release,
-                                            gone_ts=getattr(self, "gone_ts", None), doc=open(os.path.join(ROOT, "docs", "rollups.md")).read())
+                                            gone_ts=getattr(self, "gone_ts", None), doc=self.rollups_doc())
         self.rebuild_needed = status == "rebuild"
         self.info["stop_hours"] = status
 
@@ -341,6 +343,29 @@ class Drill:
                      f"{len(got)} columns from the block, {len(want)} in the table" +
                      ("" if want == got else f"; differ: {set(want) ^ set(got)}"))
         self.blocks = blocks
+        self.ready_to_stop()
+
+    def rollups_doc(self):
+        with open(os.path.join(ROOT, "docs", "rollups.md")) as f:
+            return f.read()
+
+    def lag_state(self):
+        return keeper_hit.lag_gate(
+            lambda: sum(max(0, v) for v in self.lab.kafka.read()["pending"].values()), self.a.lag_ok, now, time.sleep)
+
+    def ready_to_stop(self):
+        """In the preflight: Connect has caught up and the last step can print every rebuild. The dry run only says so."""
+        ok, lag = self.lag_state()
+        refuse = None if self.a.no_stop_hours else keeper_hit.sketch_refusal(self.rollups_doc())
+        if self.a.dry_run:
+            log(f"  note  Connect's lag {lag} (limit {self.a.lag_ok}){'' if ok else ': the real drill would refuse to start'}")
+            if refuse:
+                log(f"  note  the real drill would refuse to start: {refuse}")
+            return
+        if not ok:
+            raise RunError(keeper_hit.lag_text(lag, self.a.lag_ok))
+        if refuse:
+            raise RunError(refuse)
 
     def plan(self):
         log("PLAN" + (" (dry run: only the read-only checks below run)" if self.a.dry_run else ""))
@@ -389,6 +414,9 @@ class Drill:
         if bad:
             raise RunError("the rollups already differ from raw before the drill: stop here (docs/rollups.md reconciliation)")
         # 3. stop writers, truncate, restore
+        ok, lag = self.lag_state()   # again, after the backup: directly before the stop
+        if not ok:
+            raise RunError(keeper_hit.lag_text(lag, a.lag_ok))
         self.stop_oldest = None if a.no_stop_hours else self.oldest_recent_raw(now() - keeper_hit.BEHIND_WINDOW)
         self.stop_ts = now()
         log(f"3. scale {a.connect_deploy} to 0, TRUNCATE + RESTORE")
@@ -560,7 +588,8 @@ def main(argv=None, make_drill=None, make_streamer=None):
                     help="skip the last step (hours around the stop of Connect); the summary says so, with the commands to run later")
     ap.add_argument("--margin", type=int, default=300, help="seconds before a bucket's end that count as late rows")
     ap.add_argument("--advance-wait", type=int, default=60, help="seconds to watch that ingestion advances")
-    ap.add_argument("--lag-ok", type=int, default=3000, help="records of lag that count as caught up")
+    ap.add_argument("--lag-ok", type=int, default=keeper_hit.LAG_OK,
+                    help="records of lag that count as caught up (also: the real drill does not stop Connect above it)")
     a = ap.parse_args(argv)
     a.gen = ""
     a.dry_run = not a.yes_destroy_rollups

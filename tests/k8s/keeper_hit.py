@@ -563,6 +563,39 @@ def skipped_text(ns, release, stop_ts, oldest_ts, now_ts, gone_ts=None):
             f"--from '{frm}' --to '{to}'")
 
 
+# ----------------------------------------------------------------------------------------------------------
+# Gates of both drills before Connect is stopped
+# ----------------------------------------------------------------------------------------------------------
+LAG_OK = 3000      # --lag-ok: records of lag that count as caught up
+LAG_WAIT = 60      # with traffic running the lag is never 0: wait this long for one reading at or below the limit
+
+
+def lag_gate(read_lag, limit, now, sleep):
+    """read_lag() -> the group's lag (sum of pending). -> (ok, last reading). The drills start only when Connect has caught
+    up: the query for "behind" cannot see rows that a merge has already rewritten."""
+    start = now()
+    while True:
+        lag = read_lag()
+        if lag <= limit:
+            return True, lag
+        if now() - start >= LAG_WAIT:
+            return False, lag
+        sleep(5)
+
+
+def lag_text(lag, limit):
+    return f"Connect is behind (lag {lag}, limit {limit}): wait until it has caught up, then start again"
+
+
+def sketch_refusal(doc):
+    """A rebuild named by the last step must be printable for every table: without the sketch block of docs/rollups.md a
+    drill does not delete anything. -> message or None."""
+    if rebuild_sql(doc, "flows_distinct_5m") is None:
+        return ("docs/rollups.md has no `sketch-rebuild-sql` block (it comes with the sink's documents): the last step could "
+                "not print the rebuild of flows_distinct_5m / flows_distinct_1h. Merge it, or give --no-stop-hours")
+    return None
+
+
 def stop_hours_step(stop_ts, oldest_ts, now, sleep, script, add, log, ns, release, gone_ts=None, doc=""):
     """The step itself. script(name, args) -> (rc, stdout, stderr) runs a script of the sink; add(name, ok, detail) records
     a check. -> "pass" | "rebuild" | "fail"."""

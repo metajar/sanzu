@@ -510,6 +510,16 @@ import tempfile
 NOW = calendar.timegm((2026, 12, 16, 12, 30, 0))
 
 
+def doc_block(marker, table, fn):
+    """A piece of docs/rollups.md of its own, so that the test does not depend on what this tree's document holds."""
+    return (f"<!-- {marker} (test) -->\n```sql\nALTER TABLE sanzu.{table} DELETE WHERE 1;\nINSERT INTO sanzu.{table}\n"
+            f"SELECT {fn}(time_received) FROM sanzu.flows_local GROUP BY ALL;\n```\n")
+
+
+ROLLUP_BLOCK = doc_block("rebuild-sql", "flows_1m_local", "toStartOfMinute")
+BOTH_BLOCKS = ROLLUP_BLOCK + doc_block("sketch-rebuild-sql", "flows_distinct_5m_local", "toStartOfFiveMinutes")
+
+
 class FakeBackend:
     """Everything Drill does to the cluster, recorded in .calls. Knobs are plain attributes."""
 
@@ -529,6 +539,8 @@ class FakeBackend:
         self.apply_time_first = None
         self.caught_rc = 0
         self.raised = False
+        self.doc = BOTH_BLOCKS
+        self.lag_seq = []
         self.behind_ts = None
         self.stop_caught_seq = []
         self.stop_verify_rc = 0
@@ -564,6 +576,8 @@ class FakeBackend:
         return dict(self.minoff)
 
     def kafka(self):
+        if self.lag_seq:
+            self.lag = self.lag_seq.pop(0)
         return {"oldest": dict(self.oldest), "committed": dict(self.committed), "end": dict(self.end), "lag": self.lag}
 
     def source_checksums(self, frm, to):
@@ -571,6 +585,8 @@ class FakeBackend:
         return {(0, "flows_local"): self.src_now}
 
     def connect_replicas(self): return self.connect
+
+    def rollups_doc(self): return self.doc
 
     def oldest_recent_raw(self, since):
         self.rec("oldest_recent_raw", self.connect)
@@ -1438,19 +1454,12 @@ def stop_rebuild_prints_the_documented_statements(env):
     ok("flows_1h_local" in sql and "toStartOfHour(" in sql and "flows_1m_local" not in sql, sql[:300])
 
 
-def doc_block(marker, table, fn):
-    """A piece of docs/rollups.md of its own, so that the test does not depend on what this tree's document holds."""
-    return (f"<!-- {marker} (test) -->\n```sql\nALTER TABLE sanzu.{table} DELETE WHERE 1;\nINSERT INTO sanzu.{table}\n"
-            f"SELECT {fn}(time_received) FROM sanzu.flows_local GROUP BY ALL;\n```\n")
-
-
 @test
 def stop_rebuild_of_the_sketch_tables(env):
     kh = env.kh
     rows = VHDR + "".join(f"2026-12-16 10:00\t0-0\t{t}\t192.168.1.219\t2\t1\t0\n" for t in ("flows_distinct_5m", "flows_distinct_1h"))
     j = kh.judge_verify(1, rows)
-    rollups = doc_block("rebuild-sql", "flows_1m_local", "toStartOfMinute")
-    both = rollups + doc_block("sketch-rebuild-sql", "flows_distinct_5m_local", "toStartOfFiveMinutes")
+    rollups, both = ROLLUP_BLOCK, BOTH_BLOCKS
     txt = "\n".join(kh.rebuild_text(j, "a", "b", "ns", "r", "", both))
     ok("no rebuild block" not in txt, txt)
     ok("INSERT INTO sanzu.flows_distinct_5m_local" in txt and "INSERT INTO sanzu.flows_distinct_1h_local" in txt, txt)
@@ -1580,6 +1589,145 @@ def r_main_says_the_skip(env):
     rc, text = run_restore_main(env, lambda d: setattr(d, "skipped", "SKIPPED (--no-stop-hours): run later"))
     eq(rc, 0)
     ok("SKIPPED (--no-stop-hours): run later" in text, text[-400:])
+
+
+class ReachedTheStop(Exception):
+    pass
+
+
+def restore_stop_obj(env, lags):
+    """A restore drill on stubs, its real drill() up to the stop: the first thing after the gate raises ReachedTheStop, so
+    no test ever gets to the scale, the TRUNCATE or anything else."""
+    rdl, d, calls = restore_drill_obj(env)
+    d.a.dry_run, d.a.no_stop_hours, d.a.lag_ok = False, False, 3000
+    d.a.backup_cronjob, d.a.backup_timeout, d.a.margin = "c", 1, 300
+    d.cl.k = lambda *args, **kw: calls.append(args) or "-> sanzu_backup/20261216T100000Z/ BACKUP_CREATED"
+    d.buckets = lambda: {}
+    d.compare_raw = lambda *a: (1, [])
+    seq = list(lags)
+    d.lab.kafka = types.SimpleNamespace(read=lambda: {"pending": {0: seq.pop(0) if len(seq) > 1 else seq[0], 1: -5}})
+
+    def reached(*a, **k):
+        raise ReachedTheStop()
+    d.oldest_recent_raw = reached
+    d.ch = d.admin = reached
+    return rdl, d, calls
+
+
+def with_fake_time(rdl, fn):
+    clock, nap = fake_clock(NOW)
+    old = rdl.now, rdl.time
+    try:
+        rdl.now = clock
+        rdl.time = types.SimpleNamespace(sleep=nap, gmtime=time.gmtime, strptime=time.strptime, strftime=time.strftime)
+        return fn()
+    finally:
+        rdl.now, rdl.time = old
+
+
+@test
+def r_lag_stops_the_drill_before_the_scale(env):
+    rdl, d, calls = restore_stop_obj(env, [9999])
+    try:
+        with_fake_time(rdl, lambda: d.drill(None))
+    except rdl.RunError as e:
+        ok("Connect is behind (lag 9999, limit 3000)" in str(e), str(e))
+    else:
+        raise AssertionError("did not stop")
+    ok(not any("scale" in c for c in calls), calls)
+
+
+@test
+def r_lag_that_falls_within_60_s_goes_on(env):
+    rdl, d, calls = restore_stop_obj(env, [9999, 9000, 100])
+    try:
+        with_fake_time(rdl, lambda: d.drill(None))
+    except ReachedTheStop:
+        return
+    raise AssertionError("did not reach the stop")
+
+
+@test
+def r_preflight_gate(env):
+    rdl, d, calls = restore_stop_obj(env, [9999])
+    d.rollups_doc = lambda: BOTH_BLOCKS
+    d.lab.preflight = lambda: None
+    d.replicas = lambda: {(0, 0): "p0"}
+    d.ch = lambda pod, sql, params=None, timeout=600: [["a"]]
+    cj = {"spec": {"schedule": "x", "jobTemplate": {"spec": {"template": {"spec": {"containers": [
+        {"env": [{"name": "CLUSTER", "value": "sanzu"}]}]}}}}}}
+    d.cl.jget = lambda *a, **k: cj if "cronjob" in a else {"items": []} if "hpa" in a else {"spec": {"replicas": 2}}
+    d.a.ch_cluster = ""
+
+    def refused(text):
+        try:
+            with_fake_time(rdl, d.preflight)
+        except rdl.RunError as e:
+            ok(text in str(e), str(e))
+        else:
+            raise AssertionError("the preflight did not refuse: " + text)
+    refused("Connect is behind")
+    d.lab.kafka = types.SimpleNamespace(read=lambda: {"pending": {0: 0}})
+    d.rollups_doc = lambda: ROLLUP_BLOCK
+    refused("sketch-rebuild-sql")
+    d.a.no_stop_hours = True
+    with_fake_time(rdl, d.preflight)
+    d.a.no_stop_hours, d.a.dry_run = False, True      # the dry run only says it
+    d.lab.kafka = types.SimpleNamespace(read=lambda: {"pending": {0: 9999}})
+    with_fake_time(rdl, d.preflight)
+
+
+@test
+def d_lag_in_the_preflight_stops_before_anything(env):
+    rd, d, f, a = make_drill(env)
+    f.lag = 9999
+    eq(d.execute(), 5)
+    n = f.names()
+    ok("backup" not in n and "scale" not in n and "delete" not in n, n)
+    ok(any("Connect is behind (lag 9999, limit 3000)" in l for l in d.log_lines))
+
+
+@test
+def d_lag_after_the_backup_stops_before_the_scale(env):
+    rd, d, f, a = make_drill(env)
+    real = f.backup_shard
+
+    def backup(*args):
+        f.lag = 9999       # half an hour later Connect is behind
+        return real(*args)
+    f.backup_shard = backup
+    eq(d.execute(), 5)
+    n = f.names()
+    ok("backup" in n and "scale" not in n and "delete" not in n, n)
+
+
+@test
+def d_lag_that_falls_within_60_s_goes_on(env):
+    rd, d, f, a = make_drill(env)
+    f.lag_seq = [9999, 9999, 10]
+    eq(d.execute(), 0)
+
+
+@test
+def d_dry_run_only_says_the_lag(env):
+    rd, d, f, a = make_drill(env, real=False)
+    f.lag, f.doc = 9999, ROLLUP_BLOCK
+    eq(d.execute(), 0)
+    txt = "\n".join(d.log_lines)
+    ok("would refuse" in txt and "sketch-rebuild-sql" in txt, txt[-600:])
+
+
+@test
+def d_without_the_sketch_block_nothing_is_deleted(env):
+    rd, d, f, a = make_drill(env)
+    f.doc = ROLLUP_BLOCK
+    eq(d.execute(), 5)
+    n = f.names()
+    ok("backup" not in n and "scale" not in n and "delete" not in n, n)
+    ok(any("sketch-rebuild-sql" in l for l in d.log_lines))
+    rd, d, f, a = make_drill(env)
+    f.doc, a.no_stop_hours = ROLLUP_BLOCK, True
+    eq(d.execute(), 0)
 
 
 @test
@@ -1969,6 +2117,24 @@ mutant("the sketch block is not used", "keeper_hit",
        [("    elif table in SKETCH_BUCKET:", "    elif False:")], ["stop_rebuild_of_the_sketch_tables"])
 mutant("the 1h sketch keeps the five minute bucket", "keeper_hit",
        [('"flows_distinct_1h": "toStartOfHour"}', '"flows_distinct_1h": "toStartOfFiveMinutes"}')], ["stop_rebuild_of_the_sketch_tables"])
+
+
+mutant("the lag is compared the wrong way round", "keeper_hit",
+       [("        if lag <= limit:\n            return True, lag", "        if lag >= limit:\n            return True, lag")],
+       ["r_lag_stops_the_drill_before_the_scale", "d_lag_in_the_preflight_stops_before_anything"])
+mutant("replay: no lag gate", "replay_drill",
+       [("        ok, lag = self.lag_state()\n        refuse", "        ok, lag = True, 0\n        refuse"),
+        ("        ok, lag = self.lag_state()   # again", "        ok, lag = True, 0   # again")],
+       ["d_lag_in_the_preflight_stops_before_anything", "d_lag_after_the_backup_stops_before_the_scale"])
+mutant("replay: no lag gate before the scale", "replay_drill",
+       [("        ok, lag = self.lag_state()   # again", "        ok, lag = True, 0   # again")], ["d_lag_after_the_backup_stops_before_the_scale"])
+mutant("restore: no lag gate before the scale", "restore_drill",
+       [("        ok, lag = self.lag_state()   # again", "        ok, lag = True, 0   # again")], ["r_lag_stops_the_drill_before_the_scale"])
+mutant("restore: no gate in the preflight", "restore_drill",
+       [("        self.blocks = blocks\n        self.ready_to_stop()\n", "        self.blocks = blocks\n")], ["r_preflight_gate"])
+mutant("a missing sketch block does not stop", "keeper_hit",
+       [('    if rebuild_sql(doc, "flows_distinct_5m") is None:', "    if False:")],
+       ["d_without_the_sketch_block_nothing_is_deleted", "r_preflight_gate"])
 
 
 # ----------------------------------------------------------------------------------------------------------
