@@ -72,6 +72,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
     with a per-chunk deduplication id, which would let two writers' same-token INSERTs with different rows both be stored.
   - `connect/pipeline.yaml` is exactly-once; the 0.1.x pipeline is `connect/pipeline-at-least-once.yaml`. Both need the
     Sanzu Connect image.
+  - A block that holds flows of two days (around midnight UTC, or with skewed exporter clocks) gives two INSERTs per
+    shard instead of one, however the two days alternate in it. <!-- TODO(lead): cite the final fault matrix (`midnight`) -->
   - New Helm values `connect.delivery`, `connect.blocks.{count,period,fetchMaxBytes}`,
     `connect.sink.{maxRows,identicalRetryTimeout,visibilityTimeout,settle,maxInFlightRows,claimConcurrency}`;
     `connect.pipeline.inputBatchCount` and `inputBatchPeriod` are removed and fail the render. Render checks (exactly-once):
@@ -597,11 +599,6 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Known limitations
 
-- **Exactly-once ingest can lag for several minutes after midnight UTC when exporter clocks are skewed.** Flows from
-  both days then interleave in a Kafka partition, and exactly-once delivery writes one small INSERT per contiguous day
-  run, which can cause a burst of small parts and several minutes of ingest lag after midnight. No data is lost or
-  duplicated. Measured in the exactly-once fault harness (`midnight` fault): +/-2 s skew, about 1,810 runs, about 250 s
-  to drain. Under study.
 - **At-least-once mode still double counts after a crash.** In `connect.delivery: at-least-once` (the 0.1.x
   pipeline), if Connect dies or loses ClickHouse's reply after ClickHouse stored a batch but before the offset is
   committed, the records are stored again in raw and all three rollups alike (measured with `async_insert=0`:
