@@ -227,18 +227,18 @@ for before, after, want in (({1: 5, 2: 5}, {1: 10, 2: 10}, 0), ({1: 5, 2: 5}, {1
                             ({1: 5, 2: 5}, {1: 5, 2: 5}, 2)):
     check(len(f.not_grown(before, after, {1: 10, 2: 10})) == want, "not_grown %r %r" % (before, after))
 
-# the alert during a hold: demanded only after a stretch under one reason that is long enough
+# the alert during a hold: demanded only after a stretch that is long enough; it follows the partition, not the reason
 def holds(reasons, firing, start=130):
     return [(5 * k, {3: (r, start + 5 * k)} if r else {}, firing(5 * k)) for k, r in enumerate(reasons)]
 
 
-never, late = (lambda t: set()), (lambda t: {"visibility"} if t >= 90 else set())
-for samples, want in ((holds(["visibility"] * 40, late), ({"visibility": 195}, ["visibility"], 0)),
-                      (holds(["visibility"] * 40, never), ({"visibility": 195}, [], 1)),
-                      (holds(["visibility"] * 20, never), ({"visibility": 95}, [], 0)),
-                      (holds((["visibility"] * 10 + ["transient"] * 10) * 4, never), ({"visibility": 45, "transient": 45}, [], 0)),
-                      (holds(["visibility"] * 40, lambda t: None), ({"visibility": 195}, [], 0)),
-                      (holds(["transient"] * 40, lambda t: {"visibility"}), ({"transient": 195}, ["visibility"], 1)),
+never, late = (lambda t: set()), (lambda t: {3} if t >= 90 else set())
+for samples, want in ((holds(["visibility"] * 40, late), ({"visibility": 195, "any": 195}, ["visibility"], 0)),
+                      (holds(["visibility"] * 40, never), ({"visibility": 195, "any": 195}, [], 1)),
+                      (holds(["visibility"] * 20, never), ({"visibility": 95, "any": 95}, [], 0)),
+                      (holds((["visibility"] * 10 + ["transient"] * 10) * 4, never), ({"visibility": 45, "transient": 45, "any": 395}, [], 2)),
+                      (holds(["visibility"] * 40, lambda t: None), ({"visibility": 195, "any": 195}, [], 0)),
+                      (holds(["transient"] * 40, lambda t: {4}), ({"transient": 195, "any": 195}, [], 1)),
                       (holds(["visibility"] * 20, never, start=0), ({}, [], 0)), ([], ({}, [], 0))):
     got = f.judge_alerts(samples)
     check((got[0], got[1], len(got[2])) == want, "judge_alerts: %r, want %r" % (got, want))

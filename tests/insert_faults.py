@@ -2091,8 +2091,7 @@ def fault_replica_down(ds, info, meter, timeout):
         else:
             # the alert fires while the stack's Connect holds (warning: blocked > 120 s for 1 m)
             info["alert_states"] = wait("SanzuSinkPartitionBlocked did not fire while the partition held", lambda: (
-                lambda st: st if "firing" in st else None)(alert_state("SanzuSinkPartitionBlocked", reason="visibility")),
-                420, every=10)
+                lambda st: st if "firing" in st else None)(blocked_alert("visibility")), 420, every=10)
     finally:
         run(["docker", "start", server])
         wait_healthy("clickhouse-01")
@@ -2508,9 +2507,9 @@ def fault_raise_forgotten(ds, info):
                     blocked_max_s_by_reason=seen, warn_sample=warn[:2], error_sample=error[:1])
         if held_at:  # Connect still holds: the alert needs 120 s and `for: 1m`, so it fires by now or soon
             try:
-                note["alert_states"] = wait("raise-forgotten: %s{reason=\"%s\"} did not fire during the hold" % (
-                    ALERT, REASON_UNIT_MISSING), lambda: (lambda st: st if "firing" in st else None)(
-                        alert_state(ALERT, reason=REASON_UNIT_MISSING, partition=part)), 180, every=10)
+                note["alert_states"] = wait("raise-forgotten: %s did not fire for partition %d while it was held with reason %s"
+                                            % (ALERT, part, REASON_UNIT_MISSING), lambda: (
+                    lambda st: st if "firing" in st else None)(blocked_alert(REASON_UNIT_MISSING, part)), 180, every=10)
             except (Fail, OSError) as e:
                 bad.append(str(e))
 
@@ -2755,7 +2754,7 @@ def fault_delete_and_replay(ds, info):
                 if p in first:
                     reasons[reason] = max(sec, reasons.get(reason, 0))
             try:
-                alerts |= set(alert_state(ALERT, reason=REASON_NOT_USABLE))
+                alerts |= set(blocked_alert(REASON_NOT_USABLE))
             except Exception as e:
                 log("delete-and-replay: Prometheus did not answer: %s" % str(e)[:100])
             time.sleep(10)
@@ -2772,7 +2771,7 @@ def fault_delete_and_replay(ds, info):
             bad.append("delete-and-replay: the hold before usable_from was not visible: want %s with reason %s, seen: %s"
                        % (BLOCKED, REASON_NOT_USABLE, reasons or "none"))
         if "firing" not in alerts:
-            bad.append("delete-and-replay: %s{reason=\"%s\"} did not fire during the hold (states seen: %s)" % (
+            bad.append("delete-and-replay: %s did not fire for a partition held with reason %s (states seen: %s)" % (
                 ALERT, REASON_NOT_USABLE, sorted(alerts) or "none"))
         warn = waiting_lines(since, REASON_NOT_USABLE)
         if not warn:
@@ -4189,15 +4188,15 @@ MVRACE_WAIT = int(os.environ.get("MVRACE_WAIT", "1500"))  # how long to wait for
 
 
 ALERT = "SanzuSinkPartitionBlocked"
-ALERT_HOLD_S = 120  # a partition shown under one reason, its gauge above 120 s, for this long must have the alert firing:
+ALERT_HOLD_S = 120  # a partition whose gauge stays above 120 s for this long, for whatever reasons, must have the alert firing:
 # `for: 1m`, one scrape and one evaluation (15 s each) and some room
 
 
 class HoldWatch:
-    """Every 5 s: which partitions the stack's Connect holds, for which reason, and for which reasons the alert fires."""
+    """Every 5 s: which partitions the stack's Connect holds, for which reason, and for which partitions the alert fires."""
 
     def __init__(self):
-        self.samples = []  # (time, {partition: (reason, seconds)} or None, reasons firing or None)
+        self.samples = []  # (time, {partition: (reason, seconds)} or None, partitions firing or None)
         self.done = threading.Event()
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
@@ -4205,7 +4204,7 @@ class HoldWatch:
     def _loop(self):
         while not self.done.wait(5):
             try:
-                firing = {s["metric"].get("reason") for s in prom('ALERTS{alertname="%s",alertstate="firing"}' % ALERT)}
+                firing = {int(s["metric"].get("partition", -1)) for s in prom('ALERTS{alertname="%s",alertstate="firing"}' % ALERT)}
             except Exception:  # no answer is not "does not fire"
                 firing = None
             self.samples.append((time.time(), blocked_now(), firing))
@@ -4216,23 +4215,31 @@ class HoldWatch:
         return list(self.samples)
 
 
+def blocked_alert(reason, partition=None):
+    """States of SanzuSinkPartitionBlocked for the partitions that the gauge shows held for `reason` now."""
+    held = [p for p, (why, _) in (blocked_now() or {}).items() if why == reason and partition in (None, p)]
+    return sorted({st for p in held for st in alert_state(ALERT, partition=p)})
+
+
 def judge_alerts(samples):
     """From HoldWatch samples: ({reason: longest stretch in s of one partition shown under it with the gauge above
-    120 s}, reasons the alert fired for, problems). A stretch of ALERT_HOLD_S without the alert firing is a problem; a
-    shorter one cannot show it. A sample without an answer neither ends a stretch nor proves that nothing fired."""
+    120 s; "any": the same, whatever the reasons}, reasons of partitions the alert fired for, problems). The alert follows
+    the partition and has no reason label: the reason is the one the gauge shows at that moment, as in the alert's text.
+    A partition held for ALERT_HOLD_S without the alert firing is a problem, also when its reason changed meanwhile; a
+    shorter stretch cannot show it. A sample without an answer neither ends a stretch nor proves that nothing fired."""
     longest, fired, bad, since = {}, set(), {}, {}
     for t, blocked, firing in samples:
-        fired |= firing or set()
         if blocked is None:
             continue
-        now = {(p, reason) for p, (reason, sec) in blocked.items() if sec > 120}
-        since = {k: since.get(k, t) for k in now}
+        fired |= {blocked[p][0] for p in firing or () if p in blocked}
+        held = {p: reason for p, (reason, sec) in blocked.items() if sec > 120}
+        since = {k: since.get(k, t) for k in list(held.items()) + [(p, "any") for p in held]}
         for (p, reason), t0 in since.items():
             longest[reason] = max(longest.get(reason, 0), round(t - t0))
-            if t - t0 >= ALERT_HOLD_S and firing is not None and reason not in firing:
-                bad.setdefault(reason, "%s did not fire for reason=%s although partition %d had been held for it for %d s" % (
-                    ALERT, reason, p, t - t0))
-    return longest, sorted(x for x in fired if x), [bad[r] for r in sorted(bad)]
+            if reason == "any" and t - t0 >= ALERT_HOLD_S and firing is not None and p not in firing:
+                bad.setdefault(held[p], "%s did not fire for partition %d although it had been held for %d s (reason now %s)" % (
+                    ALERT, p, t - t0, held[p]))
+    return longest, sorted(fired), [bad[r] for r in sorted(bad)]
 
 
 def prom(query):
@@ -4249,8 +4256,8 @@ def mismatch_hours(rollup):
 
 def alert_state(name, **labels):
     """States (pending, firing) of the alert's series that carry all of `labels`. Always name the series the fault
-    causes: SanzuRollupMismatch also covers the sketches (rollup distinct_5m / distinct_1h, migration 0218), and
-    SanzuSinkPartitionBlocked has one series per reason."""
+    causes: SanzuRollupMismatch also covers the sketches (rollup distinct_5m / distinct_1h, migration 0218).
+    SanzuSinkPartitionBlocked has one per partition and no reason: use blocked_alert()."""
     sel = "".join(',%s="%s"' % kv for kv in sorted(labels.items()))
     return sorted({s["metric"].get("alertstate") for s in prom('ALERTS{alertname="%s"%s}' % (name, sel))} - {None})
 
