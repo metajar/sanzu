@@ -43,6 +43,7 @@ func TestPropertyExactlyOnce(t *testing.T) {
 	t.Logf("INSERTs whose rollup pushes a Keeper outage cut off (must be above 0): %d", SimOutageCutPushes.Load())
 	t.Logf("holds of more than 2 min that were marked blocked all the way: %d", SimMarkedLong.Load())
 	t.Logf("rollup pushes whose part_log row was lost: %d", SimPartLogLost.Load())
+	t.Logf("INSERTs under a token whose record was gone while a committed part holds it (a re-send the count window did not cover): %d", SimRecordGoneResend.Load())
 	if overtake {
 		t.Logf("overtakes with other rows: %d", SimOvertakes.Load())
 	}

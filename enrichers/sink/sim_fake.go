@@ -170,9 +170,10 @@ type fakeCH struct {
 	// Keeper outage (faultCfg.pOutage): INSERTs fail with 242 and everything that reads system.zookeeper fails, row
 	// lookups work, uncommitted local parts are not dropped and deduplication records do not expire. After it the
 	// table restarts 0 to 10 s later, and the part check detaches an unlisted part some minutes after that.
-	outRNG        *rand.Rand
-	logRNG        *rand.Rand // the draws of pLogLost
-	logLostPushes int        // rollup pushes whose part_log row was lost
+	outRNG            *rand.Rand
+	logRNG            *rand.Rand // the draws of pLogLost
+	logLostPushes     int        // rollup pushes whose part_log row was lost
+	recordGoneResends int        // INSERTs under a token whose record was gone while a committed part holds it
 	// Overtaking (SANZU_OVERTAKE=1): the raw commit and the pushes of the views are not one step. Before each push
 	// other INSERTs run for a drawn time; one with the same token and other rows can push first, and the rollup then
 	// drops this push (its record exists). pushRows: the rows that registered the token's record on a rollup.

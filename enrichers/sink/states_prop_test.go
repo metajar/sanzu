@@ -843,7 +843,7 @@ func (s *statesSim) run() []string {
 					return
 				}
 				s.fake.mu.Lock()
-				if !s.fake.unreachable(shard) {
+				if !s.fake.unreachable(shard) && !s.fake.tableRO() { // no INSERT commits while Keeper is out or the table is read-only
 					s.fake.otherWritersLocked(shard, 1)
 				}
 				s.fake.mu.Unlock()
@@ -1123,6 +1123,7 @@ func TestPropertyStates(t *testing.T) {
 	t.Logf("INSERTs whose rollup pushes a Keeper outage cut off (must be above 0): %d", SimOutageCutPushes.Load())
 	t.Logf("holds of more than 2 min that were marked blocked all the way: %d", SimMarkedLong.Load())
 	t.Logf("rollup pushes whose part_log row was lost: %d", SimPartLogLost.Load())
+	t.Logf("INSERTs under a token whose record was gone while a committed part holds it (a re-send the count window did not cover): %d", SimRecordGoneResend.Load())
 	if ran.Load() < int64(min(n, 40)) {
 		t.Errorf("only %d seeds ran within the budget", ran.Load())
 	}
