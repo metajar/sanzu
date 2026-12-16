@@ -527,8 +527,22 @@ func (f *fakeCH) dupPowerLossUnitReuse(id identity) bool {
 // whose raw record was gone by then (a count window of less than an hour).
 var SimLongHeld, SimLongHeldGone atomic.Int64
 
-// longHeld: caller holds f.mu.
+// longHeld: caller holds f.mu. It also notes, per hour of the rows, the last time an INSERT was sent AGAIN under a token
+// (an identical retry or a heal): retriedWithin.
 func (f *fakeCH) longHeld(proc int, req InsertRequest) {
+	tk := fmt.Sprintf("%d %s", req.Day, req.Token)
+	if f.sentTok[tk] {
+		if f.resentHour == nil {
+			f.resentHour = map[int64]time.Time{}
+		}
+		for _, r := range req.Rows {
+			f.resentHour[r.Time.Unix()/3600] = f.clock.Now()
+		}
+	}
+	if f.sentTok == nil {
+		f.sentTok = map[string]bool{}
+	}
+	f.sentTok[tk] = true
 	for _, p := range f.parts {
 		if !p.inKeeper || p.day != req.Day || p.token != req.Token {
 			continue
@@ -541,4 +555,12 @@ func (f *fakeCH) longHeld(proc int, req InsertRequest) {
 			return
 		}
 	}
+}
+
+// retriedWithin: an INSERT of rows of the hour was sent again (retry or heal) within d before now.
+func (f *fakeCH) retriedWithin(hour int64, d time.Duration) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	at, ok := f.resentHour[hour]
+	return ok && f.clock.Now().Sub(at) <= d
 }
