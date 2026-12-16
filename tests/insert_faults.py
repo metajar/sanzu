@@ -1065,16 +1065,31 @@ def way(i):
             "the INSERT is not in the log" if i["code"] is None else "another: error code %d" % i["code"])
 
 
-def counted_cells(log_text):
-    """{(partition, day): (rows, reasons)} of the INSERTs whose rollups the sink counted as possibly short."""
-    out = {}
+def unverified_lines(log_text):
+    """The sink's WARN lines that count rollups as possibly short, whatever the reason: [{reason, detail, partition, day,
+    token, rows}]; token "" and rows None where the sink could not say (it writes rows=0 then). Connect puts the fields
+    unquoted into msg and detail is free text, so partition and day are the last ones named together."""
+    out = []
     for l in log_text.splitlines():
-        if "could not be healed" not in l:
+        cell = re.findall(r"\bpartition=(\d+) day=(\d+)", l) if "rollups may be short" in l else None
+        if not cell:
             continue
-        l = re.sub(r'\bdetail=("(?:[^"\\]|\\.)*"|\S+)', "", l)  # its text has rows= and the like too
-        f = {k: (re.search(r"\b%s=\"?([\w.-]+)" % k, l) or [None, ""])[1] for k in ("partition", "day", "rows", "reason")}
-        n, why = out.get((f["partition"], f["day"]), (0, ()))
-        out[f["partition"], f["day"]] = (n + int(f["rows"] or 0), tuple(sorted(set(why) | {f["reason"] or "none"})))
+        head, _, rest = l.rpartition(" partition=%s day=%s" % cell[-1])
+        detail = re.search(r"\bdetail=(.*)$", head)
+        token, n = re.search(r"\btoken=\"?([^\s\"]+)", rest), re.search(r"\brows=(\d+)", rest)
+        out.append(dict(reason=(re.search(r"\breason=(\S+)", head) or [0, "none"])[1], detail=detail.group(1).strip('"') if detail
+                        else "", partition=cell[-1][0], day=cell[-1][1], token=token.group(1) if token else "",
+                        rows=int(n.group(1)) or None if n else None))
+    return out
+
+
+def counted_cells(log_text):
+    """{(partition, day): (rows, reasons)} of the INSERTs whose rollups the sink counted as possibly short; rows None: one of
+    the counts does not say how many."""
+    out = {}
+    for u in unverified_lines(log_text):
+        n, why = out.get((u["partition"], u["day"]), (0, ()))
+        out[u["partition"], u["day"]] = (None if None in (n, u["rows"]) else n + u["rows"], tuple(sorted(set(why) | {u["reason"]})))
     return out
 
 
@@ -1089,8 +1104,9 @@ def uncounted_shortfall(short, starved, counted):
     if silent or not starved:
         bad.append("a rollup is short by %d flows and the sink has not counted it for (partition, day) %s" % (
             worst, silent or "unknown: no INSERT without its rollup parts was found in the logs"))
-    n = sum(counted[c][0] for c in starved if c in counted)
-    if worst > n:
+    known = [counted[c][0] for c in starved if c in counted]
+    n = None if None in known else sum(known)
+    if n is not None and worst > n:
         bad.append("a rollup is short by %d flows, the sink has counted %d rows for those cells" % (worst, n))
     return bad
 
@@ -1789,17 +1805,10 @@ def what_became_of(tokens, log_text, resent):
     """How the new owner dealt with each token of unpushed_tokens: counted (its log says the rollups could not be healed),
     healed (it re-sent that INSERT to heal, and did not count it after), resent (an INSERT of its own with the same
     token succeeded), or nothing. A count for a merged part names no token: it stands for its partition and day."""
-    healing, counted, cells = set(), set(), set()
-    for l in log_text.splitlines():
-        m = re.search(r'token="?([^\s"]+)', l)
-        if m and "healing rollups" in l:
-            healing.add(m.group(1))
-        elif "could not be healed" in l:
-            c = re.search(r"partition=(\d+) day=(\d+)", l)
-            if m:
-                counted.add(m.group(1))
-            elif c:
-                cells.add(":%s:d%s:" % c.groups())
+    healing = {m.group(1) for l in log_text.splitlines() if "healing rollups" in l for m in [re.search(r'token="?([^\s"]+)', l)] if m}
+    lines = unverified_lines(log_text)
+    counted = {u["token"] for u in lines}
+    cells = {":%s:d%s:" % (u["partition"], u["day"]) for u in lines if not u["token"]}
     out = {"counted": 0, "healed": 0, "resent": 0, "nothing": 0}
     for t in tokens:
         out["counted" if t in counted else "healed" if t in healing else "resent" if t in resent
@@ -3939,7 +3948,7 @@ def heal_branches(reason, detail):
 
 
 def heal_reasons(since):
-    """Counts by reason of the sink's WARN 'their rollups may be short and could not be healed' in every
+    """Counts by reason of the sink's WARN lines that rollups may be short (unverified_lines) in every
     Connect's log since `since` (None if a log could not be read)."""
     out = {}
     for n in [container("connect")] + [c for c in CLONES]:
@@ -3947,17 +3956,14 @@ def heal_reasons(since):
             p = subprocess.run(["docker", "logs", "--since", since, n], capture_output=True, text=True, timeout=60)
         except Exception:
             return None
-        for l in (p.stdout + p.stderr).splitlines():
-            if "could not be healed" in l:
-                m = re.search(r"reason=(\S+)", l)
-                k = m.group(1) if m else "?"
-                out[k] = out.get(k, 0) + 1
-                d = re.search(r"detail=(.*?) partition=", l)
-                key = "%s: %s" % (k, heal_branches(k, d.group(1).strip('"')) if d else "?")
-                HEAL_DETAILS.setdefault(since, {})
-                HEAL_DETAILS[since][key] = HEAL_DETAILS[since].get(key, 0) + 1
-                if d and key not in HEAL_EXAMPLES:
-                    HEAL_EXAMPLES[key] = d.group(1).strip('"')[:400]
+        for u in unverified_lines(p.stdout + p.stderr):
+            k = u["reason"]
+            out[k] = out.get(k, 0) + 1
+            key = "%s: %s" % (k, heal_branches(k, u["detail"]) if u["detail"] else "?")
+            HEAL_DETAILS.setdefault(since, {})
+            HEAL_DETAILS[since][key] = HEAL_DETAILS[since].get(key, 0) + 1
+            if u["detail"] and key not in HEAL_EXAMPLES:
+                HEAL_EXAMPLES[key] = u["detail"][:400]
     return out
 
 

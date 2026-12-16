@@ -39,7 +39,7 @@ split = (p(A, 10.05, 21, early) + p(A, 10.2, 21, late, 389) + p(B, 10.06, 16, ea
 got, r = nested([q(A, 10, 21), q(B, 10.01, 16)], split)
 check(got, (1, 1, 1), "split")
 check(r["split_flows"], {t: -5 for t in late}, "split: flows against raw")
-check(r["wrong"], {t: {"short": 1, "over": 0, "without a part": 0} for t in late}, "split: wrong rollups")
+check(r["wrong"], {t: {"short": 1, "over": 0, "other rows": 0, "without a part": 0} for t in late}, "split: wrong rollups")
 check(o.with_backlog([[1, 10], [1, 11], [2, 12], [3, 13], [1, 60], [4, 5], [2, 99]], [8, 50], [(9, {1: 400, 2: 0, 3: 400}), (55, {1: 400})],
                      333), {"n": 5, "with_backlog": 3, "backlog_unknown": 1}, "with_backlog")
 check(sorted(r["split_tokens"][0]["rollups"]), sorted(late), "split: the rollups named")
@@ -64,7 +64,7 @@ check((got, r["not_decidable"], r["other_tokens"]), ((1, 1, 0), 0, []), "differe
 check(r["raw_to_last_rollup_ms"]["n"], 1, "only an INSERT that created all six counts for the delay")
 # the dropped INSERT has no part_log row: read_rows / 6
 got, r = nested([q(A, 10, 21), q(B, 20, 16)], p(A, 10.05, 21))
-check((got, r["rows_from"]), ((1, 1, 0), {"part_log": 1, "read_rows": 1, "unknown": 0}), "rows from read_rows")
+check((got, r["rows_from"]), ((1, 1, 0), {"part_log": 1, "query_id": 0, "read_rows": 1, "unknown": 0}), "rows from read_rows")
 # nothing is known of the INSERT that created raw (a killed server lost its log)
 got, r = nested([q(A, 10, 0, type="QueryStart"), q(B, 20, 16)], p(B, 20.05, 16, error=389))
 check((got, r["not_decidable"]), ((1, 0, 0), 1), "log lost")
@@ -87,6 +87,18 @@ check((r["rollup_without_a_part"], r["maker_not_logged"], r["wrong"], o.starved(
 check(o.by_kind({"met": [[1, 5, 9, True], [1, 15, 9, False]], "wrong_at": [[1, 15, "t", "short"]]}, [(1, "join"), (10, "kill")]),
       {"join": [1, 1, 0], "kill": [1, 0, 1]}, "by_kind")
 check(len(met(10.5, [])), 1, "met: the first one wrote nothing, its end counts")
+# query ids of 0.2.0: the rows are compared by their hash. The example is the one of enrichers/sink/queryid_test.go's form
+NA, NB = ("sanzu-sink-%s-7-l1.3-r%dx%s" % (c * 12, 21, h * 16) for c, h in (("a", "1"), ("b", "2")))
+r = o.classify([q(NA, 10, 21), q(NB, 10.2, 21)], p(NA, 10.05, 21, early) + p(NB, 10.6, 21, late))
+check((r["two_processes"], r["different_rows"], r["split"], r["rows_by_hash"], r["layouts"]), (1, 1, 1, 2, ["1.3"]), "hash: equal counts, other rows")
+check(r["wrong"], {t: {"short": 0, "over": 0, "other rows": 1, "without a part": 0} for t in late}, "hash: wrong rollups")
+NB = NB.replace("2" * 16, "1" * 16)
+r = o.classify([q(NA, 10, 21), q(NB, 10.2, 21)], p(NA, 10.05, 21, early) + p(NB, 10.6, 21, late))
+check((r["different_rows"], r["equal_rows_split"], r["wrong"]), (0, 1, {}), "hash: the same rows")
+r = o.classify([q(NA, 10, 0, type="ExceptionWhileProcessing")], [])
+check((r["inserts"], r["rows_from"]["query_id"], r["rows_from"]["unknown"]), (1, 1, 0), "hash: a failed INSERT says its rows too")
+go = open(os.path.join(os.path.dirname(os.path.abspath(o.__file__)), "..", "enrichers", "sink", "queryid.go")).read()
+check(all(x in go for x in ('"sanzu-sink-%s-%d-l%s-r%dx%s"', "[0-9a-f]{16}")), True, "queryid.go still writes the form that QID reads")
 # raw was created, a rollup by nobody; the same token on another shard is another token
 got, r = nested([q(A, 10, 21), q(B, 20, 16), q(A[:-1] + "2", 10, 5, token=TOKEN.replace("s1of1", "s2of2"))],
                 p(A, 10.05, 21, early) + p(B, 20.05, 16, (o.RAW,), 389))

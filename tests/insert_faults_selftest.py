@@ -179,7 +179,8 @@ f.run, f.container, f.recreate_connect = real_run, real_container, real_recreate
 got = f.what_became_of(["a:u1", "a:u2", "a:u3", "a:u4", "a:7:d20261215:g1:u5:s1of1"], "\n".join((
     'level=info msg="healing rollups: re-sending the identical INSERT of a stored part" part=x token=a:u1',
     'level=info msg="healing rollups: re-sending the identical INSERT of a stored part" part=y token="a:u2"',
-    'level=warn msg="rows found stored; their rollups may be short and could not be healed" reason=failed token="a:u2"',
+    'level=warn msg="rows found stored; their rollups may be short and could not be healed reason=failed detail=a b '
+    'partition=7 day=20261216 shard=1 token=a:u2 verify_rollups=--from \'2026-12-16 05:00\' --to \'2026-12-16 06:00\' part=z rows=5" @service=benthos',
     'level=warn msg="rows found stored; their rollups may be short and could not be healed reason=no_log detail=x '
     'partition=7 day=20261215 part=z rows=0 token=" @service=benthos')),
     {"a:u1", "a:u3"})
@@ -215,6 +216,19 @@ line = ('level=warning msg="rows found stored that this process did not send; th
         'reason=window_short detail="x=1 rows=9" partition=%d day=20261216 part=p rows=%d token="flows-raw:3:d20261216:g0:u7:s1of1"')
 cells = f.counted_cells("\n".join([line % (3, 100), line % (3, 50), "other"]))
 check(cells == {("3", "20261216"): (150, ("window_short",))}, "counted_cells: %r" % cells)
+# a line of the hand-over run of 2026-12-16 (the sink before 0.2.0's query ids), and the two other counts of the sink
+real_line = ('time="2026-12-16T05:23:09Z" level=warning msg="rows found stored that this process did not send; their rollups may be short and could not be '
+             'healed reason=no_log detail=no_log: source without event, young-overlap: its blocks 1225..1225 overlap blocks 1225..1225 an INSERT '
+        'committed in the period (part 20261216_1225_1225_0, no part_log event in the last 737 s) partition=12 day=20261216 '
+        'part=20261216_1221_1225_1,20261216_1224_1224_0 rows=0 token=" @service=benthos label=clickhouse path=root.output.retry.output.fallback.0')
+gave = ('level=warning msg="rows of an INSERT whose outcome stayed unknown are stored; its rollups may be short reason=gave_up detail=the INSERT '
+        'was not repeated until it returned OK partition=3 day=20261216 shard=1 token=flows-raw:3:d20261216:g0:u7:s1of1 verify_rollups=--from '
+        '\'2026-12-16 05:00\' --to \'2026-12-16 06:00\' rows=77" @service=benthos')
+got = f.unverified_lines(real_line + "\n" + gave + "\nrollups may be short, no fields")
+check([(u["reason"], u["partition"], u["token"], u["rows"]) for u in got] == [("no_log", "12", "", None), (
+    "gave_up", "3", "flows-raw:3:d20261216:g0:u7:s1of1", 77)] and "young-overlap" in got[0]["detail"], "unverified_lines: %r" % got)
+check(f.counted_cells(real_line + "\n" + gave) == {("12", "20261216"): (None, ("no_log",)), ("3", "20261216"): (77, ("gave_up",))}, "counted_cells")
+check(f.uncounted_shortfall([("t", 1, 500, 400)], {("12", "20261216")}, f.counted_cells(real_line)) == [], "a count without a number has no limit")
 c3, c4 = ("3", "20261216"), ("4", "20261216")
 for short, starved, want in (([], {c3}, 0), ([("t", 1, 500, 400)], {c3}, 0), ([("t", 1, 500, 340)], {c3}, 1),
                              ([("t", 1, 500, 400)], {c3, c4}, 1), ([("t", 1, 500, 400)], set(), 2), ([("t", 1, 400, 500)], {c3}, 1)):

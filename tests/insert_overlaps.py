@@ -15,7 +15,8 @@ over the logs of a running stack (this checkout's .env; SANZU_SHARDS=2 for two s
   python3 tests/insert_overlaps.py [--since EPOCH] [--until EPOCH] [--json FILE]     (default: the last 24 h)
 
 How it decides:
-  process   the random part of the sink's query id, sanzu-sink-<process>-<n>
+  process   the random part of the sink's query id, sanzu-sink-<process>-<n>-l<weights>-r<rows>x<hash of the rows>; a sink
+            before 0.2.0 wrote only the first two
   created   the INSERT's NewPart row in part_log has error 0 (389: ClickHouse dropped the part as a duplicate). An
             INSERT forwarded to another server has another query id there: initial_query_id leads back
   rows      of the raw part the INSERT wrote, dropped or not; without one read_rows / 6 (the block is read once for
@@ -36,7 +37,7 @@ ROLLUPS = ("flows_1m_local", "flows_5m_local", "flows_1h_local", "flows_distinct
 TABLES = (RAW,) + ROLLUPS
 DEDUPLICATED = 389  # INSERT_WAS_DEDUPLICATED
 SINK_TOKEN = re.compile(r"^[^:]+:\d+:d\d{8}:g\d+:u\d+:s\d+of\d+$")
-QID = re.compile(r"^sanzu-sink-([0-9a-f]+)-\d+$")
+QID = re.compile(r"^sanzu-sink-([0-9a-f]+)-\d+(?:-l(\d+(?:\.\d+)*)-r(\d+)x([0-9a-f]{16}))?$")  # enrichers/sink/queryid.go
 LISTED = 50  # tokens listed per kind
 
 
@@ -106,8 +107,10 @@ def merge(queries, parts):
         i["process"] = m.group(1) if m else None
         by_read = (i["read_rows"] // len(TABLES) if i["type"] == "QueryFinish" and not i["forwarded"]
                    and i["read_rows"] and i["read_rows"] % len(TABLES) == 0 else None)
-        i["sources_differ"] = bool(i["raw_rows"] and by_read and i["raw_rows"] != by_read)
+        i["layout"], said, i["hash"] = (m.group(2), int(m.group(3) or 0), m.group(4)) if m else (None, 0, None)
+        i["sources_differ"] = len({n for n in (i["raw_rows"], by_read, said) if n}) > 1
         i["rows"], i["rows_from"] = ((i["raw_rows"], "part_log") if i["raw_rows"] else
+                                     (said, "query_id") if said else
                                      (by_read, "read_rows") if by_read else (None, "unknown"))
     return inserts, unknown
 
@@ -193,11 +196,12 @@ def classify(queries, parts, since=0, until=float("inf"), several=None):
               if any(since <= i["start"] <= until for i in v)}
     sent = [i for v in tokens.values() for i in v]
     out = {"inserts": len(sent), "tokens": len(tokens), "processes": len({i["process"] for i in sent}),
+           "rows_by_hash": sum(bool(i["hash"]) for i in sent), "layouts": sorted({i["layout"] or "not named" for i in sent}),
            "not_the_sinks": len(inserts) - len([i for i in inserts.values() if i["process"]]),
            "raw_parts_of_unlogged_queries": unknown,
            # an INSERT with a token of the sink under another query id would be missing from the counts: must be 0
            "sink_tokens_under_other_ids": sum(not i["process"] and bool(SINK_TOKEN.match(i["token"])) for i in inserts.values()), "handovers": handovers(sent),
-           "rows_from": {k: sum(i["rows_from"] == k for i in sent) for k in ("part_log", "read_rows", "unknown")},
+           "rows_from": {k: sum(i["rows_from"] == k for i in sent) for k in ("part_log", "query_id", "read_rows", "unknown")},
            "rows_sources_differ": sum(i["sources_differ"] for i in sent),
            "inserts_by_address": {a: sum(i["address"] == a for i in sent) for a in sorted({i["address"] for i in sent})},
            "sent_again_by_the_same_process": 0, "two_processes": 0, "different_rows": 0, "split": 0,
@@ -224,9 +228,10 @@ def classify(queries, parts, since=0, until=float("inf"), several=None):
         out["maker_not_logged"] += bool(hidden)
         out["rollup_without_a_part"] += bool(lacking)
         two = len({i["process"] for i in used}) > 1
-        known = {i["rows"] for i in used if i["rows"] is not None}
-        differ = len(known) > 1
-        unsure = not makers[RAW] or (not differ and any(i["rows"] is None for i in used))
+        # the rows themselves where every query id names them, else their number
+        by = "hash" if all(i["hash"] for i in used) else "rows"
+        differ = len({i[by] for i in used if i[by] is not None}) > 1
+        unsure = not makers[RAW] or (not differ and any(i[by] is None for i in used))
         out["two_processes" if two else "sent_again_by_the_same_process"] += 1
         kind = None
         if two:
@@ -247,8 +252,11 @@ def classify(queries, parts, since=0, until=float("inf"), several=None):
             "rollups": {}}
         for t in split:
             m = makers[t][0]
+            entry["by"] = by
+            if m["hash"] and first["hash"] and m["hash"] != first["hash"] and m["rows"] == first["rows"]:
+                entry["rollups"][t] = {"other_rows": True}
             flows = m["rows"] - first["rows"] if None not in (m["rows"], first["rows"]) else None
-            entry["rollups"][t] = {"by": m["qid"], "ms_after_raw": round(1000 * (m["made"][t] - first["made"][RAW]), 1),
+            entry["rollups"][t] = {**entry["rollups"].get(t, {}), "by": m["qid"], "ms_after_raw": round(1000 * (m["made"][t] - first["made"][RAW]), 1),
                                    "flows_against_raw": flows}
             if kind == "split" and flows:
                 out["split_flows"][t] = out["split_flows"].get(t, 0) + flows
@@ -258,8 +266,8 @@ def classify(queries, parts, since=0, until=float("inf"), several=None):
             entry["maker_not_logged"] = hidden
         # a rollup that holds other flows than raw for the token: created by an INSERT with fewer or more rows, or by none
         for t, how in [(t, "short" if r["flows_against_raw"] < 0 else "over") for t, r in entry["rollups"].items()
-                       if r["flows_against_raw"]] + [(t, "without a part") for t in lacking]:
-            of = out["wrong"].setdefault(t, {"short": 0, "over": 0, "without a part": 0})
+                       if r["flows_against_raw"]] + [(t, "other rows") for t, r in entry["rollups"].items() if r.get("other_rows")] + [(t, "without a part") for t in lacking]:
+            of = out["wrong"].setdefault(t, {"short": 0, "over": 0, "other rows": 0, "without a part": 0})
             of[how] += 1
             out["wrong_at"].append([int(token.split(":")[1]), round(used[1]["start"], 3), t, how])
         listed = out["split_tokens" if kind == "split" else "other_tokens"]
@@ -296,7 +304,7 @@ def clock(t):
 def text(o):
     """The figures as lines."""
     h, a, b = o["handovers"], o["raw_to_first_rollup_ms"], o["raw_to_last_rollup_ms"]
-    out = ["tokens used by INSERTs of two processes %d; of those with different row counts %d; of those raw and a rollup "
+    out = ["tokens used by INSERTs of two processes %d; of those with different rows %d; of those raw and a rollup "
            "created by different INSERTs %d%s" % (
                o["two_processes"], o["different_rows"], o["split"], "" if not o["split_flows"] else
                " (flows against raw: %s)" % ", ".join("%s %+d" % kv for kv in sorted(o["split_flows"].items()))),
@@ -305,18 +313,21 @@ def text(o):
                                 h["gap_ms"]["max"]),
            "raw part to the same INSERT's rollup parts, ms: first p50 %s p99 %s max %s, last p50 %s p99 %s max %s (%d INSERTs)"
            % (a["p50"], a["p99"], a["max"], b["p50"], b["p99"], b["max"], a["n"]),
-           "beside them: not decidable %d, split with equal row counts (a heal) %d, split within one process %d, sent again "
+           "beside them: not decidable %d, split with the same rows (a heal) %d, split within one process %d, sent again "
            "by the same process %d, a rollup without a part %d, a rollup part whose maker is not logged %d, a table with two created parts %d" % (
                o["not_decidable"], o["equal_rows_split"], o["same_process_split"], o["sent_again_by_the_same_process"],
                o["rollup_without_a_part"], o["maker_not_logged"], o["created_twice"])]
     out.append("INSERTs of two processes with one token that met (the second arrived before the first one's last rollup part): "
                "%d (%d on the same server), in %d of them raw's part was already there (%d on the same server)%s" % (
                    len(o["met"]), sum(m[4] for m in o["met"]), sum(m[3] for m in o["met"]), sum(m[3] and m[4] for m in o["met"]), "" if o["met"] else ": THE CASE WAS NOT TESTED"))
-    out.append("wrong rollups among the tokens with several INSERTs: %s (by row counts: equal counts with other rows show "
-               "only in a comparison of bytes and packets)" % ("; ".join("%s %s" % (t, ", ".join("%s %d" % kv for kv in n.items() if kv[1]))
-                                    for t, n in sorted(o["wrong"].items())) or "0"))
+    out.append("wrong rollups among the tokens with several INSERTs: %s (%s)" % ("; ".join("%s %s" % (t, ", ".join("%s %d" % kv for kv in n.items() if kv[1]))
+                                    for t, n in sorted(o["wrong"].items())) or "0",
+                                    "by the hash of the rows in the query id, layouts %s" % ", ".join(o["layouts"])
+                                    if o["inserts"] and o["rows_by_hash"] == o["inserts"] else
+                                    "by row counts for %d of %d INSERTs: equal counts with other rows show only in a comparison of bytes "
+                                    "and packets" % (o["inserts"] - o["rows_by_hash"], o["inserts"])))
     if o["sink_tokens_under_other_ids"] or o["rows_sources_differ"] or o["rows_from"]["unknown"] or o["raw_parts_of_unlogged_queries"] or o.get("restarted"):
-        out.append("limits: row count unknown for %d INSERTs, part_log and read_rows disagree for %d, raw parts of unlogged "
+        out.append("limits: row count unknown for %d INSERTs, part_log, query id and read_rows disagree for %d, raw parts of unlogged "
                    "queries %d, sink tokens under other query ids %d, restarted inside the window: %s" % (
                        o["rows_from"]["unknown"], o["rows_sources_differ"], o["raw_parts_of_unlogged_queries"],
                        o["sink_tokens_under_other_ids"],
