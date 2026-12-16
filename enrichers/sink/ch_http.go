@@ -53,7 +53,6 @@ type HTTPBackend struct {
 	client  *http.Client
 	cur     atomic.Int32
 	cluster atomic.Pointer[string] // resolved cluster name
-	nShards atomic.Int32
 	// replicas of each shard (system.clusters host_name) as Check or the last refresh read them (nil: not read)
 	replicas atomic.Pointer[[][]string]
 	ident    identityState // hostName() <-> system.clusters host_name (identity.go)
@@ -383,7 +382,6 @@ func (b *HTTPBackend) readTopology(ctx context.Context) (Topology, error) {
 		return topo, err
 	}
 	topo.Shards = len(topo.Replicas)
-	b.nShards.Store(int32(topo.Shards))
 	b.replicas.Store(&topo.Replicas)
 	return topo, nil
 }
@@ -673,7 +671,8 @@ func (b *HTTPBackend) Insert(ctx context.Context, req InsertRequest) error {
 	if req.QueryID != "" {
 		v.Set("query_id", req.QueryID)
 	}
-	if req.Shard >= 0 && b.shards() > 1 {
+	if req.Shard >= 0 {
+		// also with one shard: a cluster that has just grown would split the INSERT over its shards until the sink knows
 		v.Set("insert_shard_id", strconv.Itoa(req.Shard+1))
 	}
 	v.Set("max_execution_time", secs(b.cfg.InsertTimeout))
@@ -732,11 +731,6 @@ func withUnit(line []byte, unit uint64) []byte {
 	out = append(out, `"sanzu_unit":`...)
 	out = strconv.AppendUint(out, unit, 10)
 	return append(out, '}')
-}
-
-func (b *HTTPBackend) shards() int {
-	// set by the Sink through Topology; the backend learns it in Check
-	return int(b.nShards.Load())
 }
 
 func offsetsList(offs []int64) string {
@@ -1456,7 +1450,8 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 	var recent recentCommits // see provablyOld
 	// One query for the window a retry could be about: every part event of the day partition younger than
 	// that (plus a margin), on the claim's shard. The chain of merges is hundreds of levels deep under
-	// load, so it is followed here, not one query per level.
+	// load, so it is followed here, not one query per level. Only events that made a part (error = 0): an INSERT that
+	// was dropped as a duplicate is logged too (NewPart, error 389), under a part name that a real part gets later.
 	type ev struct {
 		typ, qid, host string
 		rows           int64
@@ -1467,7 +1462,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT h, part_name, event_type, rows, query_id, at, merged_from FROM clusterAllReplicas(%s, view(`+
 		`SELECT hostName() AS h, part_name, event_type, rows, query_id, toUnixTimestamp(event_time) AS at, merged_from `+
 		`FROM system.part_log WHERE database = %s AND table = %s AND partition_id = %s%s `+
-		`AND event_date >= today() - 1 AND event_time >= now() - %d AND event_type IN ('NewPart', 'MergeParts', 'MutatePart')))`,
+		`AND event_date >= today() - 1 AND event_time >= now() - %d AND event_type IN ('NewPart', 'MergeParts', 'MutatePart') AND error = 0))`,
 		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), hostFilter, window), params, b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
 		return nil, "", err
@@ -1583,8 +1578,9 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 			}
 		}
 	}
-	// Were the materialized views pushed? Every rollup table has a NewPart whose query id is the INSERT's,
-	// or the id of any other query that carried the same insert_deduplication_token (an identical retry
+	// Were the materialized views pushed? Every rollup table has a NewPart that was created (error = 0; a dropped
+	// push is logged with 389 and does not say who created the part) under the INSERT's query id, or the id of any
+	// other query that carried the same insert_deduplication_token, also one that failed later (an identical retry
 	// of this process or another, a heal): the rollup block of the token is stored whichever query made it.
 	mvOK := map[string]bool{} // by leaf query id
 	if len(b.cfg.RollupTables) > 0 && len(leaves) > 0 {
@@ -1614,8 +1610,8 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 			}
 			sort.Strings(tl)
 			trows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT query_id, tok FROM clusterAllReplicas(%s, view(`+
-				`SELECT query_id, Settings['insert_deduplication_token'] AS tok FROM system.query_log `+
-				`WHERE event_date >= today() - 1 AND Settings['insert_deduplication_token'] IN (%s) AND type = 'QueryFinish'))`,
+				`SELECT DISTINCT query_id, Settings['insert_deduplication_token'] AS tok FROM system.query_log `+
+				`WHERE event_date >= today() - 1 AND Settings['insert_deduplication_token'] IN (%s)))`,
 				sqlStr(cluster), strings.Join(tl, ",")), params, b.cfg.LookupTimeout+2*time.Second)
 			if err != nil {
 				return nil, "", err
@@ -1637,7 +1633,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 		}
 		mrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT query_id, table FROM clusterAllReplicas(%s, view(`+
 			`SELECT query_id, table FROM system.part_log WHERE database = %s AND table IN (%s)%s `+
-			`AND event_date >= today() - 1 AND event_type = 'NewPart' AND query_id IN (%s) GROUP BY query_id, table))`,
+			`AND event_date >= today() - 1 AND event_type = 'NewPart' AND error = 0 AND query_id IN (%s) GROUP BY query_id, table))`,
 			sqlStr(cluster), sqlStr(b.cfg.Database), strings.Join(tl, ","), hostFilter, strings.Join(q, ",")), params, b.cfg.LookupTimeout+2*time.Second)
 		if err != nil {
 			return nil, "", err
