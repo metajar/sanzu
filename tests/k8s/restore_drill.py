@@ -250,7 +250,9 @@ class Drill:
                     if "claim is waiting" in l:
                         waits.append(l.strip())
                         t = chaos.log_line_time(l)
-                        if until is None or t is None or t > until:
+                        # only the hold of the raise is expected, and only until it ends; another reason
+                        # (unit_missing, visibility, ...) that clears by itself is still reported
+                        if until is None or t is None or t > until or not hold_reason_generation(l):
                             late.append(l.strip())
         blocked = self.cl.prom("max(sanzu_sink_partition_blocked_seconds)")
         bv = float(blocked[0]["value"][1]) if blocked else 0.0
@@ -441,6 +443,11 @@ def install_sigterm():
     return handler
 
 
+def hold_reason_generation(line):
+    """Is this 'claim is waiting' line the hold that every raise causes (reason generation), not another hold?"""
+    return re.search(r"""\breason["']?[=:]\s*["']?generation\b""", line) is not None
+
+
 def refusal(a, script):
     """The real drill raises the generation: without the sink's script it does not start (nothing is contacted)."""
     if not a.dry_run and not os.access(script, os.X_OK):
@@ -477,7 +484,9 @@ def main():
     d.hold_connect = False
     d.step = "-"
     install_sigterm()
-    refused = refusal(a, d.raise_script())
+    current = subprocess.run(["kubectl", "config", "current-context"], capture_output=True, text=True).stdout.strip() \
+        if (a.context and not a.dry_run) else ""
+    refused = refusal(a, d.raise_script()) or (keeper_hit.context_refusal(a.context, current) if not a.dry_run else None)
     if refused:
         print(f"REFUSED: {refused}", file=sys.stderr)
         return 2

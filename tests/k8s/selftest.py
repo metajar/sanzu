@@ -1058,6 +1058,25 @@ def r_sigterm_is_handled_like_ctrl_c(env):
 
 
 @test
+def context_must_be_the_current_one(env):
+    kh = env.kh
+    ok(kh.context_refusal("lab", "other"), "different context refused")
+    eq(kh.context_refusal("lab", "lab"), None)
+    eq(kh.context_refusal("", "other"), None, "no --context: the current one is used everywhere")
+
+
+@test
+def r_only_the_hold_of_the_raise_is_excused(env):
+    rdl = env.mod("restore_drill")
+    ok(rdl.hold_reason_generation('WARN claim is waiting reason="generation" partition=3'))
+    ok(rdl.hold_reason_generation("claim is waiting reason=generation"))
+    ok(not rdl.hold_reason_generation('claim is waiting reason="unit_missing"'))
+    ok(not rdl.hold_reason_generation("claim is waiting"))
+    src = rdl.__source__
+    ok("or not hold_reason_generation(l)" in src, "claims() uses it")
+
+
+@test
 def r_real_drill_refuses_without_the_script(env):
     rdl, d, calls = restore_drill_obj(env)
     ok(rdl.refusal(d.a, "/nonexistent/raise_generation.sh"), "the real drill must refuse")
@@ -1312,6 +1331,12 @@ mutant("keeper-insert starts without sanzu_unit", "chaos",
        ["keeper_insert_refuses_without_sanzu_unit"])
 mutant("the sanzu_unit check is not called", "chaos",
        [("            require_sanzu_unit(lab)\n            lab.kmem", "            lab.kmem")], ["keeper_insert_refuses_without_sanzu_unit"])
+
+
+mutant("a different --context is accepted", "keeper_hit",
+       [("    if wanted and wanted != current:", "    if False:")], ["context_must_be_the_current_one"])
+mutant("any waiting claim in the window is excused", "restore_drill",
+       [(" or not hold_reason_generation(l):", ":")], ["r_only_the_hold_of_the_raise_is_excused"])
 
 
 # ----------------------------------------------------------------------------------------------------------

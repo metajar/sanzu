@@ -791,6 +791,12 @@ def main(argv=None, make_backend=None, kube=None, now=time.time, sleep=time.slee
     a.gen = ""
     a.own_exporters = [x for x in a.own_exporters.split(",") if x]
     a.tmpdir = os.environ.get("TMPDIR", "/tmp")
+    if a.context and make_backend is None:
+        cur = subprocess.run(["kubectl", "config", "current-context"], capture_output=True, text=True).stdout.strip()
+        why = keeper_hit.context_refusal(a.context, cur)
+        if why:
+            print(f"REFUSED: {why}", file=sys.stderr)
+            return EXIT["refused"]
     miss = missing_scripts(a)
     a.scripts_missing = miss
     errs = check_args(a, miss, now())
