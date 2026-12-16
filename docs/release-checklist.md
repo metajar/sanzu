@@ -44,6 +44,8 @@ Versions follow semantic versioning: a schema change that needs a migration, a c
 
    Both packages are public (checked on 2026-12-16); check that they still are. Record both digests.
 9. **Check as a stranger, without any login:**
+   - The published images carry their licence texts:
+     `CONNECT_IMAGE=ghcr.io/metajar/sanzu-connect:$(cat VERSION) GOFLOW2_IMAGE=ghcr.io/metajar/sanzu-goflow2:$(cat VERSION) tests/licences_image.sh`
    - Pull every default image of the chart and of the Docker stack. `DOCKER_CONFIG` points to an empty directory, so
      no stored login is used. (The Docker stack builds its own `sanzu-*` images; they have no registry name and are
      left out.)

@@ -77,6 +77,7 @@ enrichers-gen: ## Write everything derived from the enrichers: imports, YAML, mi
 test-enrichers: ## Enricher checks without a stack: Go vet/test -race, licences, broken sources, hit-path gate, a new enricher's Go checks
 	tests/enrichers_unit.sh
 	tests/enrichers_license.sh
+	tests/licences_image.sh
 	tests/enrichers_degraded.sh
 	tests/enrichers_gate.sh
 	tests/enrichers_newcomer.sh quick
@@ -179,7 +180,7 @@ test-flowgen: up ## Start the stack, then check sFlow, NetFlow v9 and IPFIX flow
 
 GOFLOW2_IMAGE ?= sanzu-goflow2:$(SANZU_VERSION)
 goflow2-image: ## Build sanzu-goflow2:<VERSION> (or GOFLOW2_IMAGE=...), goflow2 v2.2.7 + the Kafka producer patch (goflow2/build/)
-	DOCKER_BUILDKIT=1 docker build -t $(GOFLOW2_IMAGE) goflow2/build
+	DOCKER_BUILDKIT=1 docker build --build-context licences=enrichers/licences -t $(GOFLOW2_IMAGE) goflow2/build
 
 test-udp-loss: up ## Start the stack, then flood goflow2 and check the kernel UDP drop metric rises (leaves it running)
 	tests/udp_loss.sh

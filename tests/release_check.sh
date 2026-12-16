@@ -18,6 +18,10 @@ av=$(sed -n 's/^appVersion:[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1
 [ "$av" = "$v" ] || fail "Chart.yaml appVersion '$av' != VERSION '$v'"
 grep -Eq "^## \[$v\]" CHANGELOG.md || fail "CHANGELOG.md has no '## [$v]' section"
 [ -f docs/release-checklist.md ] || fail "docs/release-checklist.md missing"
+# /licenses/README.txt in the published images names the release tag of their source.
+for f in enrichers/build/Dockerfile goflow2/build/Dockerfile; do
+  grep -qx "ARG SANZU_RELEASE=v$v" "$f" || fail "$f: ARG SANZU_RELEASE is not v$v"
+done
 
 python3 - <<'PY' || fail ".woodpecker.yaml / ci/run.sh check"
 import re, sys
