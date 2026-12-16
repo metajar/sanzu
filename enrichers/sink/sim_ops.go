@@ -183,6 +183,23 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32, queryID stri
 	}
 	// R3: the lookup the number was chosen on showed a higher unit of the cell: this one was a hole, whatever the log says
 	hole := f.claimSaw[queryID][c]
+	if hole > unit { // measured: how the reuse would have been filed without what raw showed
+		would := "nothing_would_excuse_it"
+		if evidence {
+			would = "the_insert_log_showed_it"
+		} else {
+			for _, r := range []string{"replica_silent_or_just_back", "log_row_not_read_yet", "query_log_lost_everywhere", "query_log_crash", failedRowGone, failedRowPresent} {
+				if cause[r] {
+					would = r
+					break
+				}
+			}
+		}
+		if f.truth.holeFiled == nil {
+			f.truth.holeFiled = map[string]int{}
+		}
+		f.truth.holeFiled[would]++
+	}
 	evidence = evidence || hole > unit
 	f.truth.reused[k] = f.truth.reused[k] || evidence
 	rule := ""

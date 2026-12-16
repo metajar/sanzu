@@ -66,6 +66,7 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 			}
 			var wg sync.WaitGroup
 			var rebuilds reach // the hour rebuild counters of the variant's own runs
+			var holes reach    // reuses of a unit below one that raw showed, by how the log alone files them
 			for w := 0; w < 3; w++ {
 				wg.Add(1)
 				go func() {
@@ -81,6 +82,13 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 						for _, k := range []string{"seeds_with_rebuild", "rollup_rebuild_hour", "rebuild_hour_retried_in_the_hour_before", "rebuild_hour_push_landed_after"} {
 							rebuilds.add(k, int(rc.get(k)))
 						}
+						rc.mu.Lock()
+						for k, n := range rc.n {
+							if strings.HasPrefix(k, "hole_reused_") {
+								holes.add(k, int(n))
+							}
+						}
+						rc.mu.Unlock()
 						if len(v) == 0 {
 							continue
 						}
@@ -116,6 +124,9 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 				}()
 			}
 			wg.Wait()
+			if bv.v.SmallestUnused || isBaseline {
+				t.Logf("reuses below a unit raw showed, %q: %s", bv.name, &holes)
+			}
 			if bv.early {
 				t.Logf("hour rebuild counters of the early variant (%d seeds): %s", ran.Load(), &rebuilds)
 			}

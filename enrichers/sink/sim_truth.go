@@ -53,6 +53,7 @@ type truth struct {
 	replicaLost      map[cellGen]time.Time          // SYSTEM DROP REPLICA lost committed rows of the cell at
 	opDeleted        map[cellGen]time.Time          // the operator deleted rows of the cell, or dropped its partition, at
 	dupUnitRows      map[identity]bool              // rows raw holds twice under power_loss_unit_reused_duplicate
+	holeFiled        map[string]int                 // reuses of a unit that raw showed a higher one above, by how the log alone files them
 	pushAfterRebuild map[int64]bool                 // rebuilt hours for which a push of one of their rows landed afterwards
 	rebuiltCopies    map[identity]int               // raw copies of a row when its hour was rebuilt
 	diskLostTok      map[bkey]bool                  // tokens whose raw part lost its only copy with the disk

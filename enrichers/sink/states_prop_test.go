@@ -1010,6 +1010,9 @@ func (s *statesSim) run() []string {
 			fmt.Printf("seed %d: a push landed after the rebuild in %d hours (rule, not the early variant)\n", s.st.seed, n)
 		}
 	}
+	for rule, n := range s.fake.truth.holeFiled {
+		s.reach.add("hole_reused_"+rule, n)
+	}
 	s.reach.add("virtual_minutes", int(time.Since(began).Minutes()))
 	if n := s.classes["power_loss_unit_reused_duplicate"]; n > 0 { // the classes count rows: the seeds too
 		fmt.Printf("seed %d: power_loss_unit_reused_duplicate used for %d rows (SINK_DUMP with this seed for the trace)\n", s.st.seed, n)
