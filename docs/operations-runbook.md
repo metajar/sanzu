@@ -490,7 +490,7 @@ It also counts the first counts of a fresh process (the counter exists at 0 from
 | `foreign_token`, `rowset_mismatch` | the token is not the sink's, or the rows are not exactly the INSERT's (a block number used twice, as after a re-created table, counts here) | may be short, counted |
 | `insert_failed` | the re-send failed | may be short, counted |
 
-**`sanzu_sink_rollups_unchecked_total` once, right after an upgrade from a version before 0.2.0: expected.** The query ids of the old version do not say which rows an INSERT carried, so the sink cannot prove that the rollups of its last INSERTs are right. Compare the hours named in the WARN; if they match raw, nothing else is to be done. If the counter keeps rising, the upgrade is not the reason. [Code not merged]
+**`sanzu_sink_rollups_unchecked_total` once, right after the upgrade of a cluster that ran the pre-release exactly-once sink: expected.** The query ids of the old version do not say which rows an INSERT carried, so the sink cannot prove that the rollups of its last INSERTs are right. Compare the hours named in the WARN; if they match raw, nothing else is to be done. If the counter keeps rising, the upgrade is not the reason. [Code not merged]
 
 **Impact on accuracy.** Raw is right in every case. Only the rows of a counted case can be missing from `flows_1m`, `flows_5m`, `flows_1h`. It is also uncounted if Connect stays down for more than 10 minutes after the hard stop.
 
