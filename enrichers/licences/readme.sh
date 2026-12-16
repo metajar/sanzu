@@ -78,6 +78,9 @@ EOF
     https://snapshot.debian.org/package/glibc/$deb/
 EOF
   fi
+  # The texts of the GPL programs, from the build image (copied there by the Dockerfile).
+  [ -d /licenses/base ] || fail "no /licenses/base"
+  printf '\nLicence texts in base/: %s\n' "$(echo $(ls /licenses/base))"
   ;;
 *) fail "usage: readme.sh head|base" ;;
 esac

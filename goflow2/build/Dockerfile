@@ -38,7 +38,9 @@ RUN cd /licences-tool && go build -o /usr/local/bin/licences . \
  && grep -q "^github.com/netsampler/goflow2/v2	${GOFLOW2_TAG}	" /licenses/INDEX.tsv \
  && NAME=sanzu-goflow2 RELEASE="${SANZU_RELEASE}" SOURCE="directory goflow2/build (the upstream tag and patches/)" \
     UPSTREAM="This image is goflow2 ${GOFLOW2_TAG} (https://github.com/netsampler/goflow2, commit ${GOFLOW2_COMMIT})." \
-    sh /licences-tool/readme.sh head /licenses/INDEX.tsv /patches >/licenses/README.txt
+    sh /licences-tool/readme.sh head /licenses/INDEX.tsv /patches >/licenses/README.txt \
+ && mkdir /licenses/base && cp /usr/share/common-licenses/GPL-2 /licenses/base/ \
+ && chmod -R a-w,a+rX /licenses
 
 # Same user as upstream's image: `adduser -S -D -H -h / flow` = uid 100, gid 65533 (podSecurity.goflow2 in the chart).
 FROM ${BASE_IMAGE}
@@ -53,7 +55,7 @@ LABEL org.opencontainers.image.title="sanzu-goflow2" \
 RUN adduser -S -D -H -h / flow
 COPY --from=build /licenses /licenses
 RUN --mount=type=bind,from=build,source=/licences-tool/readme.sh,target=/tmp/readme.sh \
-    sh /tmp/readme.sh base "${BASE_IMAGE}" >>/licenses/README.txt && chmod -R a-w,a+rX /licenses
+    sh /tmp/readme.sh base "${BASE_IMAGE}" >>/licenses/README.txt
 USER flow
 COPY --from=build /goflow2 /
 ENTRYPOINT ["./goflow2"]

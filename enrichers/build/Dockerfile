@@ -53,14 +53,19 @@ RUN --mount=type=cache,target=/root/.cache/go-build cd build/connect \
  && go build -trimpath -tags timetzdata -ldflags "-s -w -X main.version=${VERSION}" \
       -o /out/redpanda-connect ./cmd/sanzu-connect \
  && licences check -index /licenses/INDEX.tsv -binary /out/redpanda-connect -label "${IMAGE_LICENSES}" \
+ && commit=$(cd / && GOFLAGS=-buildvcs=false go mod download -json github.com/redpanda-data/connect/v4@v4.121.0 \
+      | sed -n 's/.*"Hash": "\([0-9a-f]*\)".*/\1/p') \
+ && { [ "${#commit}" = 40 ] || { echo "no commit for Connect in go mod download: ${commit}" >&2; false; }; } \
  && NAME=sanzu-connect RELEASE="${SANZU_RELEASE}" SOURCE="directory enrichers" \
-    UPSTREAM="This image is Redpanda Connect 4.121.0 (https://github.com/redpanda-data/connect, commit $(go mod download -json github.com/redpanda-data/connect/v4@v4.121.0 | sed -n 's/.*"Hash": "\([0-9a-f]*\)".*/\1/p' | grep .)), built with the Sanzu enrichers." \
+    UPSTREAM="This image is Redpanda Connect 4.121.0 (https://github.com/redpanda-data/connect, commit ${commit}), built with the Sanzu enrichers." \
     sh ../../licences/readme.sh head /licenses/INDEX.tsv patches >/licenses/README.txt \
  && ca=/licenses/ca-certificates@$(dpkg-query -W -f='${Version}' ca-certificates) && mkdir "$ca" \
  && grep -q 'MPL-2.0' /usr/share/doc/ca-certificates/copyright \
  && cp /usr/share/doc/ca-certificates/copyright "$ca/copyright" \
  && printf '\nCA certificates\n---------------\n/etc/ssl/certs/ca-certificates.crt is the file of the Debian package %s\n(the CA list is Mozilla%s, MPL-2.0); its copyright file is in %s/.\n  https://snapshot.debian.org/package/ca-certificates/%s/\n' \
-      "${ca#/licenses/ca-certificates@}" "'s" "${ca#/licenses/}" "${ca#/licenses/ca-certificates@}" >>/licenses/README.txt
+      "${ca#/licenses/ca-certificates@}" "'s" "${ca#/licenses/}" "${ca#/licenses/ca-certificates@}" >>/licenses/README.txt \
+ && mkdir /licenses/base && cp /usr/share/common-licenses/GPL-2 /usr/share/common-licenses/LGPL-2.1 /licenses/base/ \
+ && chmod -R a-w,a+rX /licenses
 
 FROM deps AS bento-build
 COPY build/bento/go.mod build/bento/go.sum build/bento/
@@ -97,7 +102,7 @@ COPY --from=connect-build /licenses /licenses
 # (root for this one step: the base stage has already set the user)
 USER 0:0
 RUN --mount=type=bind,from=connect-build,source=/src/licences/readme.sh,target=/tmp/readme.sh \
-    sh /tmp/readme.sh base "${BASE_IMAGE}" >>/licenses/README.txt && chmod -R a-w,a+rX /licenses
+    sh /tmp/readme.sh base "${BASE_IMAGE}" >>/licenses/README.txt
 USER 10001:10001
 COPY --from=connect-build /out/redpanda-connect /redpanda-connect
 ENTRYPOINT ["/redpanda-connect"]

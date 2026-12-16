@@ -15,15 +15,21 @@ fail() { echo "licences_image: FAIL: $*" >&2; exit 1; }
 goimg=$(sed -n 's/^FROM \(golang:[^ ]*\) AS deps$/\1/p' "$root/enrichers/build/Dockerfile")
 [ -n "$goimg" ] || fail "no Go image in enrichers/build/Dockerfile"
 
-check() { # image, program in the image
+check() { # image, program in the image, licence texts of the base image
   d=$tmp/$(basename "$2")
   mkdir "$d"
   cid=$(docker create "$1")
-  docker cp "$cid:/licenses" "$d/licenses" || fail "$1: no /licenses"
+  # Through tar: it sets the read-only mode of a directory after filling it.
+  docker cp "$cid:/licenses" - >"$d/licenses.tar" || fail "$1: no /licenses"
+  tar -C "$d" -xf "$d/licenses.tar"
   docker cp "$cid:$2" "$d/program"
   docker rm "$cid" >/dev/null
   cid=""
   [ -s "$d/licenses/README.txt" ] || fail "$1: no /licenses/README.txt"
+  for t in $3; do
+    [ -s "$d/licenses/base/$t" ] || fail "$1: no /licenses/base/$t"
+    grep -q "^Licence texts in base/:.* $t\( \|$\)" "$d/licenses/README.txt" || fail "$1: README.txt does not name base/$t"
+  done
   bad=$(docker run --rm --network none --entrypoint sh "$1" -c 'find /licenses \( ! -user 0 -o -perm /222 \)')
   [ -z "$bad" ] || fail "$1: not root-owned and read-only: $bad"
   label=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.licenses"}}' "$1")
@@ -45,5 +51,5 @@ if [ -z "${GOFLOW2_IMAGE:-}" ]; then
   GOFLOW2_IMAGE=sanzu-goflow2:$tag
   build --build-context "licences=$root/enrichers/licences" -t "$GOFLOW2_IMAGE" "$root/goflow2/build"
 fi
-check "$CONNECT_IMAGE" /redpanda-connect
-check "$GOFLOW2_IMAGE" /goflow2
+check "$CONNECT_IMAGE" /redpanda-connect "GPL-2 LGPL-2.1"
+check "$GOFLOW2_IMAGE" /goflow2 GPL-2
