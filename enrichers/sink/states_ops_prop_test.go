@@ -1724,11 +1724,14 @@ func TestReuseBelowOwnOKIsAViolation(t *testing.T) {
 		err  error
 		unit uint32
 		want bool
+		late uint32 // a late OK of this older or newer generation after it (0: none)
 	}{
-		{"own OK for u2, u1 taken", 1, nil, 1, true},
-		{"own OK for u2, u2 taken again with other rows", 1, nil, 2, true},
-		{"a new process", 2, nil, 1, false},
-		{"the outcome was unknown", 1, context.DeadlineExceeded, 1, false},
+		{"own OK for u2, u1 taken", 1, nil, 1, true, 0},
+		{"own OK for u2, u2 taken again with other rows", 1, nil, 2, true, 0},
+		{"a new process", 2, nil, 1, false, 0},
+		{"the outcome was unknown", 1, context.DeadlineExceeded, 1, false, 0},
+		{"a late OK of an older generation forgets nothing", 1, nil, 1, true, 4},
+		{"an OK of a newer generation starts anew", 1, nil, 1, false, 6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clock := newVClock()
@@ -1737,6 +1740,9 @@ func TestReuseBelowOwnOKIsAViolation(t *testing.T) {
 			f.truth.commit(bkey{0, 20260101, "t1"}, 0, 5, 1)
 			f.truth.commit(bkey{0, 20260101, "t2"}, 0, 5, 2) // both units used, rows and log lost
 			f.outcome(1, InsertRequest{Partition: 0, Day: 20260101, Token: "t2", Gen: 5, Unit: 2, Rows: []*Row{{Partition: 0, Offset: 3}}}, tc.err)
+			if tc.late > 0 {
+				f.outcome(1, InsertRequest{Partition: 0, Day: 20260101, Token: "old", Gen: tc.late, Unit: 1, Rows: []*Row{{Partition: 0, Offset: 1}}}, nil)
+			}
 			clock.Add(time.Minute)
 			q := LookupQuery{Day: 20260101, Partition: 0, Offsets: []int64{7}}
 			f.looking(tc.proc, q)
