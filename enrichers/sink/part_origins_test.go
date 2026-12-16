@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -48,6 +49,8 @@ type partLogCH struct {
 	edgeAge      int64            // age (s) of the count window's oldest kept record (0: fewer records than the window: -1)
 	why          string           // the last run's incomplete reason
 	noToken      map[string]bool  // query ids query_log has no row for
+
+	unlogged []string // the last run: young parts of one INSERT without a creating event
 
 	rollups []string            // RollupTables
 	pushes  []viewPush          // part_log of the rollup tables
@@ -149,6 +152,15 @@ func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
 	o, why, err := b.PartOrigins(context.Background(), 20261210, names, f.hosts, f.since)
 	f.why = why
 	complete := why == ""
+	f.unlogged = nil
+	o = slices.DeleteFunc(o, func(x PartOrigin) bool {
+		if x.Unlogged != "" {
+			f.unlogged = append(f.unlogged, x.Part)
+			f.why += x.Unlogged
+			complete = false // not known: the heal has to judge it
+		}
+		return x.Unlogged != ""
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -479,5 +491,23 @@ func TestRollupPartsMustHaveBeenCreated(t *testing.T) {
 		if len(o) != 1 || o[0].MVOK != c.want {
 			t.Errorf("%s: %+v, want MVOK %v", name, o, c.want)
 		}
+	}
+}
+
+// A young part of one INSERT without an event is handed to the heal, which judges it by its rows. One that stands for
+// several INSERTs cannot be judged so: the history is incomplete.
+func TestYoungPartWithoutAnEventIsNamed(t *testing.T) {
+	f := keeper([]map[string]any{ev("ch-02", "20261210_1_2_1", "MergeParts", "", 60, "20261210_1_1_0", "20261210_2_2_0"), ev("ch-01", "20261210_2_2_0", "NewPart", "q2", 70)},
+		"20261210_1_1_0", "20261210_2_2_0")
+	o, _ := f.run(t, []string{"20261210_1_2_1"})
+	if len(f.unlogged) != 1 || f.unlogged[0] != "20261210_1_1_0" {
+		t.Errorf("unlogged %v, want 20261210_1_1_0", f.unlogged)
+	}
+	if p := origParts(o); len(p) != 1 || p[0] != "20261210_2_2_0" {
+		t.Errorf("origins %v, want the logged INSERT too", p)
+	}
+	f = keeper(nil, "20261210_1_2_1")
+	if _, complete := f.run(t, []string{"20261210_1_2_1"}); complete || len(f.unlogged) != 0 {
+		t.Errorf("a part of two INSERTs: complete %v, unlogged %v", complete, f.unlogged)
 	}
 }

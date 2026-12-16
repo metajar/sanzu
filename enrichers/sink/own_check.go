@@ -145,7 +145,7 @@ func (s *Sink) ownRead(ctx context.Context, ask []ownToken, margin time.Duration
 			settled[t] = true
 		case len(logs.Tables) == 0: // no rollups
 			settled[t] = true
-		case mine && len(v.unknown) == 0 && len(v.missing) == 0 && s.allAnswered(t.ci, logs.Answered):
+		case mine && v.raw != "" && len(v.unknown) == 0 && len(v.missing) == 0 && s.allAnswered(t.ci, logs.Answered):
 			settled[t] = true
 		}
 	}

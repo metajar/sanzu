@@ -2,6 +2,7 @@ package sink
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -112,13 +113,13 @@ type UncheckedMetrics interface {
 }
 
 // countUnchecked counts a token whose rollups nobody can judge from the logs, once per process.
-func (s *Sink) countUnchecked(ci claimInfo, token, why string, tables []string) {
-	if !s.firstTime("unchecked " + token) {
+func (s *Sink) countUnchecked(ci claimInfo, token, why string, tables []string, more ...any) {
+	if !s.firstTime(fmt.Sprint("unchecked ", token, more)) {
 		return
 	}
 	s.unchecked(1)
-	s.cfg.Log.Warn("the server logs do not say whether the rollup tables hold the same rows as raw", "why", why, "partition", ci.partition, "day", ci.day,
-		"shard", ci.shard, "token", token, "tables", strings.Join(tables, ","), "compare", s.hoursArgs(ci.day, nil))
+	s.cfg.Log.Warn("the server logs do not say whether the rollup tables hold the same rows as raw", append([]any{"why", why, "partition", ci.partition, "day", ci.day,
+		"shard", ci.shard, "token", token, "tables", strings.Join(tables, ","), "compare", s.hoursArgs(ci.day, nil)}, more...)...)
 }
 
 // firstTime: key has not been seen by this process for two deduplication windows.
@@ -139,6 +140,13 @@ func (s *Sink) firstTime(key string) bool {
 	}
 	s.otherSeen[key] = now
 	return true
+}
+
+// forget: key counts as not seen, what it stood for was not done.
+func (s *Sink) forget(key string) {
+	s.otherMu.Lock()
+	defer s.otherMu.Unlock()
+	delete(s.otherSeen, key)
 }
 
 // countOther counts a token whose rollup parts are not all from raw's rows, once per process. The rows of the other

@@ -7,6 +7,7 @@ package sink
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 )
@@ -377,6 +378,9 @@ type PartOrigin struct {
 	Token    string    // "" when query_log has no token for it
 	At       time.Time // creation time
 	times    []int64   // time_received of its rows, once the heal has read them
+	// Unlogged: a young part of one INSERT that no log has a creating event of, and why it is taken for young. Only
+	// Part and Block are set.
+	Unlogged string
 }
 
 // ErrBlockReused: PartRows found a block number holding another partition's rows. Block numbers
@@ -384,10 +388,22 @@ type PartOrigin struct {
 // a newer INSERT: the heal cannot use it and counts.
 var ErrBlockReused = errors.New("sink: block number reused by another INSERT")
 
+// blockOfOther is the ErrBlockReused that names the Kafka partition whose rows the block holds.
+type blockOfOther struct {
+	block     int64
+	partition int32
+}
+
+func (e blockOfOther) Error() string {
+	return fmt.Sprintf("%v: block %d holds rows of kafka partition %d", ErrBlockReused, e.block, e.partition)
+}
+func (e blockOfOther) Unwrap() error { return ErrBlockReused }
+
 // RawRow is a stored row's identity, and its sanzu_unit (Gen<<32 | Unit).
 type RawRow struct {
 	Offset, Time int64
 	Gen, Unit    uint32
+	Exporter     string // as Row.Exporter
 }
 
 // FinishedQuery asks which units INSERTs of a shard have used.
