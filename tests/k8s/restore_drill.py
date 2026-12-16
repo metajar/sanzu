@@ -20,11 +20,7 @@ docs/rollups.md "Rebuild a rollup from raw" (no invented procedure):
   4. close the gap: buckets newer than the backup are missing from the restored rollups, so rebuild whole hours
      (the hour of the backup up to the hour of now) from raw with the rebuild block of docs/rollups.md, for flows_5m
      and flows_1h, on one replica per shard after SYSTEM SYNC REPLICA;
-  5. raise the sink's generation (clickhouse/raise_generation.sh): rollup rows of days that Connect writes were deleted,
-     and the rebuilt hours had not ended, so the rule for a rebuild without a raise does not hold. Only if it ends with 0,
-     scale Connect back to its replica count. From the TRUNCATE on this is also the order after a failure; if the
-     raise fails, Connect stays at 0 and the commands to run are printed;
-  6. Connect holds for 15 minutes after the raise; wait for that and the backlog, then check: restored
+  5. scale Connect back to its replica count (always, also on failure), wait for the backlog, then check: restored
      buckets equal what they were before, rollups = raw for every complete bucket on every replica, provenance 0/0,
      no "claim is waiting", ingestion advancing.
 flows_1m (7-day TTL) is not in the backup and is not touched. Raw is not touched and is not in the backup.
@@ -36,10 +32,8 @@ import importlib.util
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
-import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -54,8 +48,6 @@ TABLES = {  # rollup -> (period seconds, server function of its bucket)
     "flows_5m": (300, "toStartOfFiveMinute"),
     "flows_1h": (3600, "toStartOfHour"),
 }
-RAISE = os.path.join(ROOT, "clickhouse", "raise_generation.sh")
-RAISE_HOLD = 900  # its default --wait-minutes: Connect inserts nothing for so long
 
 
 def rebuild_blocks():
@@ -73,11 +65,6 @@ def rebuild_blocks():
     return out
 
 
-def after_raise(line):
-    """Is this WARN the hold that every raise causes (reason generation), and not a fault?"""
-    return re.search(r"""\breason["']?[=:]\s*["']?generation\b""", line) is not None
-
-
 class Drill:
     def __init__(self, a):
         self.a = a
@@ -86,9 +73,6 @@ class Drill:
         self.checks = []
         self.info = {}
         self.t0 = now()
-        self.scaled_down = False
-        self.raise_due = False   # rollup rows were deleted and the generation not raised yet
-        self.raised_at = None
 
     def add(self, name, ok, detail):
         self.checks.append((name, bool(ok), detail))
@@ -214,7 +198,7 @@ class Drill:
         waits = []
         for f in logs:
             with open(f, errors="replace") as fh:
-                waits += [l.strip() for l in fh if "claim is waiting" in l and not (self.raised_at and after_raise(l))]
+                waits += [l.strip() for l in fh if "claim is waiting" in l]
         blocked = self.cl.prom("max(sanzu_sink_partition_blocked_seconds)")
         bv = float(blocked[0]["value"][1]) if blocked else 0.0
         self.add("no waiting claims", not waits and bv == 0,
@@ -260,8 +244,7 @@ class Drill:
             "RESTORE TABLE ... FROM S3(sanzu_backup, '<backup id>/')",
             "4. rebuild whole hours (hour of the backup .. hour of now) of flows_5m and flows_1h from raw: docs/rollups.md rebuild block, "
             "on one replica per shard after SYSTEM SYNC REPLICA sanzu.flows_local",
-            f"5. clickhouse/raise_generation.sh --helm --namespace {self.a.namespace} --release {self.a.release} (Connect stays at 0 if it fails)",
-            f"6. kubectl scale deploy/{self.a.connect_deploy} --replicas=<original>, wait {RAISE_HOLD // 60} minutes (the hold after a raise) and for the backlog, audit (rollups = raw, restored buckets unchanged, provenance, claims, ingestion)",
+            f"5. kubectl scale deploy/{self.a.connect_deploy} --replicas=<original>, wait for the backlog, audit (rollups = raw, restored buckets unchanged, provenance, claims, ingestion)",
         ]
         for s in steps:
             log("  " + s)
@@ -304,7 +287,6 @@ class Drill:
                f"RESTORE TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER '{self.cluster}' "
                f"FROM S3(sanzu_backup, '{backup_id}/')")
         t_trunc = now()
-        self.raise_due = True  # before the first delete: also if the TRUNCATE fails half-way
         out = self.admin(self.replicas()[(0, 0)], sql)
         log(f"   TRUNCATE + RESTORE done in {now() - t_trunc:.0f}s: {out.strip()[:300]}")
         self.wait_queues()
@@ -326,8 +308,8 @@ class Drill:
                 self.admin(pod, b["sql"], params=params)
                 log(f"   rebuilt sanzu.{t}_local on {pod}")
         self.wait_queues()
-        # 5. raise, resume
-        log(f"5. raise the generation, scale {a.connect_deploy} back to {self.connect_replicas}")
+        # 5. resume
+        log(f"5. scale {a.connect_deploy} back to {self.connect_replicas}")
         self.resume_connect()
         self.wait_backlog()
         cutoff_now = int(now()) - a.margin
@@ -353,53 +335,23 @@ class Drill:
             time.sleep(5)
         raise RunError("replication queues did not empty in 900s")
 
-    def raise_command(self):
-        a = self.a
-        return [RAISE, "--helm", "--namespace", a.namespace, "--release", a.release, "--secret", a.users_secret,
-                "--reason", "restore drill: flows_5m and flows_1h truncated, restored and rebuilt"]
-
-    def raise_generation(self):
-        """The script uses kubectl's current context: for --context it gets a kubeconfig of its own, removed afterwards."""
-        env, cfg = dict(os.environ), None
-        try:
-            if self.a.context:
-                fd, cfg = tempfile.mkstemp(prefix="restore-drill-", dir=self.a.tmpdir)  # mode 0600
-                with os.fdopen(fd, "w") as f:
-                    f.write(chaos.run(["kubectl", "--context", self.a.context, "config", "view", "--raw", "--minify", "--flatten"]))
-                env["KUBECONFIG"] = cfg
-            p = subprocess.run(self.raise_command(), capture_output=True, text=True, env=env, timeout=600)
-        finally:
-            if cfg:
-                os.unlink(cfg)
-        if p.returncode != 0:
-            raise RunError(f"raise_generation.sh ended with {p.returncode}: {p.stderr.strip()[-600:]}")
-        self.raise_due, self.raised_at = False, now()
-        self.info["generation"] = p.stdout.strip()
-        log(f"   generation {p.stdout.strip()}: Connect holds for {RAISE_HOLD // 60} minutes")
-
     def resume_connect(self):
-        """Never starts Connect while a raise is due and has not been made: raises RunError instead."""
         if getattr(self, "scaled_down", False):
-            if self.raise_due:
-                self.wait_no_connect()
-                self.raise_generation()
             self.cl.k("-n", self.cl.ns, "scale", f"deploy/{self.a.connect_deploy}", f"--replicas={self.connect_replicas}")
             self.scaled_down = False
             log(f"Connect scaled to {self.connect_replicas}")
 
     def wait_backlog(self):
         t = now()
-        hold = int(max(0, self.raised_at + RAISE_HOLD - t)) if self.raised_at else 0
-        self.cl.k("-n", self.cl.ns, "rollout", "status", f"deploy/{self.a.connect_deploy}", f"--timeout={hold + 600}s",
-                  timeout=hold + 630)
-        while now() - t < hold + self.a.settle_timeout:
+        self.cl.k("-n", self.cl.ns, "rollout", "status", f"deploy/{self.a.connect_deploy}", "--timeout=600s", timeout=630)
+        while now() - t < self.a.settle_timeout:
             k = self.lab.kafka.read()
             lag = sum(max(0, v) for v in k["pending"].values())
             log(f"   backlog: lag {lag} records")
             if lag <= self.a.lag_ok:
                 return
             time.sleep(10)
-        raise RunError(f"Connect did not catch up in {hold + self.a.settle_timeout:.0f}s")
+        raise RunError(f"Connect did not catch up in {self.a.settle_timeout}s")
 
 
 def main():
@@ -407,7 +359,6 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="default: the plan and the read-only checks only")
     ap.add_argument("--yes-destroy-rollups", action="store_true",
                     help="run the real drill: TRUNCATE + RESTORE of flows_5m_local / flows_1h_local")
-    ap.add_argument("--release", default="sanzu", help="Helm release, for clickhouse/raise_generation.sh")
     ap.add_argument("--backup-cronjob", default="sanzu-clickhouse-backup")
     ap.add_argument("--backup-timeout", type=int, default=900)
     ap.add_argument("--ch-cluster", default="", help="ClickHouse cluster name (default: from the backup CronJob)")
@@ -423,6 +374,7 @@ def main():
     mode = "dry-run" if a.dry_run else "drill"
     prefix = os.path.join(a.results, f"k8s-restore-drill-{chaos.stamp()}-{mode}")
     d = Drill(a)
+    d.scaled_down = False
     streamer = None
     rc = 0
     try:
@@ -444,11 +396,8 @@ def main():
         rc = 2
     finally:
         try:
-            d.resume_connect()  # never leave Connect scaled down, unless the raise fails
+            d.resume_connect()  # never leave Connect scaled down
         except Exception as e:
-            if d.raise_due:
-                log(f"!! Connect stays at 0: the generation must be raised first, and it was not. Run: {shlex.join(d.raise_command())}")
-                log("!! and only when that ends with status 0, the next command.")
             log(f"!! could not scale Connect back: {e}: run kubectl -n {a.namespace} scale deploy/{a.connect_deploy} --replicas={getattr(d, 'connect_replicas', '?')}")
             rc = 2
         if streamer:
