@@ -814,7 +814,10 @@ func (s *statesSim) lose(raised bool) {
 	lateHit := len(s.lateTok) > 0 // lateSender dropped pushes
 	s.mu.Unlock()
 	if (s.st.mvFaults || lateHit) && !raised {
-		// a part whose pushes failed is healed by an identical re-send for 10 min: raw's record is needed (after a raise it is not healed)
+		// A part whose pushes failed may be healed by an identical re-send, which needs raw's record (after a raise it is
+		// not healed). This wait does not exclude that: a heal may re-send up to about 50 minutes after the INSERT
+		// (TestHealReSendEndsWithinTheWindow). It is not longer on purpose: records lost without a raise are outside
+		// supported operation, and the state stays reachable and is counted.
 		time.Sleep(11 * time.Minute)
 	}
 	now := time.Now()
