@@ -278,7 +278,7 @@ type InsertRequest struct {
 	// QueryID of this attempt (set per attempt by the sink, "" lets the server choose): InsertCreated
 	// asks the server logs whether an attempt created a part or was deduplicated.
 	QueryID   string
-	Shard     int // 0-based; ShardID is sent only when Shards > 1
+	Shard     int // 0-based; always sent (insert_shard_id = Shard + 1)
 	Partition int32
 	Day       int
 	// dropMV: test only (the fake): the raw part commits and the rollup pushes die with the query,

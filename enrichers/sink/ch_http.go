@@ -53,7 +53,6 @@ type HTTPBackend struct {
 	client  *http.Client
 	cur     atomic.Int32
 	cluster atomic.Pointer[string] // resolved cluster name
-	nShards atomic.Int32
 	// replicas of each shard (system.clusters host_name) as Check or the last refresh read them (nil: not read)
 	replicas atomic.Pointer[[][]string]
 	ident    identityState // hostName() <-> system.clusters host_name (identity.go)
@@ -383,7 +382,6 @@ func (b *HTTPBackend) readTopology(ctx context.Context) (Topology, error) {
 		return topo, err
 	}
 	topo.Shards = len(topo.Replicas)
-	b.nShards.Store(int32(topo.Shards))
 	b.replicas.Store(&topo.Replicas)
 	return topo, nil
 }
@@ -673,7 +671,8 @@ func (b *HTTPBackend) Insert(ctx context.Context, req InsertRequest) error {
 	if req.QueryID != "" {
 		v.Set("query_id", req.QueryID)
 	}
-	if req.Shard >= 0 && b.shards() > 1 {
+	if req.Shard >= 0 {
+		// also with one shard: a cluster that has just grown would split the INSERT over its shards until the sink knows
 		v.Set("insert_shard_id", strconv.Itoa(req.Shard+1))
 	}
 	v.Set("max_execution_time", secs(b.cfg.InsertTimeout))
@@ -732,11 +731,6 @@ func withUnit(line []byte, unit uint64) []byte {
 	out = append(out, `"sanzu_unit":`...)
 	out = strconv.AppendUint(out, unit, 10)
 	return append(out, '}')
-}
-
-func (b *HTTPBackend) shards() int {
-	// set by the Sink through Topology; the backend learns it in Check
-	return int(b.nShards.Load())
 }
 
 func offsetsList(offs []int64) string {
