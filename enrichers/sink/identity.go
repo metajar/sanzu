@@ -73,8 +73,9 @@ func (b *HTTPBackend) readCluster(ctx context.Context, cluster string) ([]cluste
 // loadIdentity asks every replica which of the entries it is and stores the map. A replica that does not
 // answer stays unmapped (or keeps what an earlier read learnt, while that entry exists and nobody else
 // claims it). A replica that answers and cannot be placed exactly is an IdentityError: nothing is stored.
+// otherLayout: the hosts keep the shard numbers that the claims know them by (placeHost).
 // The caller holds ident.resolveMu.
-func (b *HTTPBackend) loadIdentity(ctx context.Context, cluster string, entries []clusterEntry) error {
+func (b *HTTPBackend) loadIdentity(ctx context.Context, cluster string, entries []clusterEntry, otherLayout bool) error {
 	c := sqlStr(cluster)
 	// the second SELECT is a marker row: a replica that answers without an is_local entry is not a silent one
 	sql := fmt.Sprintf(`SELECT h, shard_num, host_name, port FROM clusterAllReplicas(%s, view(`+
@@ -102,9 +103,13 @@ func (b *HTTPBackend) loadIdentity(ctx context.Context, cluster string, entries 
 		answered = append(answered, h)
 	}
 	sort.Strings(answered)
-	known := map[clusterEntry]bool{}
+	known, placed := map[clusterEntry]bool{}, map[clusterEntry]bool{}
 	for _, e := range entries {
 		known[e] = true
+		if otherLayout {
+			e.shard = b.placeHost(e.host)
+		}
+		placed[e] = true
 	}
 	next := map[string]clusterEntry{}
 	claimed := map[string]string{} // host_name -> hostName()
@@ -127,13 +132,17 @@ func (b *HTTPBackend) loadIdentity(ctx context.Context, cluster string, entries 
 			return fail("replicas with hostName() %s and %s both say they are %s in cluster %s", other, h, l[0].host, cluster)
 		}
 		claimed[l[0].host] = h
-		next[h] = l[0]
+		e := l[0]
+		if otherLayout {
+			e.shard = b.placeHost(e.host)
+		}
+		next[h] = e
 	}
 	s := &b.ident
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for h, e := range s.byHostName {
-		if _, ok := next[h]; !ok && markers[h] == 0 && known[e] && claimed[e.host] == "" {
+		if _, ok := next[h]; !ok && markers[h] == 0 && placed[e] && claimed[e.host] == "" {
 			next[h] = e
 		}
 	}
@@ -153,11 +162,11 @@ func (b *HTTPBackend) reloadIdentity(ctx context.Context) (done bool, err error)
 	if err != nil {
 		return true, err
 	}
-	entries, _, err := b.readCluster(ctx, cluster)
+	entries, weights, err := b.readCluster(ctx, cluster)
 	if err != nil {
 		return true, err
 	}
-	return true, b.loadIdentity(ctx, cluster, entries)
+	return true, b.loadIdentity(ctx, cluster, entries, b.otherLayout(topologyOf(entries, weights)))
 }
 
 // replica translates a hostName() a query returned to the replica's entry. An unknown one (a replica that

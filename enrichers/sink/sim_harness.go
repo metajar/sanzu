@@ -22,6 +22,7 @@ import (
 )
 
 type countMetrics struct {
+	onStored                 func() // rows resolved as already stored: progress of the process for the unseen-hold watch
 	inserted, already, dlq   atomic.Int64
 	claimsLost, rollupsUnver atomic.Int64
 	errs                     [3]atomic.Int64
@@ -58,6 +59,9 @@ func (m *countMetrics) Rows(r string, n int) {
 		m.inserted.Add(int64(n))
 	case "already_stored":
 		m.already.Add(int64(n))
+		if n > 0 && m.onStored != nil {
+			m.onStored()
+		}
 	case "dlq":
 		m.dlq.Add(int64(n))
 	}
@@ -313,6 +317,7 @@ func newHarness(sc scenario) *harness {
 	}
 	for i := 0; i < sc.writers; i++ {
 		m := &countMetrics{}
+		m.onStored = func(id int) func() { return func() { h.fake.watchProc(id) } }(i)
 		cfg := Config{Topic: "flows-raw", MaxRows: sc.maxRows, ClaimConcurrency: 1, MinInsertInterval: time.Duration(h.rng.Intn(3)) * time.Second,
 			IdenticalRetryTimeout: 10 * time.Minute, VisibilityTimeout: visibility, MaxInFlight: 4,
 			BackoffInitial: time.Second, BackoffMax: 10 * time.Second, Now: h.clock.Now, Sleep: h.fake.watchSleep(i, h.clock.Sleep),
@@ -403,12 +408,15 @@ func (b *stopBackend) FinishedUnits(ctx context.Context, q FinishedQuery) ([]Fin
 
 func (b *stopBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string, error) {
 	hits, answered, err := b.Backend.Detail(ctx, q)
-	b.h.fake.met(b.id, q.Day, q.Partition, hits)
+	b.h.fake.met(b.id, q.Day, q.Partition, hits, b.h.clock.Now())
 	return hits, answered, err
 }
 
 func (b *stopBackend) Insert(ctx context.Context, req InsertRequest) (err error) {
 	defer func() { b.h.fake.outcome(b.id, req, err) }()
+	b.h.fake.mu.Lock()
+	b.h.fake.longHeld(b.id, req)
+	b.h.fake.mu.Unlock()
 	if !b.h.shouldStop(b.id) {
 		return b.Backend.Insert(ctx, req)
 	}
@@ -483,6 +491,7 @@ func (h *harness) consume(w *writer, p int32, gen int, pos int64) {
 			if err != nil {
 				return
 			}
+			h.fake.ack(w.id, blk.Rows) // a claim that finished: what the SHORT verdict needs to see
 			h.mu.Lock()
 			for _, f := range res.Failures {
 				row := blk.Rows[f.Index]
@@ -591,7 +600,9 @@ var SimHealed, SimHealCounted atomic.Int64
 // failOnShownReuse: an index used again although the INSERT log showed it is a violation by itself. SANZU_FAIL_SHOWN=0 turns it off.
 // amplify (SANZU_AMPLIFY=1, older sweep, default off, no draw changes): a detail miss in most claims, many unknown
 // Keeper outcomes, and uncommitted local parts that live 1 ms to 8 s instead of 1 to 300 s. It makes the class of
-// seed 3111 (a unit that shows uncommitted and commits under the same token during the settle) frequent.
+// seed 3111 (a unit that shows uncommitted and commits under the same token during the settle) frequent. It does NOT
+// show the revert of 8f18b31 (a foreign row of the claim's time range counted as found): measured 0 of 6000 without
+// outages; that behaviour is protected by TestVanishedRowBesideAForeignOneThatShows and by 0e458f0 (openOnly settles).
 var amplify = os.Getenv("SANZU_AMPLIFY") != ""
 
 var failOnShownReuse = os.Getenv("SANZU_FAIL_SHOWN") != "0"
@@ -652,6 +663,11 @@ func (h *harness) check() []string {
 						// deleted, and not read from Kafka since
 					case n == 0:
 						v = append(v, fmt.Sprintf("LOSS %s: row (%d,%d) missing", rep, p, o))
+					case n > 1 && h.fake.dupPowerLossUnitReuse(id):
+						if h.classes == nil {
+							h.classes = map[string]int{}
+						}
+						h.classes["power_loss_unit_reused_duplicate"]++ // documented limit: both servers lost the disk, the log that showed the unit was gone
 					case n > 1 && h.fake.dupSilentLost(id):
 						if h.classes == nil {
 							h.classes = map[string]int{}

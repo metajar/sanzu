@@ -43,6 +43,9 @@ func TestPropertyExactlyOnce(t *testing.T) {
 	t.Logf("INSERTs whose rollup pushes a Keeper outage cut off (must be above 0): %d", SimOutageCutPushes.Load())
 	t.Logf("holds of more than 2 min that were marked blocked all the way: %d", SimMarkedLong.Load())
 	t.Logf("rollup pushes whose part_log row was lost: %d", SimPartLogLost.Load())
+	t.Logf("INSERTs under a token whose record was gone while a committed part holds it (a re-send the count window did not cover): %d", SimRecordGoneResend.Load())
+	t.Logf("record was gone or not: INSERTs for a part met young 30 minutes or more before: %d, of them with the raw record gone: %d", SimLongHeld.Load(), SimLongHeldGone.Load())
+	t.Logf("rollup rows short and only unchecked, by the reason why the logs could not decide: %s", SimUnchecked())
 	if overtake {
 		t.Logf("overtakes with other rows: %d", SimOvertakes.Load())
 	}
@@ -67,21 +70,22 @@ func TestBrokenVariantsFail(t *testing.T) {
 		v       Variant
 		n       int           // seeds (0: n)
 		timeout time.Duration // a hang counts as a violation
+		min     int           // it must be caught in at least this many seeds (about a third of the lowest of 3 runs, at least 3)
 	}{
 		// (no sequencing is not here any more: the unit index of a claim fences two claims of one cell
 		// whatever their order, so blocks resolved in arrival order cost settles, not duplicates)
 		// the lookup of a claim reads one day, so rows of the other day are never seen: re-inserts forever
-		{"claim spanning two days", Variant{ClaimSpansDays: true}, 100, 700 * time.Millisecond},
+		{"claim spanning two days", Variant{ClaimSpansDays: true}, 100, 700 * time.Millisecond, 3},
 		// (with the heal off: the heal of stored parts would otherwise repair the rollups this variant shorts)
-		{"retry from the loop instead of identical re-send", Variant{NoIdenticalRetry: true, NoHeal: true}, 0, 3 * time.Second},
-		{"verify only the last row", Variant{VerifyLastOnly: true}, 0, 3 * time.Second},
-		{"hits not confirmed", Variant{NoConfirm: true}, 0, 3 * time.Second},
-		{"no settle before a new token", Variant{NoSettle: true}, 0, 3 * time.Second},
+		{"retry from the loop instead of identical re-send", Variant{NoIdenticalRetry: true, NoHeal: true}, 0, 3 * time.Second, 3},
+		{"verify only the last row", Variant{VerifyLastOnly: true}, 0, 3 * time.Second, 3},
+		{"hits not confirmed", Variant{NoConfirm: true}, 0, 3 * time.Second, 3},
+		{"no settle before a new token", Variant{NoSettle: true}, 0, 3 * time.Second, 3},
 		// a writer stopped in the middle of an INSERT leaves a rollup short that nobody counts
-		{"no heal of stored parts", Variant{NoHeal: true}, 0, 3 * time.Second},
+		{"no heal of stored parts", Variant{NoHeal: true}, 0, 3 * time.Second, 3},
 		// a part older than ConfirmAge counts as committed although Keeper does not list it: a Keeper outage cuts an INSERT off
-		{"age is evidence again (Keeper outage)", Variant{AgeIsEvidence: true}, 0, 3 * time.Second},
-		{"a row in an uncommitted part only counts as not stored", Variant{OpenIsAbsent: true}, 0, 3 * time.Second},
+		{"age is evidence again (Keeper outage)", Variant{AgeIsEvidence: true}, 0, 3 * time.Second, 3},
+		{"a row in an uncommitted part only counts as not stored", Variant{OpenIsAbsent: true}, 0, 3 * time.Second, 3},
 	}
 	for _, bv := range variants {
 		bv := bv
@@ -113,19 +117,24 @@ func TestBrokenVariantsFail(t *testing.T) {
 			if bv.n > 0 && bv.n < n {
 				n = bv.n
 			}
-			// one violation is all this test needs: stop seeding at the first (and after 2 min), so the
-			// package stays inside go test's 10 min default under -race
-			end := time.Now().Add(SeedBudget(2 * time.Minute))
+			// stop at the required number of catches (SANZU_MEASURE_VARIANTS=1: run every seed, to set the numbers); the
+			// time budget may end the run only with a failure that says so
+			measure := os.Getenv("SANZU_MEASURE_VARIANTS") != ""
+			end := time.Now().Add(SeedBudget(5 * time.Minute))
+			n = min(n, 250)
 			sent := 0
-			for i := 1; i <= n && failed.Load() == 0 && (SeedBudget(1) == 0 || time.Now().Before(end)); i++ {
+			for i := 1; i <= n && (measure || failed.Load() < int64(bv.min)) && (SeedBudget(1) == 0 || time.Now().Before(end)); i++ {
 				seeds <- int64(i)
 				sent++
 			}
 			close(seeds)
 			wg.Wait()
 			t.Logf("%q: %d of %d seeds sent violate the guarantee (first violation kinds: %v)", bv.name, failed.Load(), sent, kinds)
-			if failed.Load() == 0 {
-				t.Fatalf("broken variant %q passed the property test: the test cannot see this safeguard", bv.name)
+			if failed.Load() < int64(bv.min) {
+				if sent < n {
+					t.Fatalf("broken variant %q: only %d of %d seeds ran (%d catches, %d required)", bv.name, sent, n, failed.Load(), bv.min)
+				}
+				t.Fatalf("broken variant %q caught by %d of %d seeds, at least %d are required: the test does not see this safeguard well enough", bv.name, failed.Load(), sent, bv.min)
 			}
 		})
 	}

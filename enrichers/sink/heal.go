@@ -3,6 +3,7 @@ package sink
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"sort"
@@ -165,6 +166,10 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 		if settled {
 			nowT := seenAt
 			for _, o := range origins {
+				if o.Unlogged != "" {
+					settled = false
+					continue
+				}
 				if o.MVOK || nowT.Sub(o.At) > s.cfg.IdenticalRetryTimeout {
 					continue
 				}
@@ -183,7 +188,40 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 	if incomplete != "" {
 		s.healCount(ci, HealNoLog, "no_log: "+incomplete, PartOrigin{Part: strings.Join(parts, ",")})
 	}
+	for _, o := range origins {
+		if o.Unlogged != "" {
+			if err := s.judgeUnlogged(ctx, ci, o); err != nil {
+				return err
+			}
+		}
+	}
+	origins = slices.DeleteFunc(origins, func(o PartOrigin) bool { return o.Unlogged != "" })
 	now := seenAt
+	// Whose rows are in the rollups: a part of the token alone does not say it.
+	var ask []string
+	for _, o := range origins {
+		ct, ok := parseClaimToken(o.Token)
+		mine := ok && ct.topic == s.cfg.Topic && ct.partition == ci.partition
+		if (mine || !o.ViaMerge) && o.Token != "" && now.Sub(o.At) <= s.cfg.IdenticalRetryTimeout && !done[o.Token] && !slices.Contains(ask, o.Token) {
+			ask = append(ask, o.Token)
+		}
+	}
+	var verdicts map[string]tokenVerdict
+	if len(ask) > 0 {
+		var err error
+		if verdicts, err = s.judgeTokens(ctx, ci, ask); err != nil {
+			return err
+		}
+	}
+	// good counts a result that says the rollups are right. A table that no log has the part in may still have it, with
+	// the rows of an INSERT that the logs do not show: it dropped the re-send then. Only a whole view excludes that.
+	good := func(o PartOrigin, result string) {
+		if v, ok := verdicts[o.Token]; ok && !v.oneSet && (!v.logged || len(v.missing) > 0) {
+			s.countUnchecked(ci, o.Token, "the logs do not show a rollup part of the token, nor that every INSERT with it had the same rows (heal: "+result+")", v.missing, o.times)
+			return
+		}
+		s.cfg.Metrics.RollupHeals(result, 1)
+	}
 	topoNow := s.topology()
 	var myHosts []string
 	if ci.shard < len(topoNow.Replicas) {
@@ -193,10 +231,26 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 		if len(myHosts) > 0 && o.Host != "" && !contains(myHosts, o.Host) {
 			continue // the same part name on another shard: not a part of this claim's shard
 		}
+		if v, ok := verdicts[o.Token]; ok && !done[o.Token] {
+			switch {
+			case len(v.other) > 0:
+				done[o.Token] = true
+				s.countOther(ci, o.Token, v)
+				continue
+			case len(v.unknown) > 0:
+				s.countUnchecked(ci, o.Token, "no log names the creator of the part, and the logs do not show that every INSERT with the token had the same rows", v.unknown, nil)
+				if len(v.missing) == 0 {
+					done[o.Token] = true
+					continue
+				}
+			case v.logged && v.required > 0 && len(v.missing) == 0:
+				o.MVOK = true // every table has the part, also one that no log names the creator of
+			}
+		}
 		if o.MVOK && !o.ViaMerge {
 			if now.Sub(o.At) <= s.cfg.IdenticalRetryTimeout && !done["mv:"+o.Part+o.Host] {
 				done["mv:"+o.Part+o.Host] = true
-				s.cfg.Metrics.RollupHeals(HealMVOK, 1) // the INSERT's materialized views pushed: nothing was short
+				good(o, HealMVOK) // the INSERT's materialized views pushed: nothing was short
 			}
 			continue
 		}
@@ -210,7 +264,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 		ct, ok := parseClaimToken(o.Token)
 		topo := s.topology()
 		if o.MVOK && ok && ct.topic == s.cfg.Topic && ct.partition == ci.partition && ct.shards == topo.Shards {
-			s.cfg.Metrics.RollupHeals(HealMVOK, 1) // one of this partition's INSERTs inside a merge result: its pushes are logged
+			good(o, HealMVOK) // one of this partition's INSERTs inside a merge result: its pushes are logged
 			continue
 		}
 		if o.ViaMerge && (!ok || ct.topic != s.cfg.Topic || ct.partition != ci.partition || o.MVOK) {
@@ -335,11 +389,12 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 			req.Gen, req.Unit = ct.gen, uint32(ct.n+1) // the original unit: the re-send is identical
 		}
 		// the re-send relies on raw still holding the record: for the time it may take, by age and by count
-		if age := s.cfg.Now().Sub(o.At); age+s.cfg.IdenticalRetryTimeout+clockSkew > s.windowSpan() {
+		age := s.cfg.Now().Sub(o.At)
+		if age+s.cfg.IdenticalRetryTimeout+clockSkew > s.windowSpan() {
 			s.healCount(ci, HealWindowShort, "the INSERT is "+age.Round(time.Second).String()+" old: its deduplication record may expire before the re-send ends", o)
 			continue
 		}
-		if why := s.spanShort(ctx, ci.shard); why != "" {
+		if why := s.spanShort(ctx, ci.shard, age); why != "" {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -348,7 +403,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 		}
 		s.cfg.Log.Info("healing rollups: re-sending the identical INSERT of a stored part", "partition", ci.partition, "day", ci.day, "part", o.Part,
 			"rows", len(cand), "first", lo, "token", o.Token)
-		out, err := s.sendIdentical(ctx, ci, req, s.cfg.Now(), nil)
+		out, err := s.sendIdentical(ctx, ci, req, s.cfg.Now(), nil, age)
 		if err != nil && out != sendDataErr && out != sendGaveUp {
 			return err
 		}
@@ -356,7 +411,92 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 			s.healCount(ci, HealFailed, "the identical re-send did not succeed", o)
 			continue
 		}
-		s.cfg.Metrics.RollupHeals(HealOK, 1)
+		good(o, HealOK)
+	}
+	return nil
+}
+
+// judgeUnlogged: no log says which INSERT created this raw part (its server stopped before the log was flushed, or the
+// INSERT hit its time limit between the commit and the log row). That proves nothing about the rollups. The part's rows
+// name the token by their unit, and the INSERT by their fingerprint: if a logged INSERT had exactly these rows, the
+// rollups are compared with it. That the logged INSERTs agree with each other is not enough, raw's may be missing among
+// them. Whatever stays open is counted as unchecked. Many claims meet the part, inside a merge that holds their rows:
+// it is judged once per process, for the verdict is about the token and not about the claim.
+func (s *Sink) judgeUnlogged(ctx context.Context, ci claimInfo, o PartOrigin) (err error) {
+	key := fmt.Sprintf("unlogged %d:%d:%d", ci.shard, ci.day, o.Block)
+	if !s.firstTime(key) {
+		return nil
+	}
+	defer func() {
+		if err != nil {
+			s.forget(key)
+		}
+	}()
+	hosts := myHostsOf(s.topology(), ci.shard)
+	var rows []RawRow
+	denied, cause, err := s.healQuery(ctx, ci, "part_rows", func(ctx context.Context) error {
+		var e error
+		rows, _, e = s.be.PartRows(ctx, ci.day, ci.partition, o.Block, hosts)
+		var other blockOfOther
+		if errors.As(e, &other) {
+			ci.partition = other.partition // another partition's INSERT in the same merge
+			rows, _, e = s.be.PartRows(ctx, ci.day, ci.partition, o.Block, hosts)
+		}
+		if errors.Is(e, ErrBlockReused) {
+			rows, e = nil, nil // rows of several partitions: no INSERT of this sink
+		}
+		return e
+	})
+	if err != nil {
+		return err
+	}
+	open := func(token, why string, tables []string) error {
+		s.countUnchecked(ci, token, "no log has the creation of a raw part ("+o.Unlogged+"), and "+why, tables, nil, "part", o.Part)
+		return nil
+	}
+	if denied {
+		return open("", healDeniedDetail("its rows", cause), nil)
+	}
+	set := make([]*Row, len(rows))
+	for i, r := range rows {
+		if r.Unit == 0 || r.Gen != rows[0].Gen || r.Unit != rows[0].Unit {
+			set = nil
+			break
+		}
+		set[i] = &Row{Partition: ci.partition, Offset: r.Offset, Time: r.Time, Exporter: r.Exporter}
+	}
+	if len(set) == 0 {
+		return open("", "its rows do not name one INSERT", nil)
+	}
+	token := UnitToken(s.cfg.Topic, ci.partition, ci.day, rows[0].Gen, int(rows[0].Unit)-1, ci.shard, s.topology().Shards)
+	var logs TokenLogs
+	denied, cause, err = s.healQuery(ctx, ci, "token_logs", func(ctx context.Context) error {
+		var e error
+		logs, e = s.be.TokenLogs(ctx, []string{token}, 2*s.cfg.IdenticalRetryTimeout+time.Hour)
+		return e
+	})
+	if err != nil {
+		return err
+	}
+	if denied {
+		return open(token, healDeniedDetail("the logs of its token", cause), nil)
+	}
+	l, want := logs.Tokens[token], rowSetOf(set)
+	for _, q := range l.Inserts {
+		if id, ok := ParseQueryID(q); ok && id.Rows == want {
+			l.Raw = []string{q}
+		}
+	}
+	v := l.judge(logs, s.allAnswered(ci, logs.Whole))
+	switch {
+	case v.raw == "":
+		return open(token, "no logged INSERT of its token had its rows", logs.Tables)
+	case len(v.other) > 0:
+		s.countOther(ci, token, v)
+	case len(v.missing)+len(v.unknown) > 0:
+		return open(token, "none that shows whose rows these rollup tables have", append(v.missing, v.unknown...))
+	default:
+		s.cfg.Metrics.RollupHeals(HealMVOK, 1)
 	}
 	return nil
 }

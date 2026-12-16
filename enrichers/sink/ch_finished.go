@@ -37,7 +37,7 @@ func (b *HTTPBackend) FinishedUnits(ctx context.Context, q FinishedQuery) (units
 			return nil, nil, fmt.Errorf("sink: reading the units of finished INSERTs: %w", err)
 		}
 		for _, u := range us {
-			var n [4]uint64 // day, partition, generation, index
+			var n [5]uint64 // day, partition, generation, 1 + the highest index that finished (0: none), the lowest index
 			f := strings.Split(u, ":")
 			ok := len(f) == len(n)
 			for i := 0; ok && i < len(n); i++ {
@@ -47,7 +47,7 @@ func (b *HTTPBackend) FinishedUnits(ctx context.Context, q FinishedQuery) (units
 			if !ok {
 				return nil, nil, fmt.Errorf("sink: reading the units of finished INSERTs: unexpected value %q", u)
 			}
-			units = append(units, FinishedUnit{Day: int(n[0]), Partition: int32(n[1]), Gen: uint32(n[2]), Index: int(n[3])})
+			units = append(units, FinishedUnit{Day: int(n[0]), Partition: int32(n[1]), Gen: uint32(n[2]), Index: int(n[3]) - 1, Lowest: int(n[4])})
 		}
 	}
 	names, omitted, err := b.hostNames(ctx, q.Replicas)
@@ -68,14 +68,15 @@ func (b *HTTPBackend) FinishedUnits(ctx context.Context, q FinishedQuery) (units
 
 // finishedUnitsSQL reads the columns the sink's user is granted on system.query_log. Only INSERTs carry an
 // insert_deduplication_token. The filter on type also halves the rows whose Settings map is read, which is
-// nearly all of the query's cost.
+// nearly all of the query's cost. INSERTs that failed are read for the lowest index alone: one whose answer was an
+// error may have committed, and then no INSERT that finished has its index.
 func finishedUnitsSQL(cluster string, q FinishedQuery) string {
 	re := fmt.Sprintf(`^(\d+):d(\d{8}):g(\d+):u(\d+):s%dof%d$`, q.Shard+1, q.Shards)
 	return fmt.Sprintf(`SELECT h, us FROM clusterAllReplicas(%s, view(`+
-		`SELECT hostName() AS h, groupArray(concat(d, ':', p, ':', gn, ':', toString(u))) AS us FROM (`+
-		`SELECT g[2] AS d, g[1] AS p, g[3] AS gn, max(toUInt64(g[4])) AS u FROM (`+
-		`SELECT extractGroups(substring(Settings['insert_deduplication_token'], %d), %s) AS g FROM system.query_log `+
-		`WHERE type = 'QueryFinish' AND event_date >= toDate(toDateTime(%d)) AND event_time >= toDateTime(%d) AND event_time < toDateTime(%d) `+
+		`SELECT hostName() AS h, groupArray(concat(d, ':', p, ':', gn, ':', toString(nx), ':', toString(lo))) AS us FROM (`+
+		`SELECT g[2] AS d, g[1] AS p, g[3] AS gn, maxIf(toUInt64(g[4]) + 1, fin) AS nx, min(toUInt64(g[4])) AS lo FROM (`+
+		`SELECT extractGroups(substring(Settings['insert_deduplication_token'], %d), %s) AS g, type = 'QueryFinish' AS fin FROM system.query_log `+
+		`WHERE type != 'QueryStart' AND event_date >= toDate(toDateTime(%d)) AND event_time >= toDateTime(%d) AND event_time < toDateTime(%d) `+
 		`AND startsWith(Settings['insert_deduplication_token'], %s) AND length(g) = 4) GROUP BY d, p, gn)`+
 		`))`,
 		sqlStr(cluster), len(q.Topic)+2, sqlStr(re), q.Since.Unix(), q.Since.Unix(), q.Until.Unix(), sqlStr(q.Topic+":"))

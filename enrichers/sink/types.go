@@ -7,6 +7,7 @@ package sink
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 )
@@ -61,6 +62,8 @@ type Variant struct {
 	SilentIsEmpty    bool // R2: a shard none of whose replicas answers holds nothing
 	SmallestUnused   bool // R3: fill a hole in the units
 	NoHighWater      bool // R4: ignore the units that INSERTs used
+	NoOwnUnits       bool // R5 alone: forget the units this process got OK for
+	NoUnitHistory    bool // R4 alone: ignore the units that the INSERT history shows
 	HealOldGen       bool // R1: heal INSERTs of older generations
 	NoHeal           bool // never heal (or count) the rollups of stored parts this process did not send
 	AgeIsEvidence    bool // a part older than ConfirmAge counts as committed (before 5f59b28)
@@ -361,6 +364,7 @@ const (
 	HealRowSet        = "rowset_mismatch" // the original part's rows are not what the token and row count say
 	HealFailed        = "insert_failed"   // the identical re-send failed (data error, or gave up)
 	HealOldGeneration = "old_generation"  // the INSERT is of an older generation than sanzu.sink_generation's: never sent again
+	HealOtherInsert   = "other_insert"    // a rollup's part is from an INSERT with the same token and other rows than raw's
 	HealWindowShort   = "window_short"    // the INSERT's deduplication record may be gone before the re-send ends, by count or by age
 )
 
@@ -376,6 +380,9 @@ type PartOrigin struct {
 	Token    string    // "" when query_log has no token for it
 	At       time.Time // creation time
 	times    []int64   // time_received of its rows, once the heal has read them
+	// Unlogged: a young part of one INSERT that no log has a creating event of, and why it is taken for young. Only
+	// Part and Block are set.
+	Unlogged string
 }
 
 // ErrBlockReused: PartRows found a block number holding another partition's rows. Block numbers
@@ -383,10 +390,22 @@ type PartOrigin struct {
 // a newer INSERT: the heal cannot use it and counts.
 var ErrBlockReused = errors.New("sink: block number reused by another INSERT")
 
+// blockOfOther is the ErrBlockReused that names the Kafka partition whose rows the block holds.
+type blockOfOther struct {
+	block     int64
+	partition int32
+}
+
+func (e blockOfOther) Error() string {
+	return fmt.Sprintf("%v: block %d holds rows of kafka partition %d", ErrBlockReused, e.block, e.partition)
+}
+func (e blockOfOther) Unwrap() error { return ErrBlockReused }
+
 // RawRow is a stored row's identity, and its sanzu_unit (Gen<<32 | Unit).
 type RawRow struct {
 	Offset, Time int64
 	Gen, Unit    uint32
+	Exporter     string // as Row.Exporter
 }
 
 // FinishedQuery asks which units INSERTs of a shard have used.
@@ -397,12 +416,15 @@ type FinishedQuery struct {
 	Since, Until  time.Time
 }
 
-// FinishedUnit: the highest index an INSERT that finished used in a cell of the shard and a generation.
+// FinishedUnit: the indices that INSERTs used in a cell of the shard and a generation. Index is the highest one of
+// an INSERT that finished (-1: none did). Lowest is the lowest one of any INSERT that ended, failed ones too: an
+// index above 0 says that the logs do not have the cell's first INSERTs (history_short.go).
 type FinishedUnit struct {
 	Day       int
 	Partition int32
 	Gen       uint32
 	Index     int
+	Lowest    int
 }
 
 // FinishedBackend reads the INSERT log (system.query_log, rule R4). A Backend without it (a test's fake) has no
@@ -410,7 +432,7 @@ type FinishedUnit struct {
 type FinishedBackend interface {
 	// FinishedUnits: per (day, partition, generation), the highest index among the INSERTs under unit tokens
 	// of the topic and the shard that finished without an error in [Since, Until). An INSERT that failed may
-	// have used no index, so it never counts. silent: those of q.Replicas that did not answer.
+	// have used no index, so it never counts there, only for FinishedUnit.Lowest. silent: those of q.Replicas that did not answer.
 	FinishedUnits(ctx context.Context, q FinishedQuery) (units []FinishedUnit, silent []string, err error)
 }
 
@@ -431,6 +453,9 @@ type Backend interface {
 	// token in query_log, the leaf cap.
 	// sinceSeen is the time elapsed since the sink first saw the parts: ages are judged as of then.
 	PartOrigins(ctx context.Context, day int, parts []string, hosts []string, sinceSeen time.Duration) (origins []PartOrigin, incomplete string, err error)
+	// TokenLogs returns which INSERTs carried each token and which of them created its parts, in raw and in every
+	// rollup table, from the logs of the servers that answer. since: how far back.
+	TokenLogs(ctx context.Context, tokens []string, since time.Duration) (TokenLogs, error)
 	// PartRows returns the rows of the INSERT that created the level-0 part with this block number
 	// (rows with _block_number = block in the day partition, over the given replicas: the claim's
 	// shard). _block_number is persisted per row from migration 0205 on, so it survives merges; a part
@@ -519,7 +544,8 @@ type SpanMetrics interface {
 }
 
 // WindowMetrics is optional on Metrics: WindowReads counts the reads of the INSERT history ("units": one per
-// slice; "units_partial": a replica did not answer it) and of the deduplication records ("stats", "edges":
+// slice; "units_partial": a replica did not answer it; "units_short": a server's log does not reach back far enough;
+// "layout_unread": a start that could not compare the shard layout) and of the deduplication records ("stats", "edges":
 // span.go). In steady state "units" and "stats" move once per shard every 3 min.
 type WindowMetrics interface {
 	WindowReads(kind string, n int)

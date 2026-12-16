@@ -28,7 +28,9 @@ func TestClassify(t *testing.T) {
 		err  error
 		want Class
 	}{
-		{"http 400", ch(400, 0, "bad request"), ClassData},
+		{"http 400 with a code that is in no list", ch(400, 62, "Code: 62. DB::Exception: Syntax error"), ClassData},
+		{"http 400 with the code in the body only", ch(400, 0, "Code: 62. DB::Exception: Syntax error"), ClassData},
+		{"http 400 without a code (a proxy's)", ch(400, 0, "<html><h1>400 Bad request</h1></html>"), ClassTransient},
 		{"cannot parse (117)", ch(500, 0, "Code: 117. DB::Exception: Cannot parse input"), ClassData},
 		{"unknown field is transient", ch(400, 0, "Code: 117. DB::Exception: Unknown field found while parsing JSONEachRow format: foo"), ClassTransient},
 		{"type mismatch 53", ch(500, 0, "Code: 53. DB::Exception: Type mismatch"), ClassData},

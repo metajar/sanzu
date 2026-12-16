@@ -82,13 +82,13 @@ func TestFinishedUnits(t *testing.T) {
 		silent      string
 		n           int
 	}{
-		{"all answered", `{"h":"a","us":["20260301:0:0:5","20260228:3:17:2"]}` + "\n" + `{"h":"b","us":[]}` + "\n" + `{"h":"c","us":[]}` + "\n", "", 2},
-		{"one did not answer", `{"h":"a","us":["20260301:0:0:5"]}` + "\n" + `{"h":"c","us":[]}` + "\n", "b", 1},
-		{"two did not answer", `{"h":"c","us":["20260301:0:0:5"]}` + "\n", "a b", 1},
+		{"all answered", `{"h":"a","us":["20260301:0:0:6:0","20260228:3:17:3:2","20260301:1:0:0:4"]}` + "\n" + `{"h":"b","us":[]}` + "\n" + `{"h":"c","us":[]}` + "\n", "", 3},
+		{"one did not answer", `{"h":"a","us":["20260301:0:0:6:0"]}` + "\n" + `{"h":"c","us":[]}` + "\n", "b", 1},
+		{"two did not answer", `{"h":"c","us":["20260301:0:0:6:0"]}` + "\n", "a b", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := chReply(t, func(q string) string {
-				for _, want := range []string{`^(\\d+):d(\\d{8}):g(\\d+):u(\\d+):s2of3$`, "type = 'QueryFinish'", "event_time >= toDateTime(100)", "event_time < toDateTime(200)", "'flows-raw:'"} {
+				for _, want := range []string{`^(\\d+):d(\\d{8}):g(\\d+):u(\\d+):s2of3$`, "type = 'QueryFinish'", "type != 'QueryStart'", "event_time >= toDateTime(100)", "event_time < toDateTime(200)", "'flows-raw:'"} {
 					if !strings.Contains(q, want) {
 						t.Errorf("no %s in %s", want, q)
 					}
@@ -103,12 +103,13 @@ func TestFinishedUnits(t *testing.T) {
 			if err != nil || strings.Join(silent, " ") != tc.silent || len(got) != tc.n {
 				t.Fatalf("got %+v, silent %v, %v", got, silent, err)
 			}
-			if got[0] != (FinishedUnit{Day: 20260301, Partition: 0, Gen: 0, Index: 5}) || tc.n > 1 && got[1] != (FinishedUnit{Day: 20260228, Partition: 3, Gen: 17, Index: 2}) {
+			if got[0] != (FinishedUnit{Day: 20260301, Partition: 0, Gen: 0, Index: 5, Lowest: 0}) || tc.n > 1 && (got[1] != FinishedUnit{Day: 20260228, Partition: 3, Gen: 17, Index: 2, Lowest: 2} ||
+				got[2] != FinishedUnit{Day: 20260301, Partition: 1, Gen: 0, Index: -1, Lowest: 4}) { // the last: only INSERTs that failed
 				t.Fatalf("got %+v", got)
 			}
 		})
 	}
-	b := chReply(t, func(string) string { return `{"h":"a","us":["20260301:0:5"]}` + "\n" })
+	b := chReply(t, func(string) string { return `{"h":"a","us":["20260301:0:0:5"]}` + "\n" })
 	if _, _, err := b.FinishedUnits(context.Background(), FinishedQuery{Topic: "x", Shards: 1, Replicas: []string{"a"}}); err == nil {
 		t.Fatal("an unreadable value must be an error, not a lower mark")
 	}
