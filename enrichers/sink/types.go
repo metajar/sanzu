@@ -436,7 +436,8 @@ type Backend interface {
 	// merged before that returns something else and the caller's exact checks refuse it.
 	PartRows(ctx context.Context, day int, partition int32, block int64, replicas []string) (rows []RawRow, answered []string, err error)
 	// FetchesPending: a live replica has GET_PART entries for the day partition in
-	// system.replication_queue.
+	// system.replication_queue. It names no replica that stayed silent, so one "false" proves nothing: the claim
+	// asks again at every look of a settle (Config.Settle, 10 s), next to a lookup whose answer is complete.
 	FetchesPending(ctx context.Context, day int, shard int) (bool, error)
 	// PartStates returns the age and Keeper listing of the named parts of the day partition on the
 	// replicas of the shard, and the replicas that answered. A part missing from the answer is gone
