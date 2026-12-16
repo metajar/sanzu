@@ -161,6 +161,9 @@ type statesScenario struct {
 // forceRebuild (SANZU_FORCE_REBUILD=1): every new-mix seed has the hour rebuild step.
 var forceRebuild = os.Getenv("SANZU_FORCE_REBUILD") != ""
 
+// SANZU_EARLY_REBUILD=1: run the sweep's seeds as the early variant of the hour rebuild (to trace one of its seeds).
+var earlyRebuildEnv = os.Getenv("SANZU_EARLY_REBUILD") != ""
+
 // statesSeedBase (SANZU_SEED_BASE=n): the seeds run are n+1 .. n+SANZU_PROP_ITER (fresh seed numbers).
 var statesSeedBase, _ = strconv.ParseInt(os.Getenv("SANZU_SEED_BASE"), 10, 64)
 
@@ -1014,6 +1017,13 @@ func (s *statesSim) run() []string {
 		s.reach.add("hole_reused_"+rule, n)
 	}
 	s.reach.add("insert_first_row_not_the_lookups_first", s.fake.lookNotFirst)
+	late := s.fake.latePushes(v)
+	for k, n := range late {
+		s.reach.add("late_push_"+k, n)
+		if strings.Contains(k, "above_raw") && !s.st.earlyRebuild {
+			fmt.Printf("seed %d: RULE: %d pushes after the rebuild: %s\n", s.st.seed, n, k)
+		}
+	}
 	s.reach.add("virtual_minutes", int(time.Since(began).Minutes()))
 	if n := s.classes["power_loss_unit_reused_duplicate"]; n > 0 { // the classes count rows: the seeds too
 		fmt.Printf("seed %d: power_loss_unit_reused_duplicate used for %d rows (SINK_DUMP with this seed for the trace)\n", s.st.seed, n)
@@ -1064,6 +1074,9 @@ func runStatesOpt(t *testing.T, seed int64, rc *reach, variant Variant, countFai
 // runStatesFull: forceRebuild makes the seed one with the hour rebuild (the baseline of the early variant), rawSafe
 // keeps the raw parts through every crash for this run (the power-cut class passes with it).
 func runStatesFull(t *testing.T, seed int64, rc *reach, variant Variant, countFailed, forceRebuild, earlyRebuild, rawSafe bool) (v []string) {
+	if earlyRebuildEnv {
+		forceRebuild, earlyRebuild = true, true
+	}
 	synctest.Test(t, func(*testing.T) {
 		sc := randStates(seed)
 		sc.rawSafe = rawSafe

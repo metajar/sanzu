@@ -54,6 +54,8 @@ type truth struct {
 	opDeleted        map[cellGen]time.Time          // the operator deleted rows of the cell, or dropped its partition, at
 	dupUnitRows      map[identity]bool              // rows raw holds twice under power_loss_unit_reused_duplicate
 	holeFiled        map[string]int                 // reuses of a unit that raw showed a higher one above, by how the log alone files them
+	late             []latePush                     // pushes after the rebuild of rows that raw held at the rebuild
+	lateNotInRaw     int                            // pushes after the rebuild of rows that raw did not hold then (harmless)
 	pushAfterRebuild map[int64]bool                 // rebuilt hours for which a push of one of their rows landed afterwards
 	rebuiltCopies    map[identity]int               // raw copies of a row when its hour was rebuilt
 	diskLostTok      map[bkey]bool                  // tokens whose raw part lost its only copy with the disk
@@ -115,6 +117,11 @@ func (t *truth) pushed(j int, k bkey, rows []*Row) {
 				t.pushAfterRebuild = map[int64]bool{}
 			}
 			t.pushAfterRebuild[h] = true
+			if tok, in := t.rebuiltTok[id]; !in {
+				t.lateNotInRaw++
+			} else {
+				t.late = append(t.late, latePush{j, id, tok == k.token})
+			}
 		}
 	}
 }
