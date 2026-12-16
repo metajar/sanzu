@@ -338,7 +338,7 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
   Do not run `ATTACH PARTITION ALL` and do not attach its detached parts wholesale: they hold rows the other server already has. Keep `detached/` until the audit ends with 0.
 - **Keeper itself lost its data** (empty, or restored from an old snapshot): see **Keeper lost its data** below, and stop Connect before anything else.
 
-**After a Keeper outage of more than 10 minutes**, run `clickhouse/verify_rollups.sh` for the hours from the start of the outage until Connect has caught up (whole ended hours, not older than 6 days). `SanzuRollupMismatch` is the automatic signal. Why: parts of INSERTs that lost Keeper in their commit can be detached once Keeper is back, and the sink waits for such parts (reason `visibility`) rather than count them as stored ([delivery.md](delivery.md#how-it-works), item 7); a rollup cut off by the outage is healed or counted by the sink, and the check shows what it could not.
+**After a Keeper outage of more than 10 minutes**, run `clickhouse/verify_rollups.sh` for the hours from the start of the outage until Connect has caught up (whole ended hours, not older than 6 days). `SanzuRollupMismatch` is the automatic signal. Why: parts of INSERTs that lost Keeper in their commit can be detached once Keeper is back, and the sink waits for such parts (reason `visibility`) rather than count them as stored ([delivery.md](delivery.md#how-it-works), item 7); a rollup cut off by the outage is healed or counted by the sink, and the check shows what it could not. **[SanzuSinkUnverified](#sanzusinkunverified) is expected here** (measured live: 11 and 10 counts after two outages of 12 minutes, reason `gave_up`, and every rollup was exact): the INSERTs ended with their time limit, so the sink cannot vouch for them. Run `verify_rollups.sh` for the hours that the WARN names; if it ends with 0, there is nothing to do.
 
 **Keeper lost its data: it is empty** (exactly-once mode, unreleased; the steps below are from ClickHouse's source and the scripts, **not tested live**). Its deduplication records are gone, and until the generation is raised a heal of the sink can send an identical INSERT again, up to about 50 minutes after the first one. No table remembers it then, so raw and the rollups take the rows a second time (shown in the simulator, not on real servers).
 
@@ -528,6 +528,8 @@ It also counts the first counts of a fresh process (the counter exists at 0 from
 **Impact on accuracy.** Raw is right and a rollup may understate. It is not silent for the cases the sink counts: this alert is the sink saying so. It is still silent for residual (i) in [delivery.md](delivery.md) (no process that took over asks for the claim within 10 minutes after a hard stop), where the sink neither heals nor counts; `SanzuRollupMismatch` is the only signal there.
 
 **Check.** `SanzuRollupMismatch` reports it within about 30 minutes; see its entry below.
+
+**Expected after a long Keeper outage** (measured live: 11 and 10 counts after two outages of 12 minutes, reason `gave_up`, and every rollup was exact): the INSERTs ended with their time limit, so the sink cannot vouch for them. Run `clickhouse/verify_rollups.sh` for the hours that the WARN names; if it ends with 0, there is nothing to do.
 
 **Panels.** *Exactly-once delivery* row; *Rollup reconciliation*.
 
