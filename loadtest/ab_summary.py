@@ -83,6 +83,21 @@ M = [
     ("INSERTs at once avg", "exact.inserts.running.avg"),
     ("INSERTs at once max", "exact.inserts.running.max"),
     ("lag growth rows/s", "lag_growth_rows_per_s"),
+    ("produced - stored growth/s", "window.backlog_growth_rows_per_s"),
+    ("stored rows/s (window)", "window.stored_per_s"),
+    ("clickhouse-01 % of CPU", "window.containers.clickhouse-01-1.of_limit_pct"),
+    ("clickhouse-01 % throttled", "window.containers.clickhouse-01-1.throttled_pct"),
+    ("clickhouse-01 % disk wait", "window.containers.clickhouse-01-1.io_some_pct"),
+    ("clickhouse-02 % of CPU", "window.containers.clickhouse-02-1.of_limit_pct"),
+    ("clickhouse-02 % throttled", "window.containers.clickhouse-02-1.throttled_pct"),
+    ("clickhouse-02 % disk wait", "window.containers.clickhouse-02-1.io_some_pct"),
+    ("connect % of CPU", "window.containers.connect-1.of_limit_pct"),
+    ("connect % throttled", "window.containers.connect-1.throttled_pct"),
+    ("connect % disk wait", "window.containers.connect-1.io_some_pct"),
+    ("kafka % of CPU", "window.containers.kafka-1.of_limit_pct"),
+    ("kafka % throttled", "window.containers.kafka-1.throttled_pct"),
+    ("kafka % disk wait", "window.containers.kafka-1.io_some_pct"),
+    ("disk busy %", "window.disk_busy_pct"),
     ("longest hold s", "sink_trouble.blocked_max_s"),
     ("file syncs per INSERT", "exact.inserts.per_insert.FileSync"),
     ("dir syncs per INSERT", "exact.inserts.per_insert.DirectorySync"),
@@ -172,7 +187,7 @@ def med(t, path):
     return statistics.median(v) if v else None
 
 
-print("\n## result: medians per arm (lag: end of the steady window; CPU-s per 1M rows: ClickHouse + Connect + Keeper)")
+print("\n## result: medians per arm (lag: at the second point of the window, from Kafka; older reports: Prometheus; CPU-s per 1M rows: ClickHouse + Connect + Keeper)")
 COLS = (("rows/s", "sustained_rows_per_s", 0), ("rows/INSERT", "exact.inserts.rows_per_insert", 0),
         ("p50 ms", "exact.inserts.latency_ms.p50", 0), ("p99 ms", "exact.inserts.latency_ms.p99", 0),
         ("at once", "exact.inserts.running.avg", 1), ("lag at end", "lag_end", 0))

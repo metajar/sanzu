@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cardinality_check  # noqa: E402  (zipf runs: distinct counts vs E[distinct])
 import fsync  # noqa: E402  (fsync settings, the sink's INSERTs, the disk)
 import keeper  # noqa: E402  (Keeper's requests, memory and part lists)
+import window  # noqa: E402  (offsets, and what held a container back, between two points)
 
 
 def load_env():
@@ -51,6 +52,7 @@ PROM = "http://127.0.0.1:%s/api/v1/query" % ENV.get("PROMETHEUS_PORT", "9090")
 RATE = int(ENV.get("LOADTEST_RATE", "50000"))
 DURATION = int(ENV.get("LOADTEST_DURATION", "600"))
 SAMPLE_S = float(ENV.get("LOADTEST_SAMPLE_S", "10"))
+WARMUP_S = float(ENV.get("LOADTEST_WARMUP_S") or 0)  # 0: 20 % of the run, at least 10 s
 DRAIN_MAX_S = float(ENV.get("LOADTEST_DRAIN_MAX_S", "300"))
 TIERS = ("loader", "kafka", "connect", "clickhouse", "other")
 
@@ -121,6 +123,29 @@ def cpu_by_tier():
         except ValueError:
             pass
     return cores
+
+
+def point(where, base_rows, start_off, device):
+    """One end of the window that window.between() compares."""
+    out = sh(COMPOSE + ["exec", "-T", "-e", "KAFKA_HEAP_OPTS=-Xmx128m", "kafka", "/opt/kafka/bin/kafka-consumer-groups.sh",
+                        "--bootstrap-server", "kafka:9092", "--describe", "--group", "sanzu-connect"])
+    rows = int(ch("SELECT count() FROM sanzu.flows WHERE " + where)) - base_rows
+    p = {"wall": time.time(), "rows": rows, "containers": {}, "disk_busy_s": None}
+    p["end"], p["committed"] = window.group_offsets(out, "flows-raw", start_off)
+    for line in sh(["docker", "ps", "--no-trunc", "--format", "{{.ID}} {{.Names}}", "--filter",
+                    "label=com.docker.compose.project=" + PROJECT]).splitlines():
+        cid, name = line.split()
+        for path in ("/sys/fs/cgroup/system.slice/docker-%s.scope" % cid, "/sys/fs/cgroup/docker/%s" % cid):
+            try:
+                p["containers"][name[len(PROJECT) + 1:]] = window.cgroup(path)
+                break
+            except (OSError, KeyError, ValueError):
+                continue
+    try:
+        p["disk_busy_s"] = window.disk_busy_s(device) if device else None
+    except (OSError, ValueError, IndexError):
+        pass
+    return p
 
 
 def host_load():
@@ -351,7 +376,8 @@ def main():
 
     samples = []
     kp = []  # the two Keeper readings, each with the sink's INSERT counter: after the warm-up and before the loader stops
-    kp_at = (t_prod - t_start + max(10.0, 0.2 * DURATION), t_prod - t_start + DURATION - 2.5 * SAMPLE_S)
+    kp_at = (t_prod - t_start + (WARMUP_S or max(10.0, 0.2 * DURATION)), t_prod - t_start + DURATION - 2.5 * SAMPLE_S)
+    points, points_error = [], None  # at the same two moments, read before Keeper
     t_stop = None
     phase = "produce"
     stable_since = None
@@ -378,10 +404,16 @@ def main():
             " ".join("%s:%.1f" % (k, v) for k, v in cores.items())))
         if phase == "produce" and running and len(kp) < 2 and s["t"] >= kp_at[len(kp)]:
             try:
+                points.append(point(where, base_rows, start_off, disk["device"]))
+            except Exception as e:
+                points_error = str(e)
+                log("offsets and limits: %s" % e)
+            try:
                 k = keeper.read(COMPOSE + ["exec", "-T"], fsync.REPLICAS, last=bool(kp))
                 kp.append((k, sum_series(connect_metrics(), "sanzu_sink_inserts_total")))
             except Exception as e:  # the run must survive a failing Keeper reading
                 log("keeper reading: %s" % e)
+                kp.append(None)
         if phase == "produce" and not running and t0 - t_start > 5:
             t_stop = time.time()
             phase = "drain"
@@ -421,7 +453,7 @@ def main():
 
     # sustained ingest: rows/s between the end of warm-up (20 %, >= 10 s) and loader stop
     prod_off = t_prod - t_start
-    warm = prod_off + max(10.0, 0.2 * (produce_s - prod_off))
+    warm = prod_off + (WARMUP_S or max(10.0, 0.2 * (produce_s - prod_off)))
     steady = [s for s in samples if warm <= s["t"] <= produce_s]
     sustained = None
     if len(steady) >= 2 and steady[-1]["t"] > steady[0]["t"]:
@@ -429,6 +461,12 @@ def main():
     elif rows:
         sustained = rows / (produce_s + (drain_s or 0))
 
+    win = None
+    if len(points) == 2:
+        try:
+            win = window.between(*points)
+        except Exception as e:
+            points_error = str(e)
     lags = [s["lag"] for s in samples if s["lag"] is not None]
     ttqs = [s["ttq_s"] for s in samples if s["ttq_s"] is not None and s["phase"] == "produce"]
     cpu = {}
@@ -497,12 +535,16 @@ def main():
             exact["inserts_error"] = str(e)
     kp_d = kp_paths = None
     kp_text = "n/a: no two readings in this run"
-    if len(kp) == 2:
+    if len(kp) == 2 and None not in kp:
         try:
             n = kp[1][1] - kp[0][1]
             kp_d = keeper.between(kp[0][0], kp[1][0], n if n > 0 else None)
             kp_paths = keeper.by_path(COMPOSE + ["exec", "-T"], fsync.REPLICAS, kp_d)
             kp_text = keeper.text(kp_d, kp_paths)
+            if kp_d["window"][0] - t_prod < 480:
+                kp_d["lower_bound"] = True
+                kp_text += ("\nGets per INSERT are a LOWER BOUND: merged parts stay listed for 480 s and this window began %d s "
+                            "after the first record" % (kp_d["window"][0] - t_prod))
         except Exception as e:
             kp_text = "n/a: %s" % e
     load_end = host_load()
@@ -559,9 +601,11 @@ def main():
         "sustained_rows_per_s": r2(sustained, 0),
         "steady_window_s": [r2(steady[0]["t"], 1), r2(steady[-1]["t"], 1)] if len(steady) >= 2 else None,
         "lag_max": max(lags) if lags else None, "lag_avg": r2(statistics.mean(lags), 0) if lags else None,
-        "lag_start": next((s["lag"] for s in steady if s["lag"] is not None), None),
-        "lag_end": next((s["lag"] for s in reversed(steady) if s["lag"] is not None), None),
-        "lag_growth_rows_per_s": r2(lag_growth(steady), 0),
+        # from Kafka itself at the two points of "window"; None if they could not be read (never Prometheus under this name)
+        "lag_start": win and win["lag_start"], "lag_end": win and win["lag_end"],
+        "lag_growth_rows_per_s": win and win["lag_growth_rows_per_s"],
+        "lag_growth_prometheus": r2(lag_growth(steady), 0),
+        "window": win, "window_error": points_error,
         "sink_trouble": sink_trouble(samples),
         "time_to_queryable_s": {"p50": pct(ttqs, 50), "p99": pct(ttqs, 99), "max": max(ttqs) if ttqs else None},
         "drain_s": r2(drain_s, 1),
@@ -621,10 +665,12 @@ def main():
              "n/a (not drained)" if rep["duplicates"] is None else rep["duplicates"]))
     L.append("sustained         %s rows/s into ClickHouse (steady window %s s)" % (
         rep["sustained_rows_per_s"], rep["steady_window_s"]))
-    L.append("consumer lag      max %s, avg %s; steady window: start %s, end %s, growing %s rows/s (Prometheus "
-             "kafka_consumergroup_lag, 15 s scrape; over time: the timeline below). The sink has no gauge for waiting claims: "
-             "lag and the longest hold stand in for it" % (
-                 rep["lag_max"], rep["lag_avg"], rep["lag_start"], rep["lag_end"], rep["lag_growth_rows_per_s"]))
+    L.append("consumer lag      max %s, avg %s, growing %s rows/s in the steady window (Prometheus "
+             "kafka_consumergroup_lag, 15 s scrape; over time: the timeline below; the figures to judge by are in the lines "
+             "\"window\"). The sink has no gauge for waiting claims: lag and the longest hold stand in for it" % (
+                 rep["lag_max"], rep["lag_avg"], rep["lag_growth_prometheus"]))
+    for line in window.text(win) if win else ["n/a: %s" % (points_error or "the run was too short for two points")]:
+        L.append("window            " + line)
     tr = rep["sink_trouble"]
     L.append("sink trouble      errors %s; longest hold %s s %s (sampled every %g s, shorter ones are missed); heals %s" % (
         tr["errors_by_class"] or 0, tr["blocked_max_s"], tr["blocked_max_s_by_reason"] or "", SAMPLE_S,
