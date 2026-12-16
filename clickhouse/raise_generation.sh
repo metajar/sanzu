@@ -1,8 +1,14 @@
 #!/bin/sh
 # Raise the generation of the exactly-once sink (sanzu.sink_generation, migration 0217; docs/delivery.md).
 #
-# When: after rows of sanzu.flows or of a table its views fill were deleted, dropped, detached or truncated for
-# a day that Connect still writes or will replay; after a restore; after a replica was lost with data on it.
+# When, always before Connect is started again:
+#   - rows of raw (sanzu.flows, flows_local) were deleted, dropped, detached or truncated, whatever the
+#     reason and the day
+#   - rows of a table the views fill were deleted and NOT rebuilt from raw, while Connect writes or replays that day
+#   - after a restore; after a replica was lost with data on it
+# Not needed for the rebuild of a rollup from raw (docs/rollups.md), which deletes and inserts again, if the hours
+# have ended, every partition's committed offset is past their last record, and 60 minutes have gone by since:
+# clickhouse/replay_offsets.sh --caught-up checks the first two and prints the time. Otherwise rebuild with Connect at 0, then raise.
 # Do the delete first, with Connect at 0, then run this, then start Connect. Until --wait-minutes have passed
 # Connect runs but holds: it inserts nothing, then goes on from Kafka.
 #
@@ -100,29 +106,7 @@ check_target
 
 # ------------------------------------------------------------------ where ClickHouse is, and Connect at 0
 open_clickhouse
-# connect_at_zero: exit 3 if anything that writes as sanzu_ingest is up. Called again right before the raise.
-if [ "$mode" = docker ]; then
-    connect_at_zero() {
-        # running, paused and restarting containers: docker ps without -a lists all three
-        _up=$(docker ps --format '{{.Names}}' --filter "label=com.docker.compose.project=$project" \
-            --filter "label=com.docker.compose.service=connect") || die 5 "docker ps failed"
-        [ -z "$_up" ] || die 3 "Connect is not stopped: $(echo $_up). Run docker compose ... stop connect. Nothing raised."
-        # make dlq-replay runs the Connect image outside Compose, on the stack's network
-        _up=$(docker ps --format '{{.Names}} {{.Image}}' --filter "network=${project}_default") || die 5 "docker ps failed"
-        _up=$(echo "$_up" | sed -n 's/ [^ ]*sanzu-connect[^ ]*$//p')
-        [ -z "$_up" ] || die 3 "a container with the Connect image runs on the stack's network (a DLQ replay?): $(echo $_up). Nothing raised."
-    }
-else
-    connect_at_zero() {
-        _n=$(k get "$dep" -o 'jsonpath={.spec.replicas}') || die 5 "kubectl get $dep failed"
-        [ "$_n" = 0 ] || die 3 "$dep has replicas: $_n. Run kubectl -n $ns scale $dep --replicas=0. Nothing raised."
-        # Terminating pods are listed too, and may still be inserting
-        for _c in connect dlq-replay; do
-            _up=$(k get pods -l "$sel=$_c" --field-selector 'status.phase!=Succeeded,status.phase!=Failed' -o name) || die 5 "kubectl get pods failed"
-            [ -z "$_up" ] || die 3 "$_c pods still exist: $(echo $_up). Wait until they are gone. Nothing raised."
-        done
-    }
-fi
+# connect_at_zero (operator_lib.sh) is called again right before the raise
 
 # ------------------------------------------------------------------ --check: what every replica holds
 # read_raw: $raw = the highest generation in the raw flows of any replica. The projection prov_units has sanzu_unit

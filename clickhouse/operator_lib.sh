@@ -1,11 +1,12 @@
 # shellcheck shell=sh disable=SC2154,SC2034  # variables of the caller
-# Sourced by raise_generation.sh and verify_rollups.sh (POSIX sh): how the operator scripts reach ClickHouse in
-# the Docker stack or a Helm release. Not a command.
+# Sourced by raise_generation.sh, verify_rollups.sh, replay_offsets.sh and rebuild_tables.sh (POSIX sh): how the operator
+# scripts reach ClickHouse and Kafka in the Docker stack or a Helm release. Not a command.
 #
 # The caller sets: mode (docker|helm), project, ns, release, chi, secret, lost, nothing, ROOT, ENV_FILE, and
 # defines say and die STATUS MESSAGE... . open_clickhouse then sets: server (container or pod); for Helm also sel, dep (the
-# Connect Deployment) and fullname; and defines ch SQL [client args...], which runs SQL as the admin user.
-# Exit statuses used here: 2 usage or a missing tool, 5 no access.
+# Connect Deployment) and fullname; and defines ch SQL [client args...], which runs SQL as the admin user, and
+# on HOST SQL, the same on the server that system.clusters lists as HOST.
+# Exit statuses used here: 2 usage or a missing tool, 3 something still writes (connect_at_zero), 5 no access.
 
 is_number() { case $1 in ''|*[!0-9]*|??????*) return 1 ;; esac; }
 
@@ -38,6 +39,11 @@ open_clickhouse() {
         [ -n "$server" ] || die 5 "no running clickhouse-01 in Compose project '$project' (--project). $LOST_HINT"
         # SQL on stdin, as the Docker stack's passwordless admin
         ch() { _sql=$1; shift; printf '%s\n' "$_sql" | docker exec -i "$server" clickhouse-client --user default "$@"; }
+        on() ( # a subshell: $server is changed for this call only
+            server=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$1" | head -n 1)
+            [ -n "$server" ] || { echo "no running $1 in Compose project '$project'" >&2; exit 1; }
+            ch "$2"
+        )
         return
     fi
     sel="app.kubernetes.io/instance=$release,app.kubernetes.io/component"
@@ -59,6 +65,120 @@ open_clickhouse() {
         printf '%s\n%s\n' "$pw" "$_sql" | k exec -i "$server" -c clickhouse -- sh -c \
             'IFS= read -r CLICKHOUSE_PASSWORD; export CLICKHOUSE_PASSWORD; exec clickhouse-client --user sanzu_admin "$@"' sh "$@"
     }
+    on() ( server=$1-0; ch "$2" )   # the pod of a host: its Service name plus -0
+}
+
+# ------------------------------------------------------------------ what writes as sanzu_ingest
+# connect_up, dlq_up: $up = the running Connect / DLQ replay containers or pods, empty when none.
+connect_up() {
+    if [ "$mode" = docker ]; then
+        # running, paused and restarting containers: docker ps without -a lists all three
+        up=$(docker ps --format '{{.Names}}' --filter "label=com.docker.compose.project=$project" \
+            --filter "label=com.docker.compose.service=connect") || die 5 "docker ps failed. $nothing"
+    else
+        pods_up connect
+    fi
+}
+dlq_up() {
+    if [ "$mode" = docker ]; then
+        # make dlq-replay runs the Connect image outside Compose, on the stack's network. The stack's own Connect is
+        # there too: only Compose sets container-number (and oneoff=True for a "compose run", which counts)
+        up=$(docker ps --format '{{.Names}} {{.Image}} {{.Label "com.docker.compose.container-number"}}/{{.Label "com.docker.compose.oneoff"}}' \
+            --filter "network=${project}_default") || die 5 "docker ps failed. $nothing"
+        up=$(echo "$up" | awk '$2 ~ /sanzu-connect/ && $3 !~ /^[0-9]+\/False$/ {print $1}')
+    else
+        pods_up dlq-replay
+    fi
+}
+pods_up() { # Terminating pods are listed too, and may still be inserting
+    up=$(k get pods -l "$sel=$1" --field-selector 'status.phase!=Succeeded,status.phase!=Failed' -o name) || die 5 "kubectl get pods failed. $nothing"
+}
+connect_at_zero() { # exit 3 if anything that writes as sanzu_ingest is up
+    if [ "$mode" = docker ]; then
+        connect_up
+        [ -z "$up" ] || die 3 "Connect is not stopped: $(echo $up). Run docker compose ... stop connect. $nothing"
+        dlq_up
+        [ -z "$up" ] || die 3 "a container with the Connect image runs on the stack's network (a DLQ replay?): $(echo $up). $nothing"
+        return
+    fi
+    _n=$(k get "$dep" -o 'jsonpath={.spec.replicas}') || die 5 "kubectl get $dep failed. $nothing"
+    [ "$_n" = 0 ] || die 3 "$dep has replicas: $_n. Run kubectl -n $ns scale $dep --replicas=0. $nothing"
+    connect_up
+    [ -z "$up" ] || die 3 "connect pods still exist: $(echo $up). Wait until they are gone. $nothing"
+    dlq_up
+    [ -z "$up" ] || die 3 "dlq-replay pods still exist: $(echo $up). Wait until they are gone. $nothing"
+}
+
+# ------------------------------------------------------------------ Kafka
+# open_kafka (after open_clickhouse): sets kafka (container or broker pod) and, where the caller left them empty,
+# topic and group; for Helm they come from the environment of the Connect Deployment.
+# kafka_sh SCRIPT: runs SCRIPT in there with sh. In it, t TOOL.sh args... runs a Kafka tool against the broker, and $D is
+# a directory that is removed at the end. The script goes in on stdin, and with Helm so does the password of Connect's
+# Kafka user (its ACL is enough): on a command line every process list would show it.
+# The tools end with status 0 on most errors and print "Error: ..." on stdout: the caller must look for what it expects.
+open_kafka() {
+    _pre='umask 077; D=$(mktemp -d) || exit 9; trap '"'rm -rf \"\$D\"'"' EXIT
+unset KAFKA_OPTS KAFKA_JMX_OPTS JMX_PORT KAFKA_JVM_PERFORMANCE_OPTS KAFKA_LOG4J_OPTS
+export LOG_DIR="$D/log"'
+    if [ "$mode" = docker ]; then
+        topic=${topic:-flows-raw} group=${group:-sanzu-connect}
+        kafka=$(docker ps -q --filter "label=com.docker.compose.project=$project" \
+            --filter "label=com.docker.compose.service=kafka") || die 5 "docker ps failed. $nothing"
+        kafka=$(echo "$kafka" | head -n 1)
+        [ -n "$kafka" ] || die 5 "no running kafka in Compose project '$project'. $nothing"
+        _pre="$_pre
+export KAFKA_HEAP_OPTS=-Xmx64m
+t() { _x=\$1; shift; /opt/kafka/bin/\$_x --bootstrap-server kafka:9092 \"\$@\" </dev/null; }"
+        kafka_sh() { printf '%s\n%s\n' "$_pre" "$1" | docker exec -i "$kafka" sh -s; }
+        # retention: $ret_ms and $ret_bytes of the topic; empty when they cannot be read
+        retention() {
+            _r=$(kafka_sh "t kafka-configs.sh --describe --all --entity-type topics --entity-name $topic 2>&1") || _r=""
+            ret_ms=$(printf '%s\n' "$_r" | sed -n 's/^ *retention\.ms=\(-\{0,1\}[0-9]*\) .*/\1/p' | head -n 1)
+            ret_bytes=$(printf '%s\n' "$_r" | sed -n 's/^ *retention\.bytes=\(-\{0,1\}[0-9]*\) .*/\1/p' | head -n 1)
+        }
+    else
+        _env=$(k get "$dep" -o 'jsonpath={range .spec.template.spec.containers[*].env[*]}{.name}={.value}{"\n"}{end}') || die 5 "kubectl get $dep failed. $nothing"
+        env_of() { printf '%s\n' "$_env" | sed -n "s/^$1=//p" | head -n 1; }
+        _bs=$(env_of KAFKA_BROKERS) _user=$(env_of KAFKA_SASL_USER)
+        topic=${topic:-$(env_of KAFKA_TOPIC_RAW)} group=${group:-$(env_of KAFKA_CONSUMER_GROUP)}
+        _kc=${_bs%%-kafka-bootstrap.*}
+        [ -n "$_user" ] && [ -n "$topic" ] && [ -n "$group" ] && [ "$_kc" != "$_bs" ] ||
+            die 5 "$dep does not say where Kafka is (KAFKA_BROKERS '$_bs', KAFKA_SASL_USER '$_user', KAFKA_TOPIC_RAW '$topic', KAFKA_CONSUMER_GROUP '$group'). $nothing"
+        kafka=$(k get pods -l "strimzi.io/cluster=$_kc,strimzi.io/kind=Kafka" --field-selector status.phase=Running \
+            -o 'jsonpath={.items[*].metadata.name}') || die 5 "kubectl get pods failed. $nothing"
+        kafka=${kafka%% *}
+        [ -n "$kafka" ] || die 5 "no running broker pod of Kafka cluster '$_kc' in namespace '$ns'. $nothing"
+        _kpw=$(k get secret "$_user" -o 'jsonpath={.data.password}') && _kpw=$(printf %s "$_kpw" | base64 -d) && [ -n "$_kpw" ] ||
+            die 5 "cannot read the password in Secret $_user. $nothing"
+        _ca=$(k get secret "$_kc-cluster-ca-cert" -o 'jsonpath={.data.ca\.crt}') && _ca=$(printf %s "$_ca" | base64 -d) && [ -n "$_ca" ] ||
+            die 5 "cannot read ca.crt in Secret $_kc-cluster-ca-cert. $nothing"
+        _pre="$_pre
+export KAFKA_HEAP_OPTS='-Xms32m -Xmx160m'
+cat >\"\$D/ca.pem\" <<'SANZU_EOF'
+$_ca
+SANZU_EOF
+cat >\"\$D/client.properties\" <<SANZU_EOF
+security.protocol=SASL_SSL
+sasl.mechanism=SCRAM-SHA-512
+ssl.truststore.type=PEM
+ssl.truststore.location=\$D/ca.pem
+SANZU_EOF
+cat >>\"\$D/client.properties\" <<'SANZU_EOF'
+sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username=\"$_user\" password=\"$_kpw\";
+SANZU_EOF
+t() { _x=\$1; shift; /opt/kafka/bin/\$_x --bootstrap-server $_bs --command-config \"\$D/client.properties\" \"\$@\" </dev/null; }"
+        kafka_sh() { printf '%s\n%s\n' "$_pre" "$1" | k exec -i "$kafka" -c kafka -- sh -s; }
+        # Connect's Kafka user may not read the topic's configuration: ask the Strimzi resources. A limit in bytes
+        # there, or in the broker's configuration, counts as unknown; -1 (none) is Kafka's default
+        retention() {
+            ret_ms="" ret_bytes=""
+            _r=$(k get kafkatopics.kafka.strimzi.io "$topic" -o 'jsonpath={.spec.config}') || return 0
+            _b=$(k get kafkas.kafka.strimzi.io "$_kc" -o 'jsonpath={.spec.kafka.config}') || return 0
+            ret_ms=$(printf '%s\n' "$_r" | sed -n 's/.*"retention\.ms": *"\{0,1\}\(-\{0,1\}[0-9]*\).*/\1/p')
+            case $_r$_b in *retention.bytes*) ;; *) ret_bytes=-1 ;; esac
+        }
+    fi
+    case $topic$group in *[!A-Za-z0-9._-]*) die 2 "topic '$topic' or group '$group' is not a Kafka name" ;; esac
 }
 
 # ------------------------------------------------------------------ the servers that must answer
