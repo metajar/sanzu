@@ -757,6 +757,9 @@ func runSeed(seed int64, variant Variant) []string {
 // RunSimulation runs the randomized multi-writer scenario of the given seed and
 // returns the violations of the exactly-once guarantee (empty: it held). A nil
 // factory drives the core Sink directly.
+// Which rules this older sweep checks: R4 (a unit used again although the INSERT log showed it), short rollups, doubles and
+// losses. Only the states sweep checks R3 and R5 (what the claim's lookup showed, what the process got OK for): it alone
+// records the lookups.
 func RunSimulation(seed int64, variant Variant, timeout time.Duration, factory SimFactory) []string {
 	sc := randScenario(seed)
 	sc.variant = variant
