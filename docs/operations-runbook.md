@@ -591,7 +591,7 @@ Every command is run from the repo root. Write `--docker` as shown (add `--proje
    Done when both end with 0.
    - **Audit 1, `unexplained`:** records are missing. Their rows may lie before the hour you gave: repeat steps 1, 2, 5, 6, 7 and 8 with an earlier `--from`; nothing needs to be deleted for that.
    - **Audit 1, `duplicate_rows`:** [SanzuProvenanceDuplicates](#sanzuprovenanceduplicates).
-   - **`verify_rollups.sh` 1:** first get the audit to 0, then [rebuild](rollups.md#rebuild-a-rollup-from-raw) the hours and tables it names. While Connect runs, rebuild only after the time that `--caught-up` printed with `PAST` (60 minutes later); or stop Connect, rebuild, raise, start. **4:** nothing differs, but the hours it names have no row at all. If flows came in those hours, the replay is not through or did not work: go back to step 7. **5:** it could not check; it says why.
+   - **`verify_rollups.sh` 1:** first get the audit to 0, then [rebuild](rollups.md#rebuild-a-rollup-from-raw) the hours and tables it names. The two distinct-address sketches (`flows_distinct_5m`, `flows_distinct_1h`) have [their own rebuild](rollups.md#rebuild-a-distinct-address-sketch-from-raw) (run in a single-server test, not on a replicated cluster). While Connect runs, rebuild only after the time that `--caught-up` printed with `PAST` (60 minutes later); or stop Connect, rebuild, raise, start. **4:** nothing differs, but the hours it names have no row at all. If flows came in those hours, the replay is not through or did not work: go back to step 7. **5:** it could not check; it says why.
 
 **The audit on Kubernetes** reads no Kafka offsets by itself. Let the script write them, and give the audit a way to a ClickHouse pod:
 
