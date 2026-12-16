@@ -68,7 +68,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build cd build/connect \
  && cp /usr/share/doc/ca-certificates/copyright "$ca/copyright" \
  && printf '\nCA certificates\n---------------\n/etc/ssl/certs/ca-certificates.crt is the file of the Debian package %s\n(the CA list is Mozilla%s, MPL-2.0); its copyright file is in %s/.\n  https://snapshot.debian.org/package/ca-certificates/%s/\n' \
       "${ca#/licenses/ca-certificates@}" "'s" "${ca#/licenses/}" "${ca#/licenses/ca-certificates@}" >>/licenses/README.txt \
- && mkdir /licenses/base && cp ../../licences/base/glibc-* /usr/share/common-licenses/GPL-2 /usr/share/common-licenses/LGPL-2.1 /licenses/base/ \
+ && mkdir /licenses/base && cp ../../licences/base/connect/* /usr/share/common-licenses/GPL-2 /usr/share/common-licenses/LGPL-2.1 /licenses/base/ \
  && chmod -R a-w,a+rX /licenses
 
 FROM deps AS bento-build

@@ -15,7 +15,7 @@ fail() { echo "licences_image: FAIL: $*" >&2; exit 1; }
 goimg=$(sed -n 's/^FROM \(golang:[^ ]*\) AS deps$/\1/p' "$root/enrichers/build/Dockerfile")
 [ -n "$goimg" ] || fail "no Go image in enrichers/build/Dockerfile"
 
-check() { # image, program in the image, licence texts of the base image
+check() { # image, program in the image, licence texts of the base image, directory of its notices in enrichers/licences/base
   d=$tmp/$(basename "$2")
   mkdir "$d"
   cid=$(docker create "$1")
@@ -26,9 +26,9 @@ check() { # image, program in the image, licence texts of the base image
   docker rm "$cid" >/dev/null
   cid=""
   [ -s "$d/licenses/README.txt" ] || fail "$1: no /licenses/README.txt"
-  for t in $3; do
-    [ ! -f "$root/enrichers/licences/base/$t" ] || cmp -s "$root/enrichers/licences/base/$t" "$d/licenses/base/$t" ||
-      fail "$1: /licenses/base/$t is not enrichers/licences/base/$t"
+  own=$root/enrichers/licences/base/$4
+  for t in $3 $(ls "$own"); do
+    [ ! -f "$own/$t" ] || cmp -s "$own/$t" "$d/licenses/base/$t" || fail "$1: /licenses/base/$t is not $own/$t"
     [ -s "$d/licenses/base/$t" ] || fail "$1: no /licenses/base/$t"
     grep -q "^Licence texts in base/:.* $t\( \|$\)" "$d/licenses/README.txt" || fail "$1: README.txt does not name base/$t"
   done
@@ -53,5 +53,5 @@ if [ -z "${GOFLOW2_IMAGE:-}" ]; then
   GOFLOW2_IMAGE=sanzu-goflow2:$tag
   build --build-context "licences=$root/enrichers/licences" -t "$GOFLOW2_IMAGE" "$root/goflow2/build"
 fi
-check "$CONNECT_IMAGE" /redpanda-connect "GPL-2 LGPL-2.1 $(cd "$root/enrichers/licences/base" && echo glibc-*)"
-check "$GOFLOW2_IMAGE" /goflow2 "GPL-2 Apache-2.0 MPL-2.0 $(cd "$root/enrichers/licences/base" && echo musl-*)"
+check "$CONNECT_IMAGE" /redpanda-connect "GPL-2 LGPL-2.1" connect
+check "$GOFLOW2_IMAGE" /goflow2 "GPL-2 Apache-2.0 MPL-2.0" goflow2
