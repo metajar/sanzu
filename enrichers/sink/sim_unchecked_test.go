@@ -27,18 +27,18 @@ func TestShortUnchecked(t *testing.T) {
 	}{
 		{"whole logs", tok, func(*fakeCH, time.Time) {}, "", "SHORT: only unchecked although the logs were whole"},
 		{"the WARN names another token", other, func(f *fakeCH, now time.Time) { f.originsErr = errConn }, "", "nobody counted it"},
-		{"a replica is silent", tok, func(f *fakeCH, now time.Time) { f.down["ch-1-2"] = now.Add(time.Hour) }, "rollup_short_unchecked", ""},
-		{"a replica restarted after the INSERT", tok, func(f *fakeCH, now time.Time) { f.down["ch-1-2"] = now.Add(-time.Minute) }, "rollup_short_unchecked", ""},
+		{"a replica is silent", tok, func(f *fakeCH, now time.Time) { f.down["ch-1-2"] = now.Add(time.Hour) }, "rollup_short_unchecked_silent", ""},
+		{"a replica restarted after the INSERT", tok, func(f *fakeCH, now time.Time) { f.down["ch-1-2"] = now.Add(-time.Minute) }, "rollup_short_unchecked_silent", ""},
 		{"a replica restarted before the INSERT", tok, func(f *fakeCH, now time.Time) { f.down["ch-1-2"] = now.Add(-30 * time.Minute) }, "", "SHORT: only unchecked"},
 		{"log rows lost", tok, func(f *fakeCH, now time.Time) {
 			f.logs.gone = append(f.logs.gone, goneRow{row(now.Add(-time.Hour), qb), "lost"})
-		}, "rollup_short_unchecked", ""},
+		}, "rollup_short_unchecked_log_lost", ""},
 		{"log rows lost long ago", tok, func(f *fakeCH, now time.Time) {
 			f.logs.gone = append(f.logs.gone, goneRow{row(now.Add(-3*time.Hour), qb), "lost"})
 		}, "", "SHORT: only unchecked"},
-		{"a row is not flushed", tok, func(f *fakeCH, now time.Time) { f.logs.queries[0].flushed = now.Add(time.Second) }, "rollup_short_unchecked", ""},
-		{"a denied read", tok, func(f *fakeCH, now time.Time) { f.originsErr = errConn }, "rollup_short_unchecked", ""},
-		{"two sets of rows", tok, func(f *fakeCH, now time.Time) { f.logs.queries = append(f.logs.queries, row(now, qb)) }, "rollup_short_unchecked", ""},
+		{"a row is not flushed", tok, func(f *fakeCH, now time.Time) { f.logs.queries[0].flushed = now.Add(time.Second) }, "rollup_short_unchecked_not_flushed", ""},
+		{"a denied read", tok, func(f *fakeCH, now time.Time) { f.originsErr = errConn }, "rollup_short_unchecked_denied", ""},
+		{"two sets of rows", tok, func(f *fakeCH, now time.Time) { f.logs.queries = append(f.logs.queries, row(now, qb)) }, "rollup_short_unchecked_two_sets", ""},
 		{"two INSERTs with the same rows", tok, func(f *fakeCH, now time.Time) {
 			f.logs.queries = append(f.logs.queries, row(now, qidOf("bb", 1, "1")))
 		}, "", "SHORT: only unchecked"},

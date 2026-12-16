@@ -69,7 +69,7 @@ type truth struct {
 
 	cmu       sync.Mutex
 	counted   []countedHeal
-	unchecked map[bkey]string       // tokens the sink named as "not checked", and why the logs could not decide ("": no reason known)
+	unchecked map[bkey]string       // tokens the sink named as "not checked", and the reason (uncheckedReason)
 	gaveUp    map[int]map[bkey]bool // filled by check: tokens excused by a process's count of given-up retries
 	seen      map[seenKey]time.Time // when the process first met the part while it could heal it
 	ended     map[int]time.Time     // processes that are gone
@@ -375,6 +375,9 @@ func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int
 	// The rebuild vouches only for the row under the token it had in raw then: a row that raw got again under another
 	// token (a replay after a delete and a raise) is judged as if there had been no rebuild.
 	if tok, ok := f.truth.rebuiltTok[id]; bad == "" && ok && p.token == tok && f.truth.rebuilt[id.t/3600] {
+		if strings.HasPrefix(class, "rollup_short_unchecked_") {
+			class = "rollup_short_unchecked"
+		}
 		switch class {
 		case "rollup_short_counted", "rollup_short_unchecked", "rollup_short_race", "rollup_short_stale", "rollup_short_late_claim", "rollup_short_index_reused", "rollup_short_repair_cut_by_keeper_outage",
 			"rollup_over_race", "rollup_over_index_reused", "rollup_over_disk_lost_record":
@@ -470,7 +473,8 @@ func (f *fakeCH) shortVerdict(j int, id identity, p *fpart, giveUps map[int]int)
 	if why, ok := t.unchecked[own]; ok && why == "" {
 		return "", fmt.Sprintf("SHORT: only unchecked although the logs were whole (%s)", p.token)
 	} else if ok {
-		return "rollup_short_unchecked", ""
+		simUncheckedAdd(why)
+		return "rollup_short_unchecked_" + why, ""
 	}
 	if f.repairCutByOutage(id, p, own) {
 		return "rollup_short_repair_cut_by_keeper_outage", "" // documented limit
@@ -584,36 +588,61 @@ func (f *fakeCH) uncheckedLine(k bkey) {
 	}
 }
 
+// simUnchecked: rollup rows judged rollup_short_unchecked in this test binary, by reason.
+var (
+	simUncheckedMu sync.Mutex
+	simUnchecked   = map[string]int{}
+)
+
+func simUncheckedAdd(why string) {
+	simUncheckedMu.Lock()
+	simUnchecked[why]++
+	simUncheckedMu.Unlock()
+}
+
+// SimUnchecked: the numbers of rollup_short_unchecked by reason, for the sweeps' output.
+func SimUnchecked() string {
+	simUncheckedMu.Lock()
+	defer simUncheckedMu.Unlock()
+	return fmt.Sprintf("silent or restarted %d, not flushed %d, two sets of rows %d, log rows lost (only reason) %d, denied %d",
+		simUnchecked["silent"], simUnchecked["not_flushed"], simUnchecked["two_sets"], simUnchecked["log_lost"], simUnchecked["denied"])
+}
+
 // uncheckedReason: why the server logs cannot decide now about the INSERTs under k, by what the simulator knows and not
-// by what the sink says; "" if they can. Caller holds f.mu.
+// by what the sink says; "" if they can. log_lost holds for the whole replica, whatever the token: it comes last, so that
+// its number is the rows that nothing narrower excuses. Caller holds f.mu.
 func (f *fakeCH) uncheckedReason(k bkey) string {
 	now := f.clock.Now()
 	if f.originsErr != nil || f.noQueryLog || f.mvLogLag > 0 {
-		return "the logs are denied, empty or late"
+		return "denied" // or empty, or late: only direct tests set these
 	}
 	period := now.Add(-2*10*time.Minute - time.Hour) // the longest the sink reads back (judgeTokens)
 	first := period
 	if l := f.truth.sends[k]; len(l) > 0 && l[0].start.After(first) {
 		first = l[0].start
 	}
-	for _, r := range f.reps[k.shard] {
+	for _, r := range f.reps[k.shard] { // silent now, or restarted since the token's first INSERT
 		if up, ok := f.down[r]; ok && up.After(first) {
-			return r + " is silent or restarted since the token's first INSERT"
-		}
-		if slices.ContainsFunc(f.logs.gone, func(g goneRow) bool { return g.replica == r && g.at.After(period) }) {
-			return r + " lost log rows"
+			return "silent"
 		}
 	}
 	ct, _ := parseClaimToken(k.token)
 	qids := map[string]bool{}
+	late := false
 	for _, q := range f.logs.queries {
-		if q.ct != ct || q.qid == "" {
-			continue
+		if q.ct == ct && q.qid != "" {
+			qids[q.qid] = true
+			late = late || q.flushed.After(now)
 		}
-		if q.flushed.After(now) {
-			return "an INSERT of the token is not flushed to the log"
-		}
-		qids[q.qid] = true
+	}
+	for _, m := range f.logs.mvParts {
+		late = late || qids[m.qid] && m.flushed.After(now)
+	}
+	for _, m := range f.logs.parts {
+		late = late || qids[m.qid] && m.flushed.After(now)
+	}
+	if late {
+		return "not_flushed"
 	}
 	some := ""
 	for q := range qids {
@@ -621,17 +650,12 @@ func (f *fakeCH) uncheckedReason(k bkey) string {
 			some = q
 		}
 		if !sameRows(q, some) {
-			return "two sets of rows under the token"
+			return "two_sets"
 		}
 	}
-	for _, m := range f.logs.mvParts {
-		if qids[m.qid] && m.flushed.After(now) {
-			return "a rollup part of the token is not flushed to the log"
-		}
-	}
-	for _, m := range f.logs.parts {
-		if qids[m.qid] && m.flushed.After(now) {
-			return "the raw part of the token is not flushed to the log"
+	for _, r := range f.reps[k.shard] {
+		if slices.ContainsFunc(f.logs.gone, func(g goneRow) bool { return g.replica == r && g.at.After(period) }) {
+			return "log_lost"
 		}
 	}
 	return ""
