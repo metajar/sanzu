@@ -22,6 +22,14 @@ separately; an existing release needs its goflow2 Service deleted first,
 - [ ] **First, also when you come from 0.1.1: finish (or stop and complete) any [DLQ replay](dlq-replay.md)** and delete its Job or
       container, before Connect goes to 0 and before any version changes. Start the next one only after the upgrade. A replay row whose
       INSERT had an unknown outcome gets a new token after the upgrade and can be stored twice, and no check shows it.
+- [ ] **You changed how long raw flows are kept?** Migration `0213` sets it to 15 days, whatever it was. Right after the upgrade, set your own value again,
+      or ClickHouse deletes what is older (never less than 4.5 days; `<days>` is yours):
+
+      ```sql
+      ALTER TABLE sanzu.flows_local ON CLUSTER 'sanzu'
+          MODIFY TTL time_received + INTERVAL 3 DAY TO VOLUME 'cold', time_received + INTERVAL <days> DAY DELETE
+          SETTINGS materialize_ttl_after_modify = 0
+      ```
 - [ ] You have read these **one-way changes**:
   - After migration `0213`, never `helm rollback` to a chart revision without tiered raw storage (and do not go back to the
     0.1.1 Docker files): ClickHouse cannot load `sanzu.flows_local` without the `sanzu_tiered` storage policy.
