@@ -652,6 +652,9 @@ func (s *Sink) noteErr(p int32, what string, err error) {
 		s.setBlocked(p, ReasonConfig)
 		s.cfg.Log.Error("clickhouse error", "class", "config", "op", what, "partition", p, "err", err)
 	case ClassData:
+		if what != "insert" { // a read is retried for ever, whatever its error: it holds the partition
+			s.setBlocked(p, ReasonTransient)
+		}
 		s.cfg.Log.Warn("clickhouse error", "class", "data", "op", what, "partition", p, "err", err)
 	default:
 		s.setBlocked(p, ReasonTransient)
