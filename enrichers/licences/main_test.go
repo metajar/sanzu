@@ -146,6 +146,11 @@ func TestRules(t *testing.T) {
 		"extra not there":         {map[string]string{"LICENSE": mit}, `{"extra":[{"module":"example.com/dep","file":"licenses/x"}]}`, []string{"missing-file"}},
 		"extra states it":         {map[string]string{"licenses/A.txt": mit}, `{"extra":[{"module":"example.com/dep","file":"licenses/A.txt","classify":true}]}`, nil},
 		"extra only copied":       {map[string]string{"licenses/A.txt": mit}, `{"extra":[{"module":"example.com/dep","file":"licenses/A.txt"}]}`, []string{"no-licence-file"}},
+		"licenses directory":      {map[string]string{"LICENSE": mit, "licenses/x.md": "x"}, `{}`, []string{"unlisted-directory"}},
+		"LICENSES directory":      {map[string]string{"LICENSE": mit, "LICENSES/x.md": "x"}, `{}`, []string{"unlisted-directory"}},
+		"listed directory":        {map[string]string{"LICENSE": mit, "licenses/x.md": "x"}, `{"extra":[{"module":"example.com/dep","file":"licenses/x.md"}]}`, nil},
+		"RCL":                     {map[string]string{"LICENSE": text(t, "rcl.txt")}, `{}`, []string{"not-allowed"}},
+		"RCL excepted":            {map[string]string{"LICENSE": text(t, "rcl.txt")}, exception(rcl), nil},
 		"own without a file":      {nil, `{"own":["example.com/dep"]}`, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -202,7 +207,7 @@ func TestOutput(t *testing.T) {
 		}
 	}
 	row := readIndex(t, out)["example.com/dep"]
-	want := []string{"example.com/dep", "v1.0.0", "ISC,MIT",
+	want := []string{"example.com/dep", "v1.0.0", "ISC AND MIT",
 		"example.com/dep@v1.0.0/LICENSE,example.com/dep@v1.0.0/NOTICE,example.com/dep@v1.0.0/PATENTS,example.com/dep@v1.0.0/sub/COPYING",
 		"https://proxy.golang.org/example.com/dep/@v/v1.0.0.zip", "replaced by a local copy"}
 	if !slices.Equal(row, want) {

@@ -12,11 +12,12 @@
     {"module": "github.com/apache/arrow/go/arrow", "licence": "composite", "reason": "LICENSE.txt is Apache-2.0 followed by the terms of the third-party code Arrow includes"},
     {"module": "github.com/apache/arrow/go/arrow", "licence": "BSL-1.0", "reason": "named in that composite file, for third-party code Arrow includes"},
     {"module": "github.com/apache/arrow/go/arrow", "licence": "CC", "reason": "named in that composite file, for benchmark data Arrow includes"},
-    {"module": "github.com/apache/thrift", "licence": "composite", "reason": "LICENSE is Apache-2.0 followed by the terms of the third-party files Thrift includes"}
+    {"module": "github.com/apache/thrift", "licence": "composite", "reason": "LICENSE is Apache-2.0 followed by the terms of the third-party files Thrift includes"},
+    {"module": "github.com/redpanda-data/connect/v4", "licence": "LicenseRef-Redpanda-Community-License", "reason": "one package, internal/serviceaccount (see license-check.sh). Its replacement keeps the import path, so this never turns stale by itself: the replacement task removes this entry, the note and the copy of rcl.md together"}
   ],
   "extra": [
     {"module": "github.com/redpanda-data/connect/v4", "file": "licenses/Apache-2.0.txt", "classify": true},
-    {"module": "github.com/redpanda-data/connect/v4", "file": "licenses/rcl.md"},
+    {"module": "github.com/redpanda-data/connect/v4", "file": "licenses/rcl.md", "classify": true},
     {"module": "github.com/redpanda-data/connect/v4", "file": "licenses/third_party.md"},
     {"module": "github.com/redpanda-data/benthos/v4", "file": "licenses/third_party.md"}
   ],

@@ -167,6 +167,28 @@ func texts(root string, dirs []string) ([]string, error) {
 	return files, nil
 }
 
+// licenceDirs fails on a directory of licence texts in the module root that the
+// config says nothing about: the tool would not look into it.
+func (c *collector) licenceDirs(mod, root string) error {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	for _, d := range entries {
+		if !d.IsDir() || !strings.EqualFold(d.Name(), "licenses") {
+			continue
+		}
+		listed := false
+		for _, e := range c.cfg.Extra {
+			listed = listed || e.Module == mod && strings.HasPrefix(e.File, d.Name()+"/")
+		}
+		if !listed {
+			c.errorf("unlisted-directory", "%s: %s/ is not named in the config's extra files", mod, d.Name())
+		}
+	}
+	return nil
+}
+
 // escape is the module proxy's spelling of a path or version.
 func escape(s string) string {
 	var b strings.Builder
@@ -256,6 +278,11 @@ func (c *collector) module(m *linked) (row, error) {
 	if err != nil {
 		return r, err
 	}
+	if !own {
+		if err := c.licenceDirs(m.Path, root); err != nil {
+			return r, err
+		}
+	}
 	classify := map[string]bool{}
 	for _, f := range files {
 		classify[f] = checkName.MatchString(filepath.Base(f))
@@ -304,7 +331,7 @@ func (c *collector) module(m *linked) (row, error) {
 	}
 	slices.Sort(licences)
 	licences = slices.Compact(licences)
-	r.licences = strings.Join(licences, ",")
+	r.licences = strings.Join(licences, " AND ")
 	if own {
 		if r.licences == "" {
 			r.licences = ownLicences
@@ -382,7 +409,7 @@ func (c *collector) goRow(dir string) (row, error) {
 	if unknown || !slices.Equal(found, []string{"BSD-3-Clause"}) {
 		c.errorf("unknown-text", "Go's LICENSE is not the BSD-3-Clause it was: %v", found)
 	}
-	r.licences = strings.Join(found, ",")
+	r.licences = strings.Join(found, " AND ")
 	return r, nil
 }
 

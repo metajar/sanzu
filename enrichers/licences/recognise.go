@@ -15,6 +15,9 @@ var templateFS embed.FS
 
 const slotWords = 25
 
+// Connect's licenses/rcl.md, known so that an exception can name it. Never allowed.
+const rcl = "LicenseRef-Redpanda-Community-License"
+
 type template struct {
 	licence string
 	parts   [][]string // literal word runs, separated by a slot
@@ -32,6 +35,7 @@ var templateFiles = []struct{ file, licence string }{
 	{"bsd-2-clause.txt", "BSD-2-Clause"},
 	{"mit.txt", "MIT"},
 	{"isc.txt", "ISC"},
+	{"rcl.txt", rcl},
 }
 
 var templates = func() []template {
@@ -61,7 +65,7 @@ var forbidden = []struct{ licence, phrase string }{
 	{"GPL", "gnu general public license"},
 	{"SSPL", "server side public license"},
 	{"BUSL", "business source license"},
-	{"RCL", "redpanda community license"},
+	{rcl, "redpanda community license"},
 	{"Commons-Clause", "commons clause"},
 	{"CC", "creative commons"},
 	{"EPL", "eclipse public license"},
