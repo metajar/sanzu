@@ -33,8 +33,8 @@ type cellKey struct {
 
 // cellState: what this process proved about a cell.
 type cellState struct {
-	// committed: parts (by name) known to be committed: on >= 2 replicas, listed in Keeper, older than
-	// ConfirmAge, or proven by confirm() with the same test. Every unit such a part holds counts. A part's
+	// committed: parts (by name) known to be committed: on >= 2 replicas, listed in Keeper, or
+	// proven by confirm() with the same test. Every unit such a part holds counts. A part's
 	// name is unique per shard and day partition (block numbers come from Keeper), and a part's units are
 	// the same on every replica holding it. Pruned to the parts of the latest count.
 	committed map[string]bool
@@ -139,8 +139,8 @@ func (s *Sink) cellUnits(ci claimInfo, ups []UnitPart) map[uint32][]unitRange {
 }
 
 // countUnits keeps the claim's shard's (replica, part, unit range) entries of one lookup in generation gen and
-// counts the units of parts with commit evidence: the part on >= 2 replicas, listed in Keeper, or older than
-// ConfirmAge (the test confirm() applies to hits). One unit value on two replicas in two different parts
+// counts the units of parts with commit evidence: the part on >= 2 replicas or listed in Keeper
+// (the test confirm() applies to hits; age is no evidence). One unit value on two replicas in two different parts
 // is not evidence (two uncommitted 319 parts of the same INSERT), and neither is an OK. Work: O(parts and
 // runs) of the cell, plus one PartStates query only for parts on one replica the cache does not know.
 func (s *Sink) countUnits(ctx context.Context, ci claimInfo, ups []UnitPart, gen uint32) (unitView, error) {
@@ -208,23 +208,23 @@ func (s *Sink) countUnits(ctx context.Context, ci claimInfo, ups []UnitPart, gen
 		}
 		s.cmu.Lock()
 		for _, name := range need {
-			ok, seen := false, false
+			ok, seen, stale := false, false, false
 			for _, r := range parts[name].reps {
 				ps, found := st[pr{name, r}]
 				if !found {
 					continue
 				}
 				seen = true
-				if ps.InKeeper || ps.Age >= s.cfg.ConfirmAge {
-					ok = true
-				}
+				ok = ok || ps.InKeeper
+				stale = stale || ps.Age >= s.cfg.ConfirmAge
 			}
 			switch {
 			case ok:
 				cs.committed[name], v.counted[name] = true, true
 				runs = append(runs, parts[name].runs...)
-			case !seen:
-				// the part is gone from its replica since the lookup (merged: committed; or an uncommitted
+			case !seen || stale:
+				// stale: on one replica and not listed in Keeper for so long that its token may no longer fence the
+				// index: wait until it is listed or detached. Not seen: the part is gone from its replica since the lookup (merged: committed; or an uncommitted
 				// part dropped), or the replica did not answer: no evidence either way
 				v.gap = true
 			}

@@ -84,7 +84,7 @@ type Config struct {
 	BackoffInitial        time.Duration
 	BackoffMax            time.Duration
 	MaxLookupAge          time.Duration // redo a lookup older than this before a new INSERT (30 s)
-	ConfirmAge            time.Duration // a part older than this counts as committed (10 min)
+	ConfirmAge            time.Duration // a part older than this without commit evidence is waited for (10 min)
 	// Settle: before a row that the lookup reports and the detail query cannot find is treated as not
 	// stored, that must hold across lookups at least this far apart (10 s default; negative disables).
 	Settle time.Duration
@@ -358,7 +358,7 @@ const (
 	HealRowSet        = "rowset_mismatch" // the original part's rows are not what the token and row count say
 	HealFailed        = "insert_failed"   // the identical re-send failed (data error, or gave up)
 	HealOldGeneration = "old_generation"  // the INSERT is of an older generation than sanzu.sink_generation's: never sent again
-	HealWindowShort   = "window_short"    // the count window may evict the INSERT's record before the re-send (span guard)
+	HealWindowShort   = "window_short"    // the INSERT's deduplication record may be gone before the re-send ends, by count or by age
 )
 
 // PartOrigin is how a stored part was created, read from system.part_log (rows, time) and
