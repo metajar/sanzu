@@ -158,6 +158,9 @@ type statesScenario struct {
 // delay, 25% of the seeds with rollup push faults at 0.1/0.01. Default: the new mix (3-7 events, drawn from 12:
 // 4 operator, 1 lost replica, 3 raises while writers run, 3 outages, 1 restart; late commits in half of the seeds;
 // 50% push faults at 0.3/0.03).
+// forceRebuild (SANZU_FORCE_REBUILD=1): every new-mix seed has the hour rebuild step.
+var forceRebuild = os.Getenv("SANZU_FORCE_REBUILD") != ""
+
 // statesSeedBase (SANZU_SEED_BASE=n): the seeds run are n+1 .. n+SANZU_PROP_ITER (fresh seed numbers).
 var statesSeedBase, _ = strconv.ParseInt(os.Getenv("SANZU_SEED_BASE"), 10, 64)
 
@@ -218,7 +221,7 @@ func randStates(seed int64) statesScenario {
 	if overtake {
 		sc.faults.pOvertake = 1
 	}
-	if rr := rand.New(rand.NewSource(sc.seed*71 + 5)); !statesMixOld && !noRebuild && rr.Intn(3) == 0 {
+	if rr := rand.New(rand.NewSource(sc.seed*71 + 5)); !statesMixOld && !noRebuild && (rr.Intn(3) == 0 || forceRebuild) {
 		sc.rebuild = true
 	}
 	return sc

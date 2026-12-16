@@ -184,12 +184,13 @@ type fakeCH struct {
 	outUntil          time.Time // Keeper is back
 	outRestart        time.Time // the table accepts INSERTs again
 	outages           int
-	outCutPushes      int // INSERTs whose rollup pushes an outage cut off after the raw commit
-	outageParts       int // INSERTs cut off in their commit that left an unlisted part on one replica
-	detailForeignKept int // one-part misses that dropped the part of the claim's own row while a foreign hit of that offset stayed
-	detailPartMisses  int // detail misses that left out one part only
-	detailMisses      int // detail queries that found nothing (pDetailMiss)
-	silentLookups     int // lookups answered while every replica of some shard was silent
+	outageTime        time.Duration // the time Keeper outages (with the wait for the part check after each) can have held a claim
+	outCutPushes      int           // INSERTs whose rollup pushes an outage cut off after the raw commit
+	outageParts       int           // INSERTs cut off in their commit that left an unlisted part on one replica
+	detailForeignKept int           // one-part misses that dropped the part of the claim's own row while a foreign hit of that offset stayed
+	detailPartMisses  int           // detail misses that left out one part only
+	detailMisses      int           // detail queries that found nothing (pDetailMiss)
+	silentLookups     int           // lookups answered while every replica of some shard was silent
 	insertSizes       []int
 	dataErrCalls      int
 	trace             map[identity][]string
@@ -406,8 +407,9 @@ func (f *fakeCH) startOutage() (detachAt time.Time) {
 	f.outUntil = now.Add(time.Duration(60+o.Int63n(39*60)) * time.Second)
 	f.outRestart = f.outUntil.Add(time.Duration(o.Int63n(10000)) * time.Millisecond)
 	f.outages++
+	f.outageTime += f.outRestart.Sub(now) + 6*time.Minute // the outage and the part check after it (up to 5 min + 10 s)
 	for _, p := range f.parts {
-		if !p.discardAt.IsZero() && p.discardAt.After(now) && p.visibleAt != nil {
+		if !p.discardAt.IsZero() && p.discardAt.After(now) && p.discardAt.Before(f.outRestart) && p.visibleAt != nil { // a check that falls before the restart waits for it; one after it stays
 			p.discardAt = f.outRestart.Add(time.Duration(o.Int63n(int64(5 * time.Minute))))
 		}
 	}
