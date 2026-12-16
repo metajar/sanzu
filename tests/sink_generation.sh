@@ -50,13 +50,14 @@ case "$*" in
     # LESS: the queries that contain it are answered by one server only, not two
     n=2; [ -z "${LESS:-}" ] || case $sql in *"$LESS"*) n=1 ;; esac
     case $sql in   # without the flag nobody may be left out; with it every answer is checked for the lost server
-      *"SELECT rep, me"*|*"SELECT t.table"*|*"if(g = 0"*) ;;
+      *"SELECT rep, me"*|*"SELECT t.table"*|*"if(g = 0"*|*"AS names FROM system.tables"*) ;;
       *"skip_unavailable_shards = 1"*) case $sql in *"throwIf(rep = 'ch-2',"*) ;; *) echo "not guarded: $sql" >&2; exit 99 ;; esac ;;
       *clusterAllReplicas*) [ -z "${LOSTMODE:-}" ] || { echo "needs the lost server: $sql" >&2; exit 99; } ;;
     esac
     case $sql in
       *"INSERT INTO"*) ;;
       *"LIMIT 4 BY"*) printf '%b' "${HOURS-$(hour 0 0 100 11 12)}" ;;       # the last units of every partition
+      *"AS names FROM system.tables"*) printf '%b' "${BACK:-}" ;;   # what a server lacks that came back empty, its rows
       # per table and Keeper path: a server, how many names Keeper lists, the names of no server that answered
       *"SELECT t.table"*) for _t in flows_1h flows_1m flows_5m flows_distinct_1h flows_distinct_5m flows; do
                               printf '%s_local\tch-1\t1\t\n%s_local\tch-20\t1\t\n' $_t $_t; done >"$LOG.k"
@@ -93,7 +94,7 @@ printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\tUTC\tx\tx\n' "${7:-2}" $1 $2 $3 $((1
 SH2
     chmod +x "$tmp/bin/docker" "$tmp/bin/hour"; cp "$tmp/bin/docker" "$tmp/bin/kubectl"
     PATH="$tmp/bin:$PATH"; LOG="$tmp/log"; export PATH LOG
-    unset COMPOSE_PROJECT_NAME CONNECT NETWORK REPLICAS PODS DLQ STATE RUNNING SHOWN DOWN GEN DEPLOYMENT HELD RAWGEN CLOCKS HOSTS UP KEEPER LESS LOSTMODE HOURS 2>/dev/null || true
+    unset COMPOSE_PROJECT_NAME CONNECT NETWORK REPLICAS PODS DLQ STATE RUNNING SHOWN DOWN GEN DEPLOYMENT HELD RAWGEN CLOCKS HOSTS UP KEEPER LESS LOSTMODE HOURS BACK 2>/dev/null || true
     D="--docker --project right --confirm-seconds 1"
     H="--helm --namespace ns --release rel --confirm-seconds 1"
     inserted() { grep -q 'INSERT INTO sanzu.sink_generation' "$LOG"; }
@@ -254,6 +255,20 @@ clickhouse/verify_rollups.sh $m2 --from 'FROM' --to 'TO'" ] || fail "$1 ($m2): t
             lost "sink_generation still in Keeper" "KEEPER=13s/\$/01-ch-2/" "on ch-1: SYSTEM DROP REPLICA '01-ch-2' FROM TABLE sanzu.sink_generation"
             lost "an unknown replica in Keeper" "KEEPER=1s/\$/ch-200/" "unknown replica ch-200 of sanzu.flows_1h_local"
             [ "$(grep -c 'SYSTEM DROP' "$tmp/err")" = 0 ] || fail "a command for an unknown replica is printed"
+            # ch-2 is back with an empty disk: refused, with the same commands for the tables it lacks
+            back() { UP="ch-1\tch-1\t01\t7\t1\nch-2\tch-2\t01\t$1\t1\nch-20\tch-20\t02\t7\t0\n" BACK=$2; export UP BACK; }
+            drops() { [ "$(grep -c '^  on ch-1: SYSTEM DROP REPLICA' "$tmp/err")" = "$1" ] && [ "$(grep -c 'SYSTEM DROP' "$tmp/err")" = "$1" ] || fail "$2 ($m): not $1 commands: $(cat "$tmp/err")"; }
+            six="flows_local flows_1m_local flows_5m_local flows_1h_local flows_distinct_5m_local flows_distinct_1h_local"
+            K="1s/\$/ch-2/;3s/\$/ch-2/;5s/\$/ch-2/;7s/\$/ch-2/;9s/\$/ch-2/;11s/\$/ch-2/;13s/\$/01-ch-2/"
+            back 0 "$six sink_generation\t0\n"
+            lost "back, empty" "KEEPER=$K" "ch-2 answers, but lacks these tables: flows_local"; drops 7 "back, empty"
+            says "'01-ch-2' FROM TABLE sanzu.sink_generation" "back, empty"; says "rebuild_tables.sh with --server ch-2, then clickhouse/raise_generation.sh WITHOUT" "back, empty"
+            lost "back, empty, dropped" X=1 "Keeper no longer lists it for them. Run clickhouse/rebuild_tables.sh"; drops 0 "back, empty, dropped"
+            back 1 "$six\t0\n"; lost "back, one table is there" "KEEPER=${K%;*}" "lacks these tables"; drops 6 "back, one table is there"
+            back 6 "flows_local\t5\n"; lost "back, with rows" "KEEPER=1s/\$/ch-2/" "has 5 rows.*no command is printed"; drops 0 "back, with rows"
+            back 0 ""; lost "back, its tables cannot be read" "KEEPER=$K" "but not which tables and rows"; drops 0 "back, its tables cannot be read"
+            back 7 ""; lost "back, all tables" "KEEPER=$K" "it is not lost. Run without"; drops 0 "back, all tables"
+            unset UP BACK
             # a second server falls silent after the conditions were checked
             refuse 5 "silent: the table's state ($m)" "STATE=1\t1\t0" $L --reason r
             for q in nowInBlock64 system.processes 'greatest(toUInt64'; do refuse 5 "silent: $q ($m)" "LESS=$q" $L --reason r; done
@@ -266,6 +281,7 @@ clickhouse/verify_rollups.sh $m2 --from 'FROM' --to 'TO'" ] || fail "$1 ($m2): t
         done
         unset LOSTMODE
         refuse 5 "no flag, a server is down" DOWN=system.replicas $D --reason r; says "dropped-replica HOST.*lost for good" "no flag, a server is down"
+        refuse 5 "no flag, a server lacks the table" "STATE=1\t1\t0" $D --reason r; says "back with an empty disk.*dropped-replica HOST" "no flag, a server lacks the table"
         refuse 5 "no flag, --check" "HELD=ch-1\t1\tx\nch-20\t1\tx\n" $D --check; says "dropped-replica HOST.*lost for good" "no flag, --check"
         unset HOSTS
         # the lost server is the one the script would ask
@@ -331,6 +347,9 @@ lose_a_server() {
     _i=0; until chx "$LOST" -q "SELECT 1" >/dev/null 2>&1; do _i=$((_i + 1)); [ $_i -lt 90 ] || fail "$LOST does not start"; sleep 1; done
     # shellcheck disable=SC2086
     run 5 "$LOST without tables" $R --check
+    # shellcheck disable=SC2086
+    run 5 "$LOST without tables, with the flag" $R --check --dropped-replica "$LOST"
+    grep -q "$LOST answers, but lacks these tables: .*Keeper no longer lists it" "$tmp/err" || fail "$LOST without tables: $(cat "$tmp/err")"
     # the operator's script, which also removes the old replica of the eighth replicated table, migrate.sh's own
     "$ROOT/clickhouse/rebuild_tables.sh" --docker --project "$PROJECT" --server "$LOST" 2>"$tmp/ins" ||
         fail "rebuild_tables.sh: status $?: $(cat "$tmp/ins")"

@@ -33,7 +33,10 @@
 #                         raise although the server HOST (its name in system.clusters) is lost for good. Only if it does
 #                         not answer, every other server does, and Keeper no longer lists HOST for any of the seven
 #                         replicated tables; a refusal prints the SYSTEM DROP REPLICA commands that are missing.
-#                         For a server that comes back: bring it back instead. Also with --check
+#                         For a server that comes back: bring it back instead. Also with --check.
+#                         If HOST answers but lacks tables (it came back with an empty disk) nothing is raised either (5):
+#                         it prints the same commands for the tables HOST lacks, and what to run after them. It
+#                         prints none if HOST has any row
 #   --check               raise nothing: print what every replica holds (replica, generation, usable from), compare
 #                         that with raw and the servers' clocks with each other, then run
 #                         the checks. The table comes first, so it also shows while Connect runs. Use it after a
@@ -182,7 +185,7 @@ state=$(ch "SELECT count(), uniqExact(zookeeper_path), countIf(is_readonly)
             WHERE $NOT_LOST $ALL FORMAT TSV" | tr '\t' ' ') || state=""
 [ -n "$state" ] || die 5 "cannot read system.replicas on all $want replicas (one down?). Nothing raised. $([ -n "$lost" ] || echo "$LOST_HINT")"
 [ "$state" = "$want 1 0" ] || die 5 "sanzu.sink_generation must be on all $want replicas, under one Keeper path, none read-only;" \
-    "found (replicas, paths, read-only): $state. Has migration 0217 run? Nothing raised."
+    "found (replicas, paths, read-only): $state. Has migration 0217 run? Nothing raised. $([ -n "$lost" ] || echo "$LOST_HINT")"
 
 [ "$check" = 1 ] || check_clocks   # --check has done it above
 

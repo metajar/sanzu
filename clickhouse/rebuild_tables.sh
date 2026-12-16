@@ -172,7 +172,7 @@ done
 [ -z "$left" ] || [ -z "$from" ] || die 1 "still missing on $lost: $(echo $left)$errors
 If a message says that the replica already exists, Keeper has an entry of an earlier server with this name and {shard}: then this is no new shard. $nothing"
 [ -z "$left" ] || die 1 "still missing on $lost: $(echo $left)$errors
-If a message says that the replica already exists, Keeper still has the old entry of $lost for that table: run on $peer SYSTEM DROP REPLICA '$lost' FROM TABLE sanzu.TABLE (for sink_generation '${me#* }-$lost'). $nothing"
+If a message says that the replica already exists, Keeper still has the old entry of $lost for that table: clickhouse/raise_generation.sh --check --dropped-replica $lost (plus --docker or --helm as here) raises nothing and prints the commands that remove it. $nothing"
 ok="OK: $lost has all $(printf '%s\n' "$names" | grep -c .) tables and views of $peer."
 if [ -n "$from" ]; then
     say "$ok They are new and empty, sanzu.schema_migrations too. The old shards keep their rows."
