@@ -1229,6 +1229,7 @@ func TestPropertyStates(t *testing.T) {
 	})
 	t.Logf("%d seeds in %s, %d failed", ran.Load(), time.Since(start).Round(time.Millisecond), failures)
 	t.Logf("states reached: %s", rc.String())
+	t.Logf("rollup rows short and only unchecked, by reason, and ties of an acknowledgement with a meeting: %s", SimUnchecked())
 	t.Logf("writes past %s without progress: %d, with their partition marked blocked: %d", unseenAfter, SimWatchedPast.Load(), SimWatchedBlocked.Load())
 	t.Logf("old unlisted parts shown to a claim (Keeper outage): %d", SimOldUnlistedSeen.Load())
 	t.Logf("INSERTs whose rollup pushes a Keeper outage cut off (must be above 0): %d", SimOutageCutPushes.Load())
