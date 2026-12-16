@@ -826,6 +826,7 @@ func (s *statesSim) restart() {
 }
 
 func (s *statesSim) run() []string {
+	began := time.Now()
 	// other INSERTs on each shard (other partitions, other writers)
 	for shard := 0; shard < s.st.shards; shard++ {
 		s.loops.Add(1)
@@ -993,9 +994,12 @@ func (s *statesSim) run() []string {
 	}
 	for c, n := range s.classes {
 		s.reach.add(c, n)
+		if strings.HasPrefix(c, "rollup_") || strings.HasPrefix(c, "power_loss") {
+			s.reach.add("seeds_of_"+c, 1) // the classes count rows: the seeds too
+		}
 	}
+	s.reach.add("virtual_minutes", int(time.Since(began).Minutes()))
 	if n := s.classes["power_loss_unit_reused_duplicate"]; n > 0 { // the classes count rows: the seeds too
-		s.reach.add("seeds_with_power_loss_unit_reused_duplicate", 1)
 		fmt.Printf("seed %d: power_loss_unit_reused_duplicate used for %d rows (SINK_DUMP with this seed for the trace)\n", s.st.seed, n)
 	}
 	s.reach.add("lookup_whole_shard_silent", s.fake.silentLookups)
