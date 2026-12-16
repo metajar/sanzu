@@ -174,6 +174,7 @@ type fakeCH struct {
 	// other INSERTs run for a drawn time; one with the same token and other rows can push first, and the rollup then
 	// drops this push (its record exists). pushRows: the rows that registered the token's record on a rollup.
 	ovRNG     *rand.Rand
+	rawSafe   bool         // this run: a crash never takes a raw part (SANZU_DISK_LOSS=rollups, for one run)
 	watch     *watch       // unseen holds (sim_watch.go): nil when off
 	oldSeen   map[int]bool // parts older than 10 min and unlisted that a detail answer showed (counted once each)
 	pushRows  map[pushKey]string

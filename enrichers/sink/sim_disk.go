@@ -111,7 +111,7 @@ func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
 				continue
 			}
 			for j := range lost {
-				if r.Intn(2) == 0 && !(j == 0 && rawSafe) {
+				if r.Intn(2) == 0 && !(j == 0 && (rawSafe || f.rawSafe)) {
 					if lost[j] == nil {
 						lost[j] = map[string]bool{}
 					}

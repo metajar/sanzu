@@ -144,6 +144,7 @@ type statesScenario struct {
 	// rows then carry times of the scenario's own span (time_received is about the time the row is written), so that
 	// hours end while the log is still written. earlyRebuild: the broken variant, without the 60 minutes of quiet.
 	rebuild, earlyRebuild bool
+	rawSafe               bool // this run only: raw parts survive a crash (as SANZU_DISK_LOSS=rollups)
 }
 
 // statesMixOld (SANZU_MIX=old) selects the event mix and draws of the sweep before d806630: 2-5 events per seed, the
@@ -255,6 +256,7 @@ func newStatesSim(sc statesScenario, rc *reach) *statesSim {
 	h.fake = newFakeR(clock, sc.seed*31+1, sc.shards, sc.reps, sc.faults)
 	h.fake.useStates(sc.seed*131+7, sc.window, time.Hour, sc.pPartial)
 	h.fake.logs.countFailed = sc.countFailed
+	h.fake.rawSafe = sc.rawSafe
 	// other INSERTs: the two days of the log, and late data of an older day
 	h.fake.states.days = []int{20260101, 20260102, 20260102, 20251231}
 	s := &statesSim{harness: h, st: sc, slots: make([]*proc, sc.procs), live: make([]bool, sc.procs), avail: make([]int64, sc.partitions),
@@ -1003,8 +1005,18 @@ func runStatesWith(t *testing.T, seed int64, rc *reach, variant Variant, countFa
 
 // runStatesOpt: earlyRebuild is the broken variant of the hour rebuild (without the 60 minutes of quiet).
 func runStatesOpt(t *testing.T, seed int64, rc *reach, variant Variant, countFailed, earlyRebuild bool) (v []string) {
+	return runStatesFull(t, seed, rc, variant, countFailed, earlyRebuild, earlyRebuild, false)
+}
+
+// runStatesFull: forceRebuild makes the seed one with the hour rebuild (the baseline of the early variant), rawSafe
+// keeps the raw parts through every crash for this run (the power-cut class passes with it).
+func runStatesFull(t *testing.T, seed int64, rc *reach, variant Variant, countFailed, forceRebuild, earlyRebuild, rawSafe bool) (v []string) {
 	synctest.Test(t, func(*testing.T) {
 		sc := randStates(seed)
+		sc.rawSafe = rawSafe
+		if forceRebuild {
+			sc.rebuild = true
+		}
 		if earlyRebuild {
 			sc.rebuild, sc.earlyRebuild = true, true
 		}
