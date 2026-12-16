@@ -27,21 +27,26 @@ groups:
 
       # M2, C7: goflow2 dropped received packets before decoding (its internal queue was full).
       # goflow2 creates a labelled series on its first drop, so a burst that ends within one
-      # scrape gives a series born at its final value, which increase() does not see: a series
-      # that did not exist 5 minutes ago counts with its whole value instead, but only if this
-      # target was already scraped 5 minutes ago (after a Prometheus restart every series looks
-      # new, and old drops must not fire again).
+      # scrape gives a series born at its final value, which increase() does not see. The second
+      # and third parts count that value: a series that did not exist 5 minutes ago although the
+      # target was scraped then, and a process younger than 5 minutes (the comment of group
+      # sanzu-sink has the reasons). Old drops do not fire again after a scrape gap or a
+      # Prometheus restart.
       - alert: SanzuCollectorReceiveDrops
         expr: |-
           sum by (instance) (
+            increase(goflow2_flow_dropped_packets_total[5m]) > 0
+            or
             (
               (
                 (goflow2_flow_dropped_packets_total unless goflow2_flow_dropped_packets_total offset 5m)
-                and on (instance) (up offset 5m)
+                and on (instance) (up{job="goflow2"} offset 5m == 1)
               ) + 0
             )
             or
-            increase(goflow2_flow_dropped_packets_total[5m])
+            (
+              (goflow2_flow_dropped_packets_total and on (instance) (time() - process_start_time_seconds{job="goflow2"} < 300)) + 0
+            )
           ) > 0
         for: 1m
         labels:
@@ -52,14 +57,22 @@ groups:
 
       # goflow2's Kafka producer gave up on flows after exhausting its retries (the Sanzu build,
       # goflow2/build/): each one is lost. The counter has no labels, so it exists from the
-      # start at 0 and increase() sees the first drop. After a broker restart the retries cover
+      # start at 0 and increase() sees the first drop; drops before a new process's first scrape are
+      # the second part (its whole value, while it is younger than 5 minutes). After a broker restart the retries cover
       # (goflow2.producer.*: about 3 minutes against a refusing broker, measured; goflow2/README.md,
       # "How long it rides out an outage") this stays at 0; it moves only when Kafka was unreachable
       # for longer, or for a partition that lost its leader for good. Flows given up at shutdown
       # (goflow2.producer.closeTimeout) are counted too, but the process exits before a scrape is
       # likely: their record is goflow2's "kafka producer closed" log line (flows_not_delivered).
       - alert: SanzuCollectorKafkaDrops
-        expr: sum by (instance) (increase(goflow2_kafka_dropped_flows_total[5m])) > 0
+        expr: |-
+          sum by (instance) (
+            increase(goflow2_kafka_dropped_flows_total[5m]) > 0
+            or
+            (
+              (goflow2_kafka_dropped_flows_total and on (instance) (time() - process_start_time_seconds{job="goflow2"} < 300)) + 0
+            )
+          ) > 0
         labels:
           severity: critical
         annotations:
@@ -90,8 +103,17 @@ groups:
           summary: "goflow2 {{ $labels.instance }} fails to decode {{ $labels.name }} packets"
           description: "goflow2_flow_decoder_error_total has been rising for 10 minutes ({{ printf \"%.2f\" $value }}/s). Check goflow2_flow_process_nf_errors_total for the cause (e.g. template_not_found)."
 
+      # Connect creates output_sent at 0 when it starts. A fresh process that dead-letters its first
+      # records before its first scrape is the second part: its whole value, as a 5 minute rate.
       - alert: SanzuDLQRateNonZero
-        expr: sum by (instance) (rate(output_sent{job="connect", label=~"dlq|insert_dlq"}[5m])) > 0
+        expr: |-
+          sum by (instance) (
+            rate(output_sent{job="connect", label=~"dlq|insert_dlq"}[5m]) > 0
+            or
+            (
+              (output_sent{job="connect", label=~"dlq|insert_dlq"} and on (instance) (time() - process_start_time_seconds{job="connect"} < 300)) / 300
+            )
+          ) > 0
         for: 1m
         labels:
           severity: warning
@@ -231,13 +253,25 @@ groups:
   - name: sanzu-rollups
     rules:
       - alert: SanzuRollupMismatch
-        expr: max by (rollup, replica) (sanzu_rollup_mismatch_hours) > 0
+        expr: max by (rollup, replica) (sanzu_rollup_mismatch_hours{rollup!~"distinct_.*"}) > 0
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "{{ $value }} hour(s) of flows_{{ $labels.rollup }} on {{ $labels.replica }} disagree with the raw flows"
-          description: "On ClickHouse replica {{ $labels.replica }}, flows, bytes or packets in flows_{{ $labels.rollup }}_local differ from flows_local for {{ $value }} closed hour(s), so dashboards that read this rollup are wrong for them. Find the hours in sanzu.rollup_reconcile on that replica. Then check raw first: SanzuProvenanceDuplicates, or the provenance audit for each hour. If raw has no duplicate (partition, offset) pairs, raw is authoritative: rebuild all three rollups from raw, deleting the hour first (docs/rollups.md); in exactly-once mode one failed rollup push can leave all three over by the same amount, agreeing with each other while raw is right. If raw holds duplicates (at-least-once delivery, or a bug), the rollups may be the correct side: leave the hour and record it. Runbook: docs/operations-runbook.md#sanzurollupmismatch."
+          description: "On ClickHouse replica {{ $labels.replica }}, flows, bytes or packets in flows_{{ $labels.rollup }}_local differ from flows_local for {{ $value }} closed hour(s), so dashboards that read this rollup are wrong for them. Find the hours in sanzu.rollup_reconcile on that replica. clickhouse/verify_rollups.sh compares given hours now and names the exporters. Then check raw first: SanzuProvenanceDuplicates, or the provenance audit for each hour. If raw has no duplicate (partition, offset) pairs, raw is authoritative: rebuild all three rollups from raw, deleting the hour first (docs/rollups.md); in exactly-once mode one failed rollup push can leave all three over by the same amount, agreeing with each other while raw is right. If raw holds duplicates (at-least-once delivery, or a bug), the rollups may be the correct side: leave the hour and record it. Runbook: docs/operations-runbook.md#sanzurollupmismatch."
+
+      # The same alert for the distinct-address sketches: they hold no flows, bytes or packets, and a rebuild
+      # differs, so the text does too.
+      - alert: SanzuRollupMismatch
+        expr: max by (rollup, replica) (sanzu_rollup_mismatch_hours{rollup=~"distinct_.*"}) > 0
+        for: 5m
+        labels:
+          severity: warning
+          kind: distinct
+        annotations:
+          summary: "{{ $value }} hour(s) of flows_{{ $labels.rollup }} on {{ $labels.replica }} disagree with the raw flows"
+          description: "On ClickHouse replica {{ $labels.replica }}, the distinct source or destination addresses in flows_{{ $labels.rollup }}_local differ from flows_local for {{ $value }} closed hour(s), so distinct-address panels are wrong for them. Find the hours in sanzu.distinct_reconcile on that replica. clickhouse/verify_rollups.sh compares given hours now and names the exporters. Raw above the sketch: a push into the sketch was lost. Raw below it: rows were deleted from raw only. A block stored twice never shows here (a sketch counts an address once). Check SanzuRollupMismatch for flows_1m, flows_5m and flows_1h for the same hours first. If raw still holds all rows of those hours (clickhouse/audit/provenance.py; raw is kept 15 days), rebuild both sketch tables for them from raw: docs/rollups.md, Rebuild a distinct-address sketch from raw (tested only in part, read its conditions first). If rows were deleted from raw only, do not rebuild: the sketch then holds addresses that raw cannot give back. Runbook: docs/operations-runbook.md#sanzurollupmismatch."
 
       - alert: SanzuRollupReconcileStale
         expr: max by (replica) (sanzu_rollup_check_age_seconds) > 3600
@@ -246,53 +280,71 @@ groups:
           severity: warning
         annotations:
           summary: "No rollup reconciliation check on {{ $labels.replica }} for {{ $value | humanizeDuration }}"
-          description: "sanzu.rollup_reconcile_mv should write a check every 15 minutes, and has not for over an hour on {{ $labels.replica }}, so a raw/rollup difference there would go unnoticed. On that replica look at status and exception in system.view_refreshes (view rollup_reconcile_mv); SYSTEM REFRESH VIEW sanzu.rollup_reconcile_mv runs a check now. A very large age means no check has ever been recorded."
+          description: "sanzu.rollup_reconcile_mv and sanzu.distinct_reconcile_mv should each write a check every 15 minutes, and at least one has not for over an hour on {{ $labels.replica }}, so a raw/rollup difference there would go unnoticed. On that replica look at status and exception in system.view_refreshes (both views); SYSTEM REFRESH VIEW sanzu.<view> runs a check now. A very large age means no check has ever been recorded."
 
   # Exactly-once delivery (delivery mode exactly-once: the sanzu_clickhouse output and the
   # sanzu_block processor of the Sanzu Connect build; docs/delivery.md). The sanzu_sink_* series
-  # exist only in that mode. A counter with a label (class) is born at its first error: a series that
-  # did not exist 5 minutes ago counts with its whole value, but only if the target was already
-  # scraped 5 minutes ago (the pattern of SanzuCollectorReceiveDrops), so an error burst that ends
-  # within one scrape is still seen.
+  # exist only in that mode.
+  #
+  # Counters that count before Prometheus has seen them. The sink creates its counters at 0 when it
+  # starts, but a fresh process can count before its first scrape, and increase() of a series whose
+  # first sample is its final value is 0. So such a rule adds up, per series, the first of these that applies:
+  #   increase over the window;
+  #   the whole value of a series that did not exist one window ago, if the target was scraped then
+  #     (up == 1: after a scrape gap or a Prometheus restart an old count only looks new);
+  #   the whole value of a process younger than the window (a new pod has no `up` one window ago; a
+  #     process restarted in place may have counted up to the value the old one had, which is no reset).
+  # Tested by prometheus/tests/sanzu-counter-birth_test.yaml.
   - name: sanzu-sink
     rules:
       # A partition waits instead of inserting. sanzu_sink_partition_blocked_seconds{partition, reason}
       # is how long the partition's current wait has lasted (0 when not waiting): reason predecessor
       # (an earlier block of the partition is unresolved), visibility (a stored block is not visible
-      # on every replica), transient (ClickHouse errors being retried) or config (see
-      # SanzuSinkConfigError). Kafka keeps flows-raw for 48 h and the consumer's lag grows meanwhile.
+      # on every replica), transient (ClickHouse errors being retried), config (see SanzuSinkConfigError),
+      # generation (the raised generation may not be used yet), layout (the shards or their weights are not those
+      # of the start of Connect), unit_missing (a block that was stored is gone
+      # from raw), unit_history (system.query_log not read yet) or identity (a stored block's rows cannot be
+      # found). Kafka keeps flows-raw for 48 h and the consumer's lag grows meanwhile.
+      # The alert follows the partition, not the reason: a hold whose reason changes keeps its start time,
+      # and with the reason as a label every change would be a new alert and start `for` again. The text
+      # asks for the reason the partition has at that moment (the longest wait).
       - alert: SanzuSinkPartitionBlocked
-        expr: max by (instance, partition, reason) (sanzu_sink_partition_blocked_seconds{job="connect"}) > 120
+        expr: max by (instance, partition) (sanzu_sink_partition_blocked_seconds{job="connect"}) > 120
         for: 1m
         labels:
           severity: warning
         annotations:
-          summary: "Partition {{ $labels.partition }} has not been inserted into ClickHouse for {{ $value | humanizeDuration }} ({{ $labels.reason }})"
-          description: "Connect {{ $labels.instance }} holds partition {{ $labels.partition }} of flows-raw back: reason {{ $labels.reason }}. predecessor: an earlier block of the partition is not resolved; visibility: a block that was stored cannot be seen on every ClickHouse replica yet; transient: ClickHouse keeps failing the INSERT (the Connect log has the error); config: see SanzuSinkConfigError. Other partitions continue. After 15 minutes this alert becomes critical."
+          summary: "{{ $reason := \"unknown\" }}{{ range query (printf `topk(1, sanzu_sink_partition_blocked_seconds{job=\"connect\", instance=%q, partition=%q})` $labels.instance $labels.partition) }}{{ $reason = .Labels.reason }}{{ end }}Partition {{ $labels.partition }} has not been inserted into ClickHouse for {{ $value | humanizeDuration }} ({{ $reason }})"
+          description: "{{ $reason := \"unknown\" }}{{ range query (printf `topk(1, sanzu_sink_partition_blocked_seconds{job=\"connect\", instance=%q, partition=%q})` $labels.instance $labels.partition) }}{{ $reason = .Labels.reason }}{{ end }}Connect {{ $labels.instance }} holds partition {{ $labels.partition }} of flows-raw back: reason {{ $reason }}. predecessor: an earlier block of the partition is not resolved; visibility: the sink waits for a ClickHouse replica or a committed part it must see first (a replica down or not answering, parts still being fetched); transient: ClickHouse keeps failing the INSERT (the Connect log has the error); config: see SanzuSinkConfigError. Other partitions continue. After 15 minutes this alert becomes critical.{{ if eq $reason \"visibility\" }} The visibility hold has NO timeout: the sink waits rather than risk a duplicate, until the replica holding the part is back or dropped (SYSTEM DROP REPLICA on a surviving replica); from about 30 s the Connect log has WARN \"claim is waiting\" lines (then every 5 min per claim) with reason, silent_replicas and blocking_parts: the replicas and parts it waits for; at visibility_timeout (60 min) one ERROR per claim, \"claim holding past the visibility timeout\", names them again. Flows are lost only when Kafka retention (48 h) deletes them unread: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.{{ end }}{{ if eq $reason \"generation\" }} The generation hold: an operator raised the generation (clickhouse/raise_generation.sh) and it may not be used yet, normally until 15 minutes after the raise, when the hold ends by itself; or the replicas that answer do not show the generation this Connect already used: bring the missing replica back.{{ end }}{{ if eq $reason \"layout\" }} The layout hold: Connect saw another shard layout (number of shards or weights) than at its start. It sends nothing new; INSERTs under way finish. The way out is the runbook section Changing the shard layout (docs/operations-runbook.md). If the change was not intended, put the old layout back: the hold ends by itself.{{ end }}{{ if eq $reason \"unit_missing\" }} The unit_missing hold has NO timeout and does not end by itself: raw no longer holds a block that an INSERT of this partition and day stored, so rows were deleted, a partition was dropped, or the only replica holding them was lost. Nothing is stored twice while it holds. Find out what was removed, then stop Connect, finish the delete-and-replay procedure and raise the generation with clickhouse/raise_generation.sh; if a replica that still holds the rows can come back, bring it back instead.{{ end }}{{ if eq $reason \"unit_history\" }} The unit_history hold: the sink must first read from system.query_log which units earlier INSERTs used. After a start this takes moments, longer on a day with very many INSERTs; if it lasts, the read keeps failing: the log line names the error (system.query_log off, not readable by sanzu_ingest, or ClickHouse overloaded), or it succeeds but has taken over 5 minutes: the WARN that it takes long says how much is left (still_to_read).{{ end }}{{ if eq $reason \"identity\" }} The identity hold has NO timeout: ClickHouse stored a part for this block, but its rows cannot be found under their kafka_partition, kafka_offset and time_received, so the sink stopped inserting it: every further INSERT would add a copy, and those already sent may have. Check that the records carry these three fields unchanged into sanzu.flows (a changed mapping or view).{{ end }}{{ if eq $reason \"generation\" \"layout\" \"unit_missing\" \"unit_history\" \"identity\" }} From about 30 s the Connect log has WARN \"claim is waiting\" lines (then every 5 min per claim) with reason, why and token. Kafka deletes unread flows after 48 h: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.{{ end }}"
 
       - alert: SanzuSinkPartitionBlocked
-        expr: max by (instance, partition, reason) (sanzu_sink_partition_blocked_seconds{job="connect"}) > 900
+        expr: max by (instance, partition) (sanzu_sink_partition_blocked_seconds{job="connect"}) > 900
         for: 1m
         labels:
           severity: critical
         annotations:
-          summary: "Partition {{ $labels.partition }} has not been inserted into ClickHouse for {{ $value | humanizeDuration }} ({{ $labels.reason }})"
-          description: "Connect {{ $labels.instance }} has held partition {{ $labels.partition }} of flows-raw back for more than 15 minutes (reason {{ $labels.reason }}). Its lag grows, and records Kafka deletes before they are read (48 h) are lost. Read the Connect log for the cause (docs/operations-runbook.md)."
+          summary: "{{ $reason := \"unknown\" }}{{ range query (printf `topk(1, sanzu_sink_partition_blocked_seconds{job=\"connect\", instance=%q, partition=%q})` $labels.instance $labels.partition) }}{{ $reason = .Labels.reason }}{{ end }}Partition {{ $labels.partition }} has not been inserted into ClickHouse for {{ $value | humanizeDuration }} ({{ $reason }})"
+          description: "{{ $reason := \"unknown\" }}{{ range query (printf `topk(1, sanzu_sink_partition_blocked_seconds{job=\"connect\", instance=%q, partition=%q})` $labels.instance $labels.partition) }}{{ $reason = .Labels.reason }}{{ end }}Connect {{ $labels.instance }} has held partition {{ $labels.partition }} of flows-raw back for more than 15 minutes (reason {{ $reason }}). Its lag grows, and records Kafka deletes before they are read (48 h) are lost. Read the Connect log for the cause (docs/operations-runbook.md).{{ if eq $reason \"visibility\" }} The visibility hold has NO timeout: the sink waits rather than risk a duplicate, until the replica holding the part is back or dropped (SYSTEM DROP REPLICA on a surviving replica); from about 30 s the Connect log has WARN \"claim is waiting\" lines (then every 5 min per claim) with reason, silent_replicas and blocking_parts: the replicas and parts it waits for; at visibility_timeout (60 min) one ERROR per claim, \"claim holding past the visibility timeout\", names them again. Flows are lost only when Kafka retention (48 h) deletes them unread: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.{{ end }}{{ if eq $reason \"generation\" }} The generation hold: an operator raised the generation (clickhouse/raise_generation.sh) and it may not be used yet, normally until 15 minutes after the raise, when the hold ends by itself; or the replicas that answer do not show the generation this Connect already used: bring the missing replica back.{{ end }}{{ if eq $reason \"layout\" }} The layout hold: Connect saw another shard layout (number of shards or weights) than at its start. It sends nothing new; INSERTs under way finish. The way out is the runbook section Changing the shard layout (docs/operations-runbook.md). If the change was not intended, put the old layout back: the hold ends by itself.{{ end }}{{ if eq $reason \"unit_missing\" }} The unit_missing hold has NO timeout and does not end by itself: raw no longer holds a block that an INSERT of this partition and day stored, so rows were deleted, a partition was dropped, or the only replica holding them was lost. Nothing is stored twice while it holds. Find out what was removed, then stop Connect, finish the delete-and-replay procedure and raise the generation with clickhouse/raise_generation.sh; if a replica that still holds the rows can come back, bring it back instead.{{ end }}{{ if eq $reason \"unit_history\" }} The unit_history hold: the sink must first read from system.query_log which units earlier INSERTs used. After a start this takes moments, longer on a day with very many INSERTs; if it lasts, the read keeps failing: the log line names the error (system.query_log off, not readable by sanzu_ingest, or ClickHouse overloaded), or it succeeds but has taken over 5 minutes: the WARN that it takes long says how much is left (still_to_read).{{ end }}{{ if eq $reason \"identity\" }} The identity hold has NO timeout: ClickHouse stored a part for this block, but its rows cannot be found under their kafka_partition, kafka_offset and time_received, so the sink stopped inserting it: every further INSERT would add a copy, and those already sent may have. Check that the records carry these three fields unchanged into sanzu.flows (a changed mapping or view).{{ end }}{{ if eq $reason \"generation\" \"layout\" \"unit_missing\" \"unit_history\" \"identity\" }} From about 30 s the Connect log has WARN \"claim is waiting\" lines (then every 5 min per claim) with reason, why and token. Kafka deletes unread flows after 48 h: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.{{ end }}"
 
-      # The output could not prove a block stored once, or a rollup might be short. Either is a
-      # decision the sink took after waiting as long as it may: a duplicate in raw is possible
-      # (unverified blocks) or a rollup may miss rows that raw holds (rollups unverified).
+      # The sink could not repeat an INSERT identically until it was acknowledged: a rollup may miss rows that
+      # raw holds. (The sink never inserts a block it cannot prove missing: it holds, SanzuSinkPartitionBlocked.)
+      # The first count of a process counts too (the comment of this group): this alert is the only prompt sign.
       - alert: SanzuSinkUnverified
-        expr: sum by (instance) (increase(sanzu_sink_unverified_blocks_total{job="connect"}[30m])) > 0
-        labels:
-          severity: critical
-          kind: blocks
-        annotations:
-          summary: "Connect {{ $labels.instance }} inserted {{ $value }} block(s) it could not verify were not stored already"
-          description: "After waiting visibility_timeout for a replica to show a block, the sink inserted it again: raw may now hold those rows twice. Run the provenance audit for the hours concerned (docs/schema.md, Audit); SanzuProvenanceDuplicates fires when it finds duplicates."
-
-      - alert: SanzuSinkUnverified
-        expr: sum by (instance) (increase(sanzu_sink_rollups_unverified_total{job="connect"}[30m])) > 0
+        expr: |-
+          sum by (instance) (
+            increase(sanzu_sink_rollups_unverified_total{job="connect"}[30m]) > 0
+            or
+            (
+              (
+                (sanzu_sink_rollups_unverified_total{job="connect"} unless sanzu_sink_rollups_unverified_total{job="connect"} offset 30m)
+                and on (instance) (up{job="connect"} offset 30m == 1)
+              ) + 0
+            )
+            or
+            (
+              (sanzu_sink_rollups_unverified_total{job="connect"} and on (instance) (time() - process_start_time_seconds{job="connect"} < 1800)) + 0
+            )
+          ) > 0
         labels:
           severity: critical
           kind: rollups
@@ -300,22 +352,72 @@ groups:
           summary: "Connect {{ $labels.instance }} could not confirm the rollups of {{ $value }} insert(s)"
           description: "An INSERT stored rows in raw, but the sink could not repeat it identically until it was acknowledged, so a rollup (flows_1m, flows_5m, flows_1h) may be short of rows raw holds. SanzuRollupMismatch reports it within about 30 minutes; a rebuild from raw is then exact (docs/rollups.md). For about 12 minutes after a ClickHouse replica crash (and 30 minutes more while this window holds the counts) this also fires when nothing is short (the crash lost the log rows the sink checks): confirm with the rollup reconciliation before acting (docs/operations-runbook.md, Rollup heals and unverified rollups)."
 
-      # Another row already holds a flows-raw (partition, offset) in raw: the lookup finds the identity but the
-      # claim's own row is not there (a topic recreated the same day, or manual inserts reusing provenance).
-      # The sink treats the block as not stored and inserts it; that is correct but worth a look. The counter
-      # has labels, so it is born at its first event: a series that did not exist 15 minutes ago counts with
-      # its whole value (if the target was scraped then), as in SanzuSinkConfigError.
-      - alert: SanzuSinkForeignOffsets
+      # Not checked is not wrong: a counter and an alert of its own, never SanzuSinkUnverified. But a server that
+      # died between raw and the rollups and lost its log shows only here, as one short burst about 10 minutes
+      # after the crash, so a single count fires, the first of a process too (the comment of this group).
+      - alert: SanzuSinkRollupsUnchecked
         expr: |-
           sum by (instance) (
+            increase(sanzu_sink_rollups_unchecked_total{job="connect"}[30m]) > 0
+            or
             (
               (
-                (sanzu_sink_foreign_offsets_total{job="connect"} unless sanzu_sink_foreign_offsets_total{job="connect"} offset 15m)
-                and on (instance) (up{job="connect"} offset 15m)
+                (sanzu_sink_rollups_unchecked_total{job="connect"} unless sanzu_sink_rollups_unchecked_total{job="connect"} offset 30m)
+                and on (instance) (up{job="connect"} offset 30m == 1)
               ) + 0
             )
             or
-            increase(sanzu_sink_foreign_offsets_total{job="connect"}[15m])
+            (
+              (sanzu_sink_rollups_unchecked_total{job="connect"} and on (instance) (time() - process_start_time_seconds{job="connect"} < 1800)) + 0
+            )
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Connect {{ $labels.instance }} could not check the rollups of {{ $value | humanize }} insert(s)"
+          description: "Not known, not wrong: for {{ $value | humanize }} INSERT(s) the ClickHouse server logs do not say whether the rollups (flows_1m, flows_5m, flows_1h and the distinct-address tables) hold the same rows as raw. Inserting goes on. The rollups can really be short: a ClickHouse server that dies after it stored the rows in raw and before it pushed them to the rollups, and loses its log, is counted here. Run clickhouse/verify_rollups.sh for the hours that the Connect log names (WARN lines, attribute compare), and rebuild the hours that differ from raw (docs/rollups.md). A WARN that too many INSERTs wait for the server logs names no hours: take the time from that line. If the count keeps rising, a ClickHouse replica does not answer, or its query and part logs are off or not readable by sanzu_ingest; after a ClickHouse restart counts can go on for about 1 h 20 min. Runbook: docs/operations-runbook.md#sanzusinkrollupsunchecked."
+
+      # The deduplication count window (replicated_deduplication_window, migration 0216) is near the span an
+      # identical re-send needs. The gauge is the sink's estimate, per shard and table, of how long a record
+      # stays at the INSERT rate measured, capped at replicated_deduplication_window_seconds (a fresh or quiet
+      # table reports the cap). Thresholds assume identical_retry_timeout 10m: the margin is 16 min (10 + 1
+      # skew + 5 for the rate's measurement); warning at twice that.
+      - alert: SanzuSinkDedupWindowShort
+        expr: min by (shard, table) (sanzu_sink_dedup_window_span_seconds{job="connect"}) < 1920
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The deduplication count window of {{ $labels.table }} on shard {{ $labels.shard }} spans about {{ $value | humanizeDuration }}, under 32 minutes"
+          description: "The newest replicated_deduplication_window records of {{ $labels.table }} on shard {{ $labels.shard }} span only about {{ $value | humanizeDuration }} at the INSERT rate the sink measured (Keeper's record counters, read every 3 min while Connect writes the shard). An identical retry or a rollup heal re-sends an INSERT up to identical_retry_timeout (10 min) after it and relies on every table still holding its record; below 16 min (identical_retry_timeout + 1 min clock skew + 5 min for the rate's measurement) the sink no longer re-sends: it counts instead (sanzu_sink_rollups_unverified_total, heal result window_short), so nothing is stored twice, but rollups may be left short. Fix it before it gets there: raise the count window on raw and every table a view on flows_local writes to (flows_local, flows_1m_local, flows_5m_local, flows_1h_local, flows_distinct_5m_local, flows_distinct_1h_local), all to the same value: ALTER TABLE sanzu.<table> ON CLUSTER sanzu MODIFY SETTING replicated_deduplication_window = <n>, as migration 0216 does (Keeper holds up to that many records per table and shard: size its memory for it); or lower the INSERT rate (fewer, larger blocks: connect.blocks.count/period; other writers). Runbook: docs/operations-runbook.md#sanzusinkdedupwindowshort."
+
+      - alert: SanzuSinkDedupWindowShort
+        expr: min by (shard, table) (sanzu_sink_dedup_window_span_seconds{job="connect"}) < 960
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The deduplication count window of {{ $labels.table }} on shard {{ $labels.shard }} spans about {{ $value | humanizeDuration }}, under the 16 minutes an identical re-send needs"
+          description: "The newest replicated_deduplication_window records of {{ $labels.table }} on shard {{ $labels.shard }} span only about {{ $value | humanizeDuration }} at the INSERT rate the sink measured (Keeper's record counters, read every 3 min while Connect writes the shard). An identical retry or a rollup heal re-sends an INSERT up to identical_retry_timeout (10 min) after it and relies on every table still holding its record; below 16 min (identical_retry_timeout + 1 min clock skew + 5 min for the rate's measurement) the sink no longer re-sends: it counts instead (sanzu_sink_rollups_unverified_total, heal result window_short), so nothing is stored twice, but rollups may be left short. Fix it before it gets there: raise the count window on raw and every table a view on flows_local writes to (flows_local, flows_1m_local, flows_5m_local, flows_1h_local, flows_distinct_5m_local, flows_distinct_1h_local), all to the same value: ALTER TABLE sanzu.<table> ON CLUSTER sanzu MODIFY SETTING replicated_deduplication_window = <n>, as migration 0216 does (Keeper holds up to that many records per table and shard: size its memory for it); or lower the INSERT rate (fewer, larger blocks: connect.blocks.count/period; other writers). Runbook: docs/operations-runbook.md#sanzusinkdedupwindowshort."
+
+      # Another row already holds a flows-raw (partition, offset) in raw: the lookup finds the identity but the
+      # claim's own row is not there (a topic recreated the same day, or manual inserts reusing provenance).
+      # The sink treats the block as not stored and inserts it; that is correct but worth a look.
+      - alert: SanzuSinkForeignOffsets
+        expr: |-
+          sum by (instance) (
+            increase(sanzu_sink_foreign_offsets_total{job="connect"}[15m]) > 0
+            or
+            (
+              (
+                (sanzu_sink_foreign_offsets_total{job="connect"} unless sanzu_sink_foreign_offsets_total{job="connect"} offset 15m)
+                and on (instance) (up{job="connect"} offset 15m == 1)
+              ) + 0
+            )
+            or
+            (
+              (sanzu_sink_foreign_offsets_total{job="connect"} and on (instance) (time() - process_start_time_seconds{job="connect"} < 900)) + 0
+            )
           ) > 0
         labels:
           severity: warning
@@ -328,14 +430,18 @@ groups:
       - alert: SanzuSinkConfigError
         expr: |-
           sum by (instance) (
+            increase(sanzu_sink_errors_total{job="connect", class="config"}[5m]) > 0
+            or
             (
               (
                 (sanzu_sink_errors_total{job="connect", class="config"} unless sanzu_sink_errors_total{job="connect", class="config"} offset 5m)
-                and on (instance) (up{job="connect"} offset 5m)
+                and on (instance) (up{job="connect"} offset 5m == 1)
               ) + 0
             )
             or
-            increase(sanzu_sink_errors_total{job="connect", class="config"}[5m])
+            (
+              (sanzu_sink_errors_total{job="connect", class="config"} and on (instance) (time() - process_start_time_seconds{job="connect"} < 300)) + 0
+            )
           ) > 0
         labels:
           severity: critical
@@ -355,8 +461,23 @@ groups:
           severity: critical
         annotations:
           summary: "{{ $value }} flow row(s) on {{ $labels.replica }} are stored more than once"
-          description: "flows_local on {{ $labels.replica }} holds {{ $value }} row(s) beyond the first of the same flows-raw record (kafka_partition, kafka_offset) in the closed hours of the last 3 days, so exactly-once delivery was broken and flows, bytes and packets for those hours are overstated (the rollups too, unless SanzuRollupMismatch says otherwise). Find the hours in sanzu.provenance_check on that replica and list the pairs with the provenance audit (docs/schema.md, Audit). Likely causes: Connect ran in at-least-once mode or an older version during a rolling update, a manual INSERT, a replay of the DLQ, or SanzuSinkUnverified fired. The alert clears 3 days after the last bad hour, or when it is no longer found."
+          description: "flows_local on {{ $labels.replica }} holds {{ $value }} row(s) beyond the first of the same flows-raw record (kafka_partition, kafka_offset) in the closed hours of the last 3 days, so exactly-once delivery was broken and flows, bytes and packets for those hours are overstated (the rollups too, unless SanzuRollupMismatch says otherwise). Find the hours in sanzu.provenance_check on that replica and list the pairs with the provenance audit (docs/schema.md, Audit). Likely causes: Connect ran in at-least-once mode or an older version during a rolling update, a manual INSERT, or a replay of the DLQ. The alert clears 3 days after the last bad hour, or when it is no longer found."
 
+      # The same guarantee between the shards (sanzu.provenance_cross_shard, migration 0220): a record stored once
+      # on each of two shards is no duplicate to any replica's own check. A number of the cluster, reported by
+      # every replica of shard 1 (the others do not compare and have no series), hence one alert and no replica.
+      - alert: SanzuProvenanceDuplicates
+        expr: max(sanzu_provenance_cross_shard_copies) > 0
+        for: 5m
+        labels:
+          severity: critical
+          kind: cross_shard
+        annotations:
+          summary: "{{ $value }} flow row(s) are stored on more than one shard"
+          description: "{{ $value }} copies of flows-raw records (kafka_partition, kafka_offset) are on more than one ClickHouse shard, in the closed hours of the last 3 days. Each shard alone looks right, but sanzu.flows reads all shards, so exactly-once delivery was broken and flows, bytes and packets for those hours are overstated, in raw and in the rollups; SanzuRollupMismatch does not fire for it, because the rollups of each shard agree with the raw rows of that shard. Likely cause: the shard count or the shard weights changed while Connect was running, so that old and new Connect processes used different layouts and sent the same record to different shards. Change neither again until the cause is known. Find the hours: SELECT hour, argMax(cross_shard_copies, check_time) FROM sanzu.provenance_cross_shard GROUP BY hour, on a replica of shard 1. List the records with clickhouse/audit/provenance.py for those hours (it reads all shards). If flows-raw was deleted and created again within such an hour, its offsets started at 0 again and different records can share an offset: the audit marks such pairs as different records, and they are no copies. There is no tested procedure that removes the copies: leave them and record the hours. The alert clears 3 days after the last bad hour, or when the copies are no longer found. Runbook: docs/operations-runbook.md#sanzuprovenanceduplicates."
+
+      # The older of the two checks (0204, 0220). The check over all shards records nothing when a shard does not
+      # answer or is far behind, so "not checked" shows here and never as 0 copies.
       - alert: SanzuProvenanceCheckStale
         expr: max by (replica) (sanzu_provenance_check_age_seconds) > 3600
         for: 5m
@@ -364,4 +485,4 @@ groups:
           severity: warning
         annotations:
           summary: "No provenance duplicate check on {{ $labels.replica }} for {{ $value | humanizeDuration }}"
-          description: "sanzu.provenance_check_mv should write a check every 15 minutes, and has not for over an hour on {{ $labels.replica }}, so a duplicate stored there would go unnoticed. On that replica look at status and exception in system.view_refreshes (view provenance_check_mv); SYSTEM REFRESH VIEW sanzu.provenance_check_mv runs a check now. A very large age means no check has ever been recorded."
+          description: "sanzu.provenance_check_mv and sanzu.provenance_cross_shard_mv should each write a check every 15 minutes, and at least one has not for over an hour on {{ $labels.replica }}, so a duplicate stored there, or a record stored on two shards, would go unnoticed. On that replica look at status and exception in system.view_refreshes (both views); SYSTEM REFRESH VIEW sanzu.<view> runs a check now. provenance_cross_shard_mv fails on purpose when a shard does not answer or all its replicas are more than 5 minutes behind: bring that shard back first. A very large age means no check has ever been recorded."

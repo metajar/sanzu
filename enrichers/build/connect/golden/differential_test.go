@@ -28,6 +28,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -839,21 +840,58 @@ func TestDifferential(t *testing.T) {
 		})
 	}
 
-	// Without the Bloblang form's cost: with the slowest broken file, the native form takes
-	// about as long as with healthy data (pipeline start-up dominates both runs).
+	// Without the Bloblang form's cost: with the slowest broken file, the native form costs about as
+	// much as with healthy data. The regression this catches: the native form handing a broken file's
+	// flows to the Bloblang form (which builds the core again for every flow: docs/enrichment.md, 5-300
+	// ms of CPU per flow), or building the core again per flow or per batch. The flows are ones the
+	// native form models (none handed over: a handed-over flow pays that Bloblang cost by design, about
+	// 60 ms with this file missing, so it is checked to be none), in many small batches.
+	// A busy host inflates wall time, and CPU time too (shared cores), for both runs alike: the bound
+	// holds for the process's CPU time and for the wall time, each side's best of 3 runs, the two
+	// sides interleaved, so a load that comes and goes reaches both.
 	t.Run("degraded_speed/prefixes.mmdb", func(t *testing.T) {
 		noLint = true
 		defer func() { noLint = false }()
-		root, _ := copyRoot(t)
-		t0 := time.Now()
-		runRaw(t, "native", root, many, 100)
-		healthy := time.Since(t0)
-		root, gen := copyRoot(t)
+		healthyRoot, _ := copyRoot(t)
+		brokenRoot, gen := copyRoot(t)
 		breakFile(t, filepath.Join(gen, "prefixes.mmdb"), "missing")
-		t0 = time.Now()
-		runRaw(t, "native", root, many, 100)
-		if d := time.Since(t0); d > 2*healthy+time.Second {
-			t.Errorf("native form: %v for %d flows with prefixes.mmdb missing, %v with healthy data", d, len(many), healthy)
+		var ins []rawIn
+		for len(ins) < 900 {
+			ins = append(ins, all[:100]...)
+		}
+		type cost struct{ wall, cpu time.Duration }
+		run := func(root string) cost {
+			c0, t0 := processCPU(t), time.Now()
+			_, m := runRaw(t, "native", root, ins, 10)
+			c := cost{time.Since(t0), processCPU(t) - c0}
+			if fb := fallbacks(m); len(fb) > 0 {
+				t.Fatalf("native form: flows handed to the Bloblang form: %v (the input must be flows it models)", fb)
+			}
+			return c
+		}
+		const rounds = 3
+		var healthy, broken cost
+		for r := 0; r < rounds; r++ {
+			h, b := run(healthyRoot), run(brokenRoot)
+			t.Logf("round %d: healthy %v wall, %v CPU; prefixes.mmdb missing %v wall, %v CPU", r, h.wall, h.cpu, b.wall, b.cpu)
+			if r == 0 || h.wall < healthy.wall {
+				healthy.wall = h.wall
+			}
+			if r == 0 || h.cpu < healthy.cpu {
+				healthy.cpu = h.cpu
+			}
+			if r == 0 || b.wall < broken.wall {
+				broken.wall = b.wall
+			}
+			if r == 0 || b.cpu < broken.cpu {
+				broken.cpu = b.cpu
+			}
+		}
+		if broken.cpu > 2*healthy.cpu+time.Second {
+			t.Errorf("native form: %v of CPU for %d flows with prefixes.mmdb missing, %v with healthy data (best of %d)", broken.cpu, len(ins), healthy.cpu, rounds)
+		}
+		if broken.wall > 2*healthy.wall+time.Second {
+			t.Errorf("native form: %v for %d flows with prefixes.mmdb missing, %v with healthy data (best of %d)", broken.wall, len(ins), healthy.wall, rounds)
 		}
 	})
 
@@ -1005,4 +1043,14 @@ func writeFile(t *testing.T, path, s string) {
 	if err := os.WriteFile(path, []byte(s), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// processCPU: the CPU time (user and system) this test process has used.
+func processCPU(t *testing.T) time.Duration {
+	t.Helper()
+	var ru syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
+		t.Fatal(err)
+	}
+	return time.Duration(ru.Utime.Nano() + ru.Stime.Nano())
 }

@@ -24,6 +24,9 @@ import urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cardinality_check  # noqa: E402  (zipf runs: distinct counts vs E[distinct])
+import fsync  # noqa: E402  (fsync settings, the sink's INSERTs, the disk)
+import keeper  # noqa: E402  (Keeper's requests, memory and part lists)
+import window  # noqa: E402  (offsets, and what held a container back, between two points)
 
 
 def load_env():
@@ -49,6 +52,7 @@ PROM = "http://127.0.0.1:%s/api/v1/query" % ENV.get("PROMETHEUS_PORT", "9090")
 RATE = int(ENV.get("LOADTEST_RATE", "50000"))
 DURATION = int(ENV.get("LOADTEST_DURATION", "600"))
 SAMPLE_S = float(ENV.get("LOADTEST_SAMPLE_S", "10"))
+WARMUP_S = float(ENV.get("LOADTEST_WARMUP_S") or 0)  # 0: 20 % of the run, at least 10 s
 DRAIN_MAX_S = float(ENV.get("LOADTEST_DRAIN_MAX_S", "300"))
 TIERS = ("loader", "kafka", "connect", "clickhouse", "other")
 
@@ -119,6 +123,29 @@ def cpu_by_tier():
         except ValueError:
             pass
     return cores
+
+
+def point(where, base_rows, start_off, device):
+    """One end of the window that window.between() compares."""
+    out = sh(COMPOSE + ["exec", "-T", "-e", "KAFKA_HEAP_OPTS=-Xmx128m", "kafka", "/opt/kafka/bin/kafka-consumer-groups.sh",
+                        "--bootstrap-server", "kafka:9092", "--describe", "--group", "sanzu-connect"])
+    rows = int(ch("SELECT count() FROM sanzu.flows WHERE " + where)) - base_rows
+    p = {"wall": time.time(), "rows": rows, "containers": {}, "disk_busy_s": None}
+    p["end"], p["committed"] = window.group_offsets(out, "flows-raw", start_off)
+    for line in sh(["docker", "ps", "--no-trunc", "--format", "{{.ID}} {{.Names}}", "--filter",
+                    "label=com.docker.compose.project=" + PROJECT]).splitlines():
+        cid, name = line.split()
+        for path in ("/sys/fs/cgroup/system.slice/docker-%s.scope" % cid, "/sys/fs/cgroup/docker/%s" % cid):
+            try:
+                p["containers"][name[len(PROJECT) + 1:]] = window.cgroup(path)
+                break
+            except (OSError, KeyError, ValueError):
+                continue
+    try:
+        p["disk_busy_s"] = window.disk_busy_s(device) if device else None
+    except (OSError, ValueError, IndexError):
+        pass
+    return p
 
 
 def host_load():
@@ -196,6 +223,44 @@ def sum_series(per_replica, prefix, label=None):
     return tot
 
 
+def top_by_label(samples, name, label):
+    """{label value: highest value of the series in any sample and replica} of a /metrics series."""
+    top = {}
+    for s in samples:
+        for m in s["cm"].values():
+            for k, v in m.items():
+                if k.startswith(name + "{") and label + '="' in k:
+                    val = k.split(label + '="', 1)[1].split('"', 1)[0]
+                    top[val] = max(top.get(val, 0.0), v)
+    return top
+
+
+def sink_trouble(samples):
+    """Over the whole run (the stack is fresh): errors by class, the longest hold by reason as sampled, rollups not
+    confirmed; counters are summed over the Connect replicas, each at its highest sample."""
+    def total(name, label=None):
+        out = {}
+        for rep in {r for s in samples for r in s["cm"]}:
+            one = [{"cm": {rep: s["cm"][rep]}} for s in samples if rep in s["cm"]]
+            for k, v in top_by_label(one, name, label).items():
+                out[k] = out.get(k, 0.0) + v
+        return {k: int(v) for k, v in sorted(out.items()) if v}
+    blocked = {k: r2(v, 1) for k, v in sorted(top_by_label(samples, "sanzu_sink_partition_blocked_seconds", "reason").items()) if v}
+    return {"errors_by_class": total("sanzu_sink_errors_total", "class"),
+            "heals_by_result": total("sanzu_sink_rollup_heals_total", "result"),
+            "blocked_max_s_by_reason": blocked, "blocked_max_s": max(blocked.values()) if blocked else 0.0}
+
+
+def lag_growth(steady):
+    """Rows/s by which the consumer lag grows in the steady window (least squares); None with fewer than 3 samples."""
+    p = [(s["t"], s["lag"]) for s in steady if s["lag"] is not None]
+    if len(p) < 3:
+        return None
+    mt, ml = statistics.mean(t for t, _ in p), statistics.mean(l for _, l in p)
+    var = sum((t - mt) ** 2 for t, _ in p)
+    return sum((t - mt) * (l - ml) for t, l in p) / var if var else None
+
+
 def query_log_split(t0, t1):
     """CPU (user+sys of the queries) and counts from system.query_log of both replicas for
     [t0, t1] (epoch s), by user and query kind, initial queries only (MV pushes are inside the
@@ -265,6 +330,13 @@ def r2(x, n=2):
 def main():
     fleet = json.load(open(os.path.join(ROOT, "loadtest", "data", "fleet.json")))
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    fsync_mode = fsync.mode()
+    fsync_start = fsync.read()
+    bad = fsync.wrong(fsync_start, fsync_mode)
+    if bad:  # no report: these numbers would carry the wrong label
+        sys.exit("report: LOADTEST_FSYNC=%s is not in effect: %s" % (fsync_mode, "; ".join(bad)))
+    disk = fsync.disk()
+    pvp = fsync.view_setting()  # recorded only
     outdir = os.path.join(ROOT, "loadtest", "results", stamp)
     os.makedirs(outdir, exist_ok=True)
 
@@ -303,6 +375,9 @@ def main():
     log("loader producing after %.1f s of start-up" % (t_prod - t_start))
 
     samples = []
+    kp = []  # the two Keeper readings, each with the sink's INSERT counter: after the warm-up and before the loader stops
+    kp_at = (t_prod - t_start + (WARMUP_S or max(10.0, 0.2 * DURATION)), t_prod - t_start + DURATION - 2.5 * SAMPLE_S)
+    points, points_error = [], None  # at the same two moments, read before Keeper
     t_stop = None
     phase = "produce"
     stable_since = None
@@ -316,10 +391,10 @@ def main():
         prod = prom('sum(kafka_topic_partition_current_offset{topic="flows-raw"})')
         cores = cpu_by_tier()
         cg = cgroup_cpu()
-        cm = connect_metrics() if phase == "produce" else {}
+        cm = connect_metrics()
         running, code = loader_running()
         s = {"t": round(t0 - t_start, 1), "phase": phase, "rows": rows, "lag": lag, "cg": cg, "cm": cm,
-             "wall": time.time(),
+             "wall": time.time(), "load": host_load(),
              "produced_prom": None if prod is None else prod - produced_prom0,
              "ttq_s": r2(ttq, 1), "cpu": {k: round(v, 2) for k, v in cores.items()}}
         samples.append(s)
@@ -327,6 +402,18 @@ def main():
             s["t"], phase, rows, "?" if lag is None else int(lag),
             "?" if ttq is None else "%.0fs" % ttq,
             " ".join("%s:%.1f" % (k, v) for k, v in cores.items())))
+        if phase == "produce" and running and len(kp) < 2 and s["t"] >= kp_at[len(kp)]:
+            try:
+                points.append(point(where, base_rows, start_off, disk["device"]))
+            except Exception as e:
+                points_error = str(e)
+                log("offsets and limits: %s" % e)
+            try:
+                k = keeper.read(COMPOSE + ["exec", "-T"], fsync.REPLICAS, last=bool(kp))
+                kp.append((k, sum_series(connect_metrics(), "sanzu_sink_inserts_total")))
+            except Exception as e:  # the run must survive a failing Keeper reading
+                log("keeper reading: %s" % e)
+                kp.append(None)
         if phase == "produce" and not running and t0 - t_start > 5:
             t_stop = time.time()
             phase = "drain"
@@ -366,7 +453,7 @@ def main():
 
     # sustained ingest: rows/s between the end of warm-up (20 %, >= 10 s) and loader stop
     prod_off = t_prod - t_start
-    warm = prod_off + max(10.0, 0.2 * (produce_s - prod_off))
+    warm = prod_off + (WARMUP_S or max(10.0, 0.2 * (produce_s - prod_off)))
     steady = [s for s in samples if warm <= s["t"] <= produce_s]
     sustained = None
     if len(steady) >= 2 and steady[-1]["t"] > steady[0]["t"]:
@@ -374,6 +461,12 @@ def main():
     elif rows:
         sustained = rows / (produce_s + (drain_s or 0))
 
+    win = None
+    if len(points) == 2:
+        try:
+            win = window.between(*points)
+        except Exception as e:
+            points_error = str(e)
     lags = [s["lag"] for s in samples if s["lag"] is not None]
     ttqs = [s["ttq_s"] for s in samples if s["ttq_s"] is not None and s["phase"] == "produce"]
     cpu = {}
@@ -422,7 +515,6 @@ def main():
                 ("lookup_rows_read", "sanzu_sink_lookup_rows_read_total", None),
                 ("claims_lost", "sanzu_sink_claims_lost_total", None),
                 ("settles", "sanzu_sink_settles_total", None),
-                ("unverified_blocks", "sanzu_sink_unverified_blocks_total", None),
                 ("rollups_unverified", "sanzu_sink_rollups_unverified_total", None),
                 ("errors", "sanzu_sink_errors_total", None))},
             "sink_per_s": {},
@@ -436,7 +528,31 @@ def main():
                 for r, x in exact["query_log"].items()}
         except Exception as e:  # the report must survive a failing query_log read
             exact["query_log_error"] = str(e)
+        try:
+            exact["inserts"] = fsync.summarise(fsync.collect(int(a["wall"]), int(b["wall"]) + 1), a["wall"], b["wall"])
+        except Exception as e:
+            exact["inserts_error"] = str(e)
+    kp_d = kp_paths = None
+    kp_text = "n/a: no two readings in this run"
+    if len(kp) == 2 and None not in kp:
+        try:
+            n = kp[1][1] - kp[0][1]
+            kp_d = keeper.between(kp[0][0], kp[1][0], n if n > 0 else None)
+            kp_paths = keeper.by_path(COMPOSE + ["exec", "-T"], fsync.REPLICAS, kp_d)
+            kp_text = keeper.text(kp_d, kp_paths)
+            if kp_d["window"][0] - t_prod < 480:
+                kp_d["lower_bound"] = True
+                kp_text += ("\nGets per INSERT are a LOWER BOUND: merged parts stay listed for 480 s and this window began %d s "
+                            "after the first record" % (kp_d["window"][0] - t_prod))
+        except Exception as e:
+            kp_text = "n/a: %s" % e
     load_end = host_load()
+    loads = [s["load"] for s in steady if s["load"] is not None]
+    try:
+        fsync_end = fsync.read()
+        fsync_bad = fsync.wrong(fsync_end, fsync_mode)
+    except RuntimeError as e:
+        fsync_end, fsync_bad = None, [str(e)]
     mem_peak = cgroup_mem_peak()
     counts = list(part.values())
     mean = statistics.mean(counts) if counts else 0
@@ -484,16 +600,28 @@ def main():
         "sustained_rows_per_s": r2(sustained, 0),
         "steady_window_s": [r2(steady[0]["t"], 1), r2(steady[-1]["t"], 1)] if len(steady) >= 2 else None,
         "lag_max": max(lags) if lags else None, "lag_avg": r2(statistics.mean(lags), 0) if lags else None,
+        # from Kafka itself at the two points of "window"; None if they could not be read (never Prometheus under this name)
+        "lag_start": win and win["lag_start"], "lag_end": win and win["lag_end"],
+        "lag_growth_rows_per_s": win and win["lag_growth_rows_per_s"],
+        "lag_growth_prometheus": r2(lag_growth(steady), 0),
+        "window": win, "window_error": points_error,
+        "sink_trouble": sink_trouble(samples),
         "time_to_queryable_s": {"p50": pct(ttqs, 50), "p99": pct(ttqs, 99), "max": max(ttqs) if ttqs else None},
         "drain_s": r2(drain_s, 1),
         "cpu_cores": cpu,
-        "host_load_1m": {"start": load_start, "end": load_end},
+        "host_load_1m": {"start": load_start, "end": load_end,
+                         "steady_avg": r2(statistics.mean(loads)) if loads else None,
+                         "steady_max": max(loads) if loads else None},
+        "fsync": {"mode": int(fsync_mode), "ok": not fsync_bad, "settings": fsync_start, "settings_end": fsync_end},
+        "parallel_view_processing": pvp,
+        "disk": disk,
         "connect_containers": connect_containers,
         "mem_peak_bytes": mem_peak,
         "connect_mem_peak_bytes_max": max([v for k, v in mem_peak.items() if k.startswith("connect")] or [0]),
         "containers_up_at_start_by_stack": others,
         "other_stacks_up": sum(1 for k in others if k != PROJECT and k.startswith("sanzu-")),
         "exact": exact,
+        "keeper": None if kp_d is None else dict(kp_d, paths=kp_paths),
         "partitions": {"count": len(counts), "non_empty": sum(1 for c in counts if c > 0),
                        "min": min(counts) if counts else 0, "max": max(counts) if counts else 0,
                        "mean": r2(mean, 1), "skew_max_over_mean": r2(max(counts) / mean if mean else None, 3),
@@ -508,6 +636,8 @@ def main():
         fails.append("sustained %s rows/s < 0.98 x %d" % (r2(sustained, 0), RATE))
     if loss > 0.001:
         fails.append("loss %.4f%% > 0.1%%" % (100 * loss))
+    if fsync_bad:
+        fails.append("fsync settings at the end are not LOADTEST_FSYNC=%s: %s" % (fsync_mode, "; ".join(fsync_bad)))
     if card is not None and not card["pass"]:
         for k, v in card["fields"].items():
             if not v["ok"]:
@@ -534,8 +664,16 @@ def main():
              "n/a (not drained)" if rep["duplicates"] is None else rep["duplicates"]))
     L.append("sustained         %s rows/s into ClickHouse (steady window %s s)" % (
         rep["sustained_rows_per_s"], rep["steady_window_s"]))
-    L.append("consumer lag      max %s, avg %s (Prometheus kafka_consumergroup_lag, 15 s scrape)" % (
-        rep["lag_max"], rep["lag_avg"]))
+    L.append("consumer lag      max %s, avg %s, growing %s rows/s in the steady window (Prometheus "
+             "kafka_consumergroup_lag, 15 s scrape; over time: the timeline below; the figures to judge by are in the lines "
+             "\"window\"). The sink has no gauge for waiting claims: lag and the longest hold stand in for it" % (
+                 rep["lag_max"], rep["lag_avg"], rep["lag_growth_prometheus"]))
+    for line in window.text(win) if win else ["n/a: %s" % (points_error or "the run was too short for two points")]:
+        L.append("window            " + line)
+    tr = rep["sink_trouble"]
+    L.append("sink trouble      errors %s; longest hold %s s %s (sampled every %g s, shorter ones are missed); heals %s" % (
+        tr["errors_by_class"] or 0, tr["blocked_max_s"], tr["blocked_max_s_by_reason"] or "", SAMPLE_S,
+        tr["heals_by_result"] or 0))
     tq = rep["time_to_queryable_s"]
     L.append("time-to-queryable p50 %s s, p99 %s s, max %s s (now - newest time_received, while producing)"
              % (tq["p50"], tq["p99"], tq["max"]))
@@ -545,8 +683,34 @@ def main():
     L.append("connect image    " + "; ".join("%s %s" % (c["image_ref"], c["image_id"][:19]) for c in connect_containers))
     L.append("memory.peak     " + "  ".join("%s %.0f MiB" % (k, v / 1048576.0) for k, v in sorted(mem_peak.items())
                                               if k.split("-")[0] in ("connect", "clickhouse", "kafka")))
-    L.append("host load 1m    start %s, end %s; containers up at start: %s" % (
-        load_start, load_end, ", ".join("%s x%d" % kv for kv in sorted(others.items()))))
+    L.append("host load 1m    start %s, end %s, steady window avg %s max %s; containers up at start: %s" % (
+        load_start, load_end, rep["host_load_1m"]["steady_avg"], rep["host_load_1m"]["steady_max"], ", ".join("%s x%d" % kv for kv in sorted(others.items()))))
+    L.append("disk              %s %s (%s, write cache: %s), %s on %s, %s, %s GB free at start" % (
+        disk["device"], disk["model"], disk["source"], disk["write_cache"], disk["fstype"], disk["docker_root"],
+        disk["storage_driver"], disk["free_gb"]))
+    L.append("fsync             LOADTEST_FSYNC=%s: %s; %d replicas, read back before and after: %s" % (
+        fsync_mode, fsync.text(fsync_start), len(fsync.REPLICAS), "ok" if not fsync_bad else "DIFFERENT"))
+    ins = (exact or {}).get("inserts")
+    if ins:
+        lt, pi = ins["latency_ms"], ins["per_insert"]
+        L.append("sink INSERTs      %d (failed %d, sent again %d, secondary %d), running at once avg %s max %s, %s rows each; "
+                 "ms p50 %s p95 %s p99 %s max %s" % (
+            ins["n"], ins["failed"], ins["sent_again"], ins["secondary"], ins["running"]["avg"], ins["running"]["max"], ins["rows_per_insert"], lt["p50"], lt["p95"], lt["p99"], lt["max"]))
+        L.append("syncs per INSERT  files %s (%s us), directories %s (%s us) (query_log; the times add up over threads)" % (
+            pi["FileSync"], pi["FileSyncElapsedMicroseconds"], pi["DirectorySync"], pi["DirectorySyncElapsedMicroseconds"]))
+        v = ins["views"]
+        L.append("views             parallel_view_processing as sanzu_ingest %s, sent with INSERTs: %s (recorded, not changed); the six "
+                 "part writes of an INSERT, medians of %d (%d others left out): %s at once at most, %s %% of the write time overlaps, "
+                 "longest %s ms, sum %s ms, first start to last end %s ms" % (
+                     "/".join(pvp.values()), ", ".join(ins["parallel_view_processing_sent"]) or "never", v["inserts"], v["other_inserts"],
+                     v["writes_at_once_max"], v["overlap_pct"], v["longest_write_ms"], v["sum_of_writes_ms"],
+                     v["first_start_to_last_end_ms"]))
+        for k, what in (("written_parts", "written"), ("fetched_parts", "fetched")):
+            p = ins[k]
+            L.append("syncs per part    %s: %d parts, files %s, directories %s (part_log, six tables; undercounts files, 0 = no sync)" % (
+                what, p["parts"], p["FileSync_per_part"], p["DirectorySync_per_part"]))
+    elif exact:
+        L.append("sink INSERTs      n/a: %s" % exact.get("inserts_error"))
     if exact:
         L.append("exact cpu        steady window %s s, %d rows: connect %s CPU-s/1M rows, clickhouse %s, keeper %s" % (
             exact["window_wall_s"], exact["rows"], exact["connect_cpu_s_per_1M_rows"],
@@ -556,6 +720,8 @@ def main():
             L.append("query_log %s rows %s; " % (r, x["query_log_rows"]) + "; ".join(
                 "%s/%s n=%s cpu=%ss" % (u["user"], u["query_kind"], u["n"], u["cpu_s"])
                 for u in x["by_user_kind"][:6]))
+    for line in kp_text.splitlines():
+        L.append("keeper            " + line)
     pp = rep["partitions"]
     L.append("partitions        %d/%d non-empty, min %d max %d mean %.1f, skew max/mean %s (K5)" % (
         pp["non_empty"], pp["count"], pp["min"], pp["max"], pp["mean"], pp["skew_max_over_mean"]))

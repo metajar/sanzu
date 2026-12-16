@@ -135,6 +135,7 @@ t.eq(sorted(str(tg) for sc in dig(docker_jobs, "clickhouse-rollup-reconcile", "s
 prov = dig(t.one(docs, "PodMonitor", "sanzu-clickhouse"), "spec", "podMetricsEndpoints", 4, default={})
 t.eq(prov.get("params"), dig(docker_jobs, "clickhouse-provenance", "params"), "[ha] clickhouse-provenance query = Docker's")
 t.ok("sanzu.provenance_check" in str(prov.get("params")), "[ha] clickhouse-provenance reads sanzu.provenance_check")
+t.ok("sanzu.provenance_cross_shard" in str(prov.get("params")), "[ha] clickhouse-provenance reads sanzu.provenance_cross_shard")
 t.eq((prov.get("port"), prov.get("scheme")), ("https", "https"), "[ha] clickhouse-provenance over HTTPS")
 t.eq((dig(prov, "basicAuth", "username", "name"), dig(prov, "basicAuth", "password", "key")),
      ("sanzu-clickhouse-metrics-user", "metrics-password"), "[ha] clickhouse-provenance as sanzu_metrics")

@@ -87,6 +87,8 @@ clickhouse:
   # the chart refuses others). The migrations use the operator's {cluster} macro, so any valid
   # name works on a new install. Renaming an existing one is not supported.
   cluster: sanzu
+  # Never lower it: the rows of a removed shard are gone from all queries, and nothing moves them.
+  # To raise it, follow docs/operations-runbook.md, "Changing the shard layout" (Connect to 0 first).
   shardsCount: 1
   replicasCount: 2
   # Data volume of each replica: everything but the raw flows older than 3 days (see coldStorage).
@@ -125,7 +127,12 @@ clickhouse:
       storageClass: ""
     resources:
       requests: {cpu: 250m, memory: 512Mi}
-      limits: {memory: 1Gi}
+      # 3Gi covers the baseline (4.8 INSERT/s per shard) up to 4 shards and the one-shard worst case. Keeper 26.8
+      # refuses requests (the INSERT fails, nothing is stored twice) at 0.9 x this limit, comparing its RSS, so
+      # required limit = (records x 500 B + base RSS 0.2 GiB + log caches up to 1.49 GiB) / 0.9, with
+      # records = min(250000, INSERT/s per shard x 3600) x 6 tables x shards. Worst case (over 69 INSERT/s per
+      # shard for an hour): 2 shards need 4Gi, 4 shards need 6Gi. deploy/helm/README.md, Memory, has the table.
+      limits: {memory: 3Gi}
     # Keeper Prometheus endpoint (/metrics).
     metricsPort: 7000
   # Users. Passwords come from existingSecret (keys admin-password, ingest-password,
@@ -168,6 +175,8 @@ clickhouse:
     maxEntrySizeInRows: 1000000
   # system.query_log / query_thread_log / query_views_log keep the text of every query (the IPs a
   # user searched for): keep them as long as raw flows (sanzu.flows TTL, PRD X3).
+  # At least 5: after a start the exactly-once sink reads up to 108 h back which units earlier
+  # INSERTs used.
   queryLogTTLDays: 15
   # Every other system log (text_log, metric_log, asynchronous_metric_log, part_log, trace_log,
   # processors_profile_log, ... all that ClickHouse 26.8 enables) expires after this many days.
@@ -365,12 +374,16 @@ connect:
   sink:
     # Rows per INSERT (exactly-once).
     maxRows: 50000
-    # How long a block that may have reached ClickHouse is re-sent identically before the sink looks it
-    # up under a new token.
+    # How long an INSERT whose outcome is unknown (timeout, lost reply) is re-sent identically, same token
+    # and rows, before the sink looks its rows up again.
     identicalRetryTimeout: 10m
-    # How long a block waits for a stored part that is not visible yet (a replica that is down).
+    # When a claim waiting for a replica or a part it cannot read (a replica down, parts still being
+    # fetched) logs its ERROR naming them. It is no timeout: an exactly-once claim never goes on by
+    # guessing; it waits until the replica is back or dropped (SYSTEM DROP REPLICA), or, before its first
+    # INSERT, until Keeper shows that nothing committed is unread. Kafka retention bounds the wait.
     visibilityTimeout: 60m
-    # Quiet time before a part counts as gone and the block is sent under a new token.
+    # Quiet time before an index whose INSERT was deduplicated without rows (a deduplication record whose
+    # part is gone) counts as used, and the claim takes the next index.
     settle: 10s
     # Rows held in memory by blocks waiting for their turn or for ClickHouse: -1 = derived (40 % of the Go
     # memory limit / 3 KB per held row), 0 = no bound, else the number of rows.

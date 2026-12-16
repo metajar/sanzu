@@ -20,7 +20,8 @@ hosts finish; any host failing makes it fail, and the Job exits non-zero.
     1. pick the backup (<s3Endpoint><yyyymmddThhmmssZ>/)   2. schema exists, same number of shards
     3. Connect to 0, no DLQ replay                         4. TRUNCATE both tables, RESTORE
     5. rebuild the hours since the backup from raw (docs/rollups.md)
-    6. clickhouse/verify_rollups.sh                        7. start Connect
+    6. clickhouse/verify_rollups.sh                        7. clickhouse/raise_generation.sh
+    8. start Connect                                       9. check the hours around the stop
   To VERIFY a backup without touching these tables, restore into a scratch database: RESTORE ... AS
   fails with REPLICA_ALREADY_EXISTS because the backup keeps the Keeper paths, so create the scratch
   tables with their own Keeper path first and RESTORE ... AS scratch.<t> ... SETTINGS

@@ -163,8 +163,13 @@ def remove_container(name):
     subprocess.run(["docker", "rm", "-f", name], capture_output=True)
 
 
+BEFORE_RECREATE = []  # hooks called while the outgoing Connect container (and its log) still exists
+
+
 def set_mode(run, compose, mode, env=None):
     """Recreate the stack's Connect in `mode` (exactly-once | at-least-once)."""
+    for hook in BEFORE_RECREATE:
+        hook()
     e = dict(env or {}, SANZU_DELIVERY=mode)
     run(["env"] + ["%s=%s" % kv for kv in e.items()] + compose +
         ["up", "-d", "--no-deps", "--force-recreate", "connect"], timeout=300)
@@ -209,8 +214,8 @@ class Meter:
     count; it was, in group-reset: already_stored short by the 520 the process before had counted). A
     counter missing from a scrape that succeeded is forgotten too: only a new process drops one. What a process counted in the last
     second before a SIGKILL is lost, so every total is a lower bound. The data checks (missing,
-    duplicates, rollups) never depend on these counters; the counter assertions (unverified_blocks = 0,
-    rollups_unverified = 0) can only miss an event in that last second. Gauges
+    duplicates, rollups) never depend on these counters; the counter assertion (rollups_unverified = 0)
+    can only miss an event in that last second. Gauges
     (partition_blocked_seconds) keep their maximum per label set."""
 
     def __init__(self, interval=1.0):
@@ -220,6 +225,7 @@ class Meter:
         self.started = {}  # source -> process_start_time_seconds of the process last scraped
         self.restarts = {}  # source -> new processes seen
         self.total = {}  # key -> accumulated counter increase
+        self.log = []  # (time, source, key, increase) of the counters of rollups: see increases()
         self.gauge_max = {}  # key -> max seen
         self.lock = threading.Lock()
         self.stop = threading.Event()
@@ -267,11 +273,26 @@ class Meter:
                     self.last[name, key] = v
                     if inc:
                         self.total[key] = self.total.get(key, 0.0) + inc
+                        if key.startswith("sanzu_sink_rollups_"):
+                            self.log.append((time.time(), name, key, inc))
 
     def snapshot(self):
         self.scrape()
         with self.lock:
             return dict(self.total), dict(self.gauge_max)
+
+    def increases(self, names):
+        """[(time, source, counter without labels, increase)] of these counters since the meter began, to the second."""
+        self.scrape()
+        with self.lock:
+            return [(t, s, k.partition("{")[0], n) for t, s, k, n in self.log if k.partition("{")[0] in names]
+
+    def begin_fault(self):
+        """The counters so far; the gauge maxima start again, so that a hold is reported by its own fault only."""
+        self.scrape()
+        with self.lock:
+            self.gauge_max.clear()
+            return dict(self.total)
 
     def close(self):
         self.stop.set()
@@ -284,18 +305,95 @@ def summarize(total, gauge_max):
         "already_stored": int(metric_sum(total, "sanzu_sink_rows_total", result="already_stored")),
         "dlq": int(metric_sum(total, "sanzu_sink_rows_total", result="dlq")),
         "claims_lost": int(metric_sum(total, "sanzu_sink_claims_lost_total")),
-        "unverified_blocks": int(metric_sum(total, "sanzu_sink_unverified_blocks_total")),
+        "foreign_offsets": int(metric_sum(total, "sanzu_sink_foreign_offsets_total")),
         "rollups_unverified": int(metric_sum(total, "sanzu_sink_rollups_unverified_total")),
+        "rollups_unchecked": int(metric_sum(total, "sanzu_sink_rollups_unchecked_total")),
         "detail_lookups": int(metric_sum(total, "sanzu_sink_detail_lookups_total")),
         "inserts": int(metric_sum(total, "sanzu_sink_inserts_total")),
         "settles": int(metric_sum(total, "sanzu_sink_settles_total")),
         "rollup_heals": {k.split('result="')[1].rstrip('"}'): int(v) for k, v in total.items()
                          if k.startswith("sanzu_sink_rollup_heals_total") and 'result="' in k},
+        "blocked_max_s": {k.split('reason="')[1].split('"')[0]: int(max(
+            v for j, v in gauge_max.items() if k.split('reason="')[1].split('"')[0] == j.partition('reason="')[2].split('"')[0]))
+            for k in gauge_max if 'reason="' in k},
         "blocked_visibility_max_s": int(max([v for k, v in gauge_max.items() if 'reason="visibility"' in k] or [0])),
         "blocked_predecessor_max_s": int(max([v for k, v in gauge_max.items() if 'reason="predecessor"' in k] or [0])),
         "errors": {k.split('class="')[1].rstrip('"}'): int(v) for k, v in total.items()
                    if k.startswith("sanzu_sink_errors_total")},
     }
+
+
+class DrainJudge:
+    """Is a wait for the sink to commit past the records (next_offset: {partition: offset}) still getting
+    somewhere? Fed one sample at a time: the time, the committed offsets read ({} when the read failed) and the
+    sink's INSERTs and detail lookups counted so far, over all Connects. Progress is a committed offset of a
+    partition still behind advancing, or a counter going up. A counter going down (a restarted Connect counts
+    from 0) is not progress; what it counts from there on is."""
+
+    def __init__(self, next_offset, no_progress_s, max_s):
+        self.next_offset, self.no_progress_s, self.max_s = next_offset, no_progress_s, max_s
+        self.committed = {}
+        self.counts = self.start = self.moved = None
+
+    def behind(self):
+        return sorted(p for p, n in self.next_offset.items() if self.committed.get(p, 0) < n)
+
+    def sample(self, t, committed, inserts, lookups):
+        """("ok" | "waiting" | "fail", why it failed)."""
+        if self.start is None:
+            self.start = self.moved = t
+        progress = any(committed.get(p, 0) > self.committed.get(p, 0) for p in self.behind())
+        if self.counts is not None:
+            progress = progress or inserts > self.counts[0] or lookups > self.counts[1]
+        self.counts = (inserts, lookups)
+        for p, o in committed.items():
+            self.committed[p] = max(o, self.committed.get(p, 0))
+        if not self.behind():
+            return "ok", None
+        if progress:
+            self.moved = t
+        if t - self.moved >= self.no_progress_s:
+            return "fail", ("no progress for %d s (no committed offset advanced, no INSERT or detail lookup counted)"
+                            % (t - self.moved))
+        if t - self.start >= self.max_s:
+            return "fail", "still behind at the %d s cap (DRAIN_MAX_S), though still making progress" % self.max_s
+        return "waiting", None
+
+
+def _selftest_drain():
+    """DrainJudge: it must still fail when the sink truly stalls."""
+    def judge(samples):
+        """samples(t) -> (committed, inserts, lookups), every 2 s: (state, why, t) of the first verdict."""
+        j = DrainJudge({0: 100, 1: 100}, no_progress_s=120, max_s=900)
+        for t in range(0, 2000, 2):
+            state, why = j.sample(t, *samples(t))
+            if state != "waiting":
+                return state, why, t
+        raise AssertionError("no verdict")
+
+    # (a) counters and offsets frozen
+    got = judge(lambda t: ({0: 100, 1: 10}, 50, 50))
+    assert got[0] == "fail" and got[1].startswith("no progress") and got[2] == 120, got
+    # (b) counters advancing (an INSERT retried for ever), offsets frozen: the cap
+    got = judge(lambda t: ({0: 100, 1: 10}, t, 50))
+    assert got[0] == "fail" and "cap" in got[1] and got[2] == 900, got
+    # (c) slow steady progress beyond 180 s, by each signal alone, then done
+    for samples in (lambda t: ({0: 100, 1: 100 if t >= 600 else 10 + t // 100}, 50, 50),
+                    lambda t: ({0: 100, 1: 100 if t >= 600 else 10}, t // 60, 50),
+                    lambda t: ({0: 100, 1: 100 if t >= 600 else 10}, 50, t // 60)):
+        got = judge(samples)
+        assert got == ("ok", None, 600), got
+    # a partition that is already done does not count, a failed offset read is not progress
+    got = judge(lambda t: ({0: 100 + t, 1: 10} if t < 60 else {}, 50, 50))
+    assert got[0] == "fail" and got[2] == 120, got
+    # (d) a restart takes the counters down: not progress (nothing since t = 0) ...
+    got = judge(lambda t: ({0: 100, 1: 10}, 500 if t < 100 else 0, 500 if t < 100 else 0))
+    assert got[0] == "fail" and got[2] == 120, got
+    # ... nor does it hide the new process's work, or offsets that move
+    got = judge(lambda t: ({0: 100, 1: 10}, 500 if t < 100 else min(t - 100, 100), 0))
+    assert got[0] == "fail" and got[2] == 320, got  # last increase at t = 200
+    got = judge(lambda t: ({0: 100, 1: 100 if t >= 400 else 10 + t // 50}, 500 if t < 100 else 0, 0))
+    assert got == ("ok", None, 400), got
 
 
 def _selftest():
@@ -341,7 +439,14 @@ def _selftest():
     m3.sources["connect"] = lambda: feed[-1]
     feed.append(text(3, already=150))
     assert total(m3, "already_stored") == 150
+    # a hold belongs to the fault it happened in; the counters go on
+    feed.append(text(3, already=150) + '\nsanzu_sink_partition_blocked_seconds{partition="1",reason="visibility"} 220')
+    assert summarize(*m3.snapshot())["blocked_visibility_max_s"] == 220
+    feed.append(text(3, already=160) + '\nsanzu_sink_partition_blocked_seconds{partition="1",reason="visibility"} 0')
+    before = m3.begin_fault()
+    assert summarize(*m3.snapshot())["blocked_visibility_max_s"] == 0 and total(m3, "already_stored") == 160, before
     _selftest_toxi()
+    _selftest_drain()
     print("eo_lib: selftest OK")
 
 

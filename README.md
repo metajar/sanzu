@@ -146,10 +146,12 @@ There are two sets of alerts, and thresholds in both are starting points. The [o
 | `SanzuExporterClusterAddress` | flows recorded with an exporter address inside `monitoring.clusterCIDRs` (a pod or service address: NAT in front of goflow2, so per-exporter data is misattributed), for 5 m (critical). Helm only; needs `monitoring.clusterCIDRs`. |
 | `SanzuRollupMismatch` | on a replica, a closed hour of `flows_1m`, `flows_5m` or `flows_1h` differs from the raw flows in flows, bytes or packets, the same in the two newest checks, for 5 m. Repair: [docs/rollups.md](docs/rollups.md#rebuild-a-rollup-from-raw) |
 | `SanzuRollupReconcileStale` | a replica has written no reconciliation check for over 1 h, for 5 m |
-| `SanzuSinkPartitionBlocked` | **exactly-once mode.** The sink holds one `flows-raw` partition back for > 2 m (critical after 15 m); the `reason` label says why ([runbook](docs/operations-runbook.md#sanzusinkpartitionblocked)) |
-| `SanzuSinkUnverified` | **exactly-once mode.** The sink inserted a block it could not prove was not stored (`kind="blocks"`), or could not confirm the rollups of an INSERT (`kind="rollups"`), in the last 30 m |
+| `SanzuSinkPartitionBlocked` | **exactly-once mode.** The sink holds one `flows-raw` partition back for > 2 m (critical after 15 m); the `reason` label says why. `visibility` can hold with no timeout (act within Kafka's 48 h): WARN `claim is waiting` from about 30 s, ERROR `claim holding past the visibility timeout` at 60 m ([runbook](docs/operations-runbook.md#sanzusinkpartitionblocked)) |
+| `SanzuSinkUnverified` | **exactly-once mode.** The sink could not confirm the rollups of an INSERT in the last 30 m |
+| `SanzuSinkRollupsUnchecked` | **exactly-once mode.** In the last 30 m the server logs could not tell whether the rollups of an INSERT hold the same rows as raw: not known, not wrong ([runbook](docs/operations-runbook.md#sanzusinkrollupsunchecked)) |
 | `SanzuSinkConfigError` | **exactly-once mode.** The ClickHouse sink got a configuration-class error (grant, table, credentials) |
 | `SanzuSinkForeignOffsets` | **exactly-once mode.** In the last 15 m the sink found a block's `flows-raw` partition and offset already held by another row in `sanzu.flows` ([runbook](docs/operations-runbook.md#sanzusinkforeignoffsets)) |
+| `SanzuSinkDedupWindowShort` | **exactly-once mode.** The deduplication count window of a table spans under 32 min (critical: 16) at the INSERT rate the sink measured; below 16 min it counts instead of re-sending ([runbook](docs/operations-runbook.md#sanzusinkdedupwindowshort)) |
 | `SanzuProvenanceDuplicates` | A replica's raw table holds a row beyond the first for one `flows-raw` record in the closed hours of the last 3 days, for 5 m |
 | `SanzuProvenanceCheckStale` | A replica has recorded no provenance duplicate check for over 1 h |
 

@@ -40,12 +40,22 @@ test: ## Unit-level checks that need no running stack
 	python3 tests/eo_lib.py --selftest
 	python3 tests/connect_watch_selftest.py
 	python3 -I tests/k8s/selftest.py
+	python3 tests/insert_faults_selftest.py
+	python3 tests/insert_overlaps_selftest.py
+	python3 tests/alert_watch_selftest.py
 	tests/loadtest_static.sh
 	cd enrichers/build/connect && go test -count=1 ./golden/ ./flow/
+	tests/connect_patches.sh
 	cd enrichers/build/bento && go test -count=1 -run TestBentoForms ./flow/
 	tests/site_check.sh
+	tests/doc_markers.sh --selftest
+	tests/doc_markers.sh
 	python3 tests/provenance.py --static
 	tests/migrations_mv_alter.sh
+	tests/sink_generation.sh static
+	tests/verify_rollups.sh static
+	tests/replay_offsets.sh static
+	tests/rebuild_tables.sh static
 	python3 tests/retention_static.py
 	python3 tests/query_lanes_static.py
 	python3 tests/enrich_metric_labels.py
@@ -111,7 +121,7 @@ dlq-replay: ## Inspect/re-send flows-dlq on the running stack, e.g. ARGS="--dry-
 	docker run --rm --network "$(or $(shell sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null),docker)_default" \
 		-e SANZU_DELIVERY -e CLICKHOUSE_URLS -e CLICKHOUSE_USER -e CLICKHOUSE_PASSWORD -v "$(CURDIR)/connect:/connect:ro" --entrypoint sh sanzu-connect:$(SANZU_VERSION) /connect/dlq/replay.sh $(ARGS)
 
-.PHONY: test-eo-faults test-eo-2shard
+.PHONY: test-eo-faults test-eo-2shard test-eo-shard-down test-handover-load
 test-insert-faults: up ## Start the stack, then the at-least-once control of the fault matrix: nothing missing, rollups = raw, duplicates reported (~6 min; docs/benchmarks/insert-faults.md)
 	SANZU_DELIVERY=at-least-once python3 tests/insert_faults.py
 
@@ -124,11 +134,34 @@ test-eo-2shard: ## Recreate the stack as 2 shards x 2 replicas, run retry-block,
 	SANZU_SHARDS=2 SANZU_DELIVERY=exactly-once FAULTS="retry-block connect-kill rebalance-stall group-reset" python3 tests/insert_faults.py; rc=$$?; \
 		$(COMPOSE) -f deploy/docker/compose.2shard.yaml down -v; exit $$rc
 
+test-eo-shard-down: ## Recreate the stack as 2 shards x 2 replicas, stop shard 2 for longer than the deduplication records live (SHARD_DOWN_S, default 65 min), then remove it (~1.5 h)
+	$(COMPOSE) down -v
+	$(COMPOSE) -f deploy/docker/compose.2shard.yaml up -d --wait --build
+	SANZU_SHARDS=2 SANZU_DELIVERY=exactly-once FAULTS=shard-down python3 tests/insert_faults.py; rc=$$?; \
+		$(COMPOSE) -f deploy/docker/compose.2shard.yaml down -v; exit $$rc
+
+test-handover-load: ## Recreate the stack, 8000 rows/s with a second Connect that keeps joining and leaving, count tokens two Connects used; once per HANDOVER_FSYNC value (default "0 1", about 30 min each), then remove it
+	rc=0; for m in $${HANDOVER_FSYNC:-0 1}; do \
+		$(COMPOSE) down -v --remove-orphans && $(COMPOSE) up -d --wait --build && LOADTEST_FSYNC=$$m python3 tests/handover_load.py || rc=1; \
+	done; $(COMPOSE) down -v --remove-orphans; exit $$rc
+
 test-provenance: up ## Start the stack, then check every stored flow names its flows-raw record and the provenance audit finds injected duplicates and gaps (leaves it running)
 	python3 tests/provenance.py
 
-test-exactly-once-schema: up ## Start the stack, then check the exactly-once schema: prov_bm projection, dedup window, sharding key, scheduled provenance duplicate check and its alert (leaves it running)
+test-exactly-once-schema: up ## Start the stack, then check the exactly-once schema: prov_units projection, dedup window, sharding key, scheduled provenance duplicate check and its alert (leaves it running)
 	tests/exactly_once_schema.sh
+
+.PHONY: test-provenance-cross-shard
+test-provenance-cross-shard: ## The provenance check over all shards (migration 0220) on three servers in one throwaway container (SLOW=1: also lagging replicas, +6 min)
+	tests/provenance_cross_shard.sh
+
+.PHONY: test-sink-generation
+test-sink-generation: up ## Start the stack, then check sanzu.sink_generation and clickhouse/raise_generation.sh: refusals, raise, a replica that does not follow (stops and restarts Connect; leaves the stack running)
+	tests/sink_generation.sh live
+
+.PHONY: test-verify-rollups
+test-verify-rollups: up ## Start the stack, then check clickhouse/verify_rollups.sh: equal rows, one planted difference per kind of table, a replica down (leaves the stack running)
+	tests/verify_rollups.sh live
 
 audit-provenance: ## Provenance audit of the running Docker stack: duplicate rows and missing flows-raw offsets, e.g. ARGS="--from 2026-12-07T00:00:00Z --to 2026-12-08T00:00:00Z" (docs/schema.md#audit)
 	python3 clickhouse/audit/provenance.py --docker $(ARGS)

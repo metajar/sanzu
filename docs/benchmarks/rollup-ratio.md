@@ -573,7 +573,7 @@ tiny domain) and a prefix-talkers rollup both need numbers from a real network.
 > percent, not by orders of magnitude, on high-cardinality traffic with uncorrelated dimensions. They
 > still make long-range dashboards fast, because they drop the address and port columns and the 15-day
 > limit, but plan their disk space as a copy of the raw table per tier, not as a small fraction of it
-> ([storage.md](benchmarks/storage.md) gives bytes per flow and the sizing formula).
+> ([storage.md](storage.md) gives bytes per flow and the sizing formula).
 >
 > Adding a column to the key multiplies the rows by the factor in the per-dimension table of the study:
 > a column that is a function of the current key (all NetBox and customer enricher outputs of the bench

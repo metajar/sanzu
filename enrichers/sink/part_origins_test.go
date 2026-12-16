@@ -1,12 +1,15 @@
 package sink
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -40,13 +43,39 @@ type partLogCH struct {
 	hosts     []string // nil: PartOrigins gets no shard hosts
 	queries   []string
 
-	since        time.Duration    // elapsed since the sink first saw the parts, as the heal passes it
-	youngAge     map[string]int64 // when set: young = the records younger (seconds) than the period the query asks for
-	eventAge     map[string]int64 // part name -> age of its part_log events (s); older than the query's window: not returned
-	blocksOldest int64            // age of the oldest legacy /blocks record; the query must not let it vouch for coverage
+	since        time.Duration     // elapsed since the sink first saw the parts, as the heal passes it
+	youngAge     map[string]int64  // when set: young = the records younger (seconds) than the period the query asks for
+	eventAge     map[string]int64  // part name -> age of its part_log events (s); older than the query's window: not returned
+	blocksOldest int64             // age of the oldest legacy /blocks record; the query must not let it vouch for coverage
+	edgeAge      int64             // age (s) of the count window's oldest kept record (0: fewer records than the window: -1)
+	why          string            // the last run's incomplete reason
+	noToken      map[string]bool   // query ids query_log has no row for
+	tokenOf      map[string]string // the token of a query id (default: one made of the id)
+
+	unlogged []string // the last run: young parts of one INSERT without a creating event
+
+	rollups []string            // RollupTables
+	targets []string            // view targets, as system.tables shows them (db.table)
+	pushes  []viewPush          // part_log of the rollup tables
+	tokenQ  map[string][]tokenQ // per token: the INSERTs that carried it, by query_log
 }
 
-func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
+// viewPush: a NewPart row of a rollup table (error 0: the part was created; 389: dropped as a duplicate).
+type viewPush struct {
+	qid, table string
+	error      int
+}
+
+type tokenQ struct{ qid, typ string }
+
+// shows: a part_log row with this error passes the query's filter.
+func shows(q string, err any) bool {
+	n, _ := err.(int)
+	return n == 0 || !strings.Contains(q, "error = 0")
+}
+
+// ask: the answer of the real PartOrigins.
+func (f *partLogCH) ask(t *testing.T, names []string) ([]PartOrigin, string) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -57,9 +86,30 @@ func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
 			w.Write(append(b, '\n'))
 		}
 		switch {
+		case strings.Contains(q, "create_table_query"):
+			for _, t := range f.targets {
+				write(map[string]any{"target": t})
+			}
+		case strings.Contains(q, "system.part_log") && !strings.Contains(q, "merged_from"):
+			for _, p := range f.pushes {
+				if shows(q, p.error) && strings.Contains(q, "'"+p.qid+"'") {
+					write(map[string]any{"query_id": p.qid, "table": p.table})
+				}
+			}
+		case strings.Contains(q, "system.query_log") && strings.Contains(q, "Settings['insert_deduplication_token'] IN ("):
+			for tok, qs := range f.tokenQ {
+				for _, x := range qs {
+					if strings.Contains(q, "'"+tok+"'") && (x.typ == "QueryFinish" || !strings.Contains(q, "type = 'QueryFinish'")) {
+						write(map[string]any{"query_id": x.qid, "tok": tok})
+					}
+				}
+			}
 		case strings.Contains(q, "system.part_log") && strings.Contains(q, "merged_from"):
 			win := sqlInt(windowRe, q)
 			for _, e := range f.events {
+				if !shows(q, e["error"]) || strings.Contains(q, "hostName() IN (") && !strings.Contains(q, "'"+e["h"].(string)+"'") {
+					continue
+				}
 				if age, ok := f.eventAge[e["part_name"].(string)]; ok && win >= 0 && age > win {
 					continue // a part_log event the query's window does not reach
 				}
@@ -89,24 +139,45 @@ func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
 			if !strings.Contains(q, "maxIf(dateDiff('second', ctime, now()), path = '"+f.zkPath+"/deduplication_hashes')") && f.blocksOldest > oldest {
 				oldest = f.blocksOldest
 			}
-			write(map[string]any{"n": f.n, "oldest": oldest, "young": y})
+			edge := int64(-1)
+			if f.edgeAge > 0 {
+				edge = f.edgeAge
+			}
+			write(map[string]any{"n": f.n, "oldest": oldest, "edge": edge, "young": y})
 		case strings.Contains(q, "system.query_log") && strings.Contains(q, "initial_query_id"):
 			for _, e := range f.events {
-				if id, _ := e["query_id"].(string); id != "" && e["event_type"] == "NewPart" {
-					write(map[string]string{"query_id": id, "initial_query_id": id, "tok": "flows-raw:3:" + id + ":1:s1"})
+				if id, _ := e["query_id"].(string); id != "" && e["event_type"] == "NewPart" && !f.noToken[id] {
+					write(map[string]string{"query_id": id, "initial_query_id": id, "tok": cmp.Or(f.tokenOf[id], "flows-raw:3:"+id+":1:s1")})
 				}
 			}
 		}
 	}))
 	defer srv.Close()
-	b, err := NewHTTPBackend(HTTPConfig{URLs: []string{srv.URL}, User: "u", Database: "d", Table: "t", LocalTable: "t_local", Cluster: "c", MinDedupSeconds: 1200})
+	b, err := NewHTTPBackend(HTTPConfig{URLs: []string{srv.URL}, User: "u", Database: "d", Table: "t", LocalTable: "t_local", Cluster: "c", MinDedupSeconds: 1200, RollupTables: f.rollups})
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, complete, err := b.PartOrigins(context.Background(), 20261210, names, f.hosts, f.since)
+	o, why, err := b.PartOrigins(context.Background(), 20261210, names, f.hosts, f.since)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return o, why
+}
+
+func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
+	t.Helper()
+	o, why := f.ask(t, names)
+	f.why = why
+	complete := why == ""
+	f.unlogged = nil
+	o = slices.DeleteFunc(o, func(x PartOrigin) bool {
+		if x.Unlogged != "" {
+			f.unlogged = append(f.unlogged, x.Part)
+			f.why += x.Unlogged
+			complete = false // not known: the heal has to judge it
+		}
+		return x.Unlogged != ""
+	})
 	return o, complete
 }
 
@@ -228,6 +299,60 @@ func TestProvablyOldPartsAreSkipped(t *testing.T) {
 	}
 }
 
+// Count eviction: when the count window's oldest kept record (its window-th newest) is inside the period,
+// records the period needs may have been evicted by count: an old-looking part is not provably old.
+func TestProvablyOldCountEdge(t *testing.T) {
+	for _, tc := range []struct {
+		edge     int64
+		complete bool
+	}{{0, true}, {3000, true}, {300, false}} {
+		f := keeper(nil)
+		f.edgeAge = tc.edge
+		if _, complete := f.run(t, []string{"20261210_1_1_0"}); complete != tc.complete {
+			t.Errorf("count edge %d s old: complete %v, want %v", tc.edge, complete, tc.complete)
+		}
+	}
+}
+
+// An incomplete history says which branch made it so: the heal's no_log detail names it.
+func TestPartOriginsSaysWhyIncomplete(t *testing.T) {
+	many := []map[string]any{}
+	var from []string
+	for i := 1; i <= maxHealLeaves+1; i++ {
+		n := fmt.Sprintf("20261210_%d_%d_0", i, i)
+		many = append(many, ev("ch-01", n, "NewPart", fmt.Sprintf("q%d", i), 1))
+		from = append(from, n)
+	}
+	many = append(many, ev("ch-01", fmt.Sprintf("20261210_1_%d_1", maxHealLeaves+1), "MergeParts", "m", int64(maxHealLeaves+1), from...))
+	for _, tc := range []struct {
+		name, part string
+		f          *partLogCH
+		want       string
+	}{
+		{"records do not reach back", "20261210_1_1_0", &partLogCH{zkPath: "/z", n: 5, oldest: 100, hosts: shard1}, "source without event, keeper not covering: Keeper's oldest deduplication record is 100 s old"},
+		{"no records", "20261210_1_1_0", &partLogCH{zkPath: "/z", n: 0, oldest: 0, hosts: shard1}, "source without event, keeper not covering: Keeper holds no deduplication records"},
+		{"count edge inside the period", "20261210_1_1_0", func() *partLogCH { f := keeper(nil); f.edgeAge = 300; return f }(), "source without event, keeper not covering: the count window's oldest kept record is 300 s old"},
+		{"young overlap", "20261210_7_7_0", keeper(nil, "20261210_7_7_0"), "source without event, young-overlap: its blocks 7..7 overlap blocks 7..7"},
+		{"unparsable name", "garbage", keeper(nil), "source without event, unparsable"},
+		{"no shard hosts", "20261210_1_1_0", &partLogCH{zkPath: "/z", n: 500, oldest: 3600}, "source without event, hosts unknown"},
+		{"leaf without a token", "20261210_9_9_0", func() *partLogCH {
+			f := keeper([]map[string]any{ev("ch-01", "20261210_9_9_0", "NewPart", "q9", 10)})
+			f.noToken = map[string]bool{"q9": true}
+			return f
+		}(), "leaf without token: INSERT q9 (part 20261210_9_9_0) has no insert_deduplication_token"},
+		{"leaf cap", fmt.Sprintf("20261210_1_%d_1", maxHealLeaves+1), keeper(many), fmt.Sprintf("leaf cap: the merge history has more than %d INSERT parts", maxHealLeaves)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, complete := tc.f.run(t, []string{tc.part}); complete || !strings.Contains(tc.f.why, tc.want) {
+				t.Errorf("complete %v, why %q: want it to contain %q", complete, tc.f.why, tc.want)
+			}
+		})
+	}
+	if _, complete := keeper(nil).run(t, []string{"20261210_1_1_0"}); !complete {
+		t.Error("an old part with covering records: incomplete")
+	}
+}
+
 // The Keeper lookups read the claim's shard and table, the deduplication records of that partition, and
 // identical_retry_timeout (MinDedupSeconds/2 = 600 s) + 120 s.
 func TestKeeperQueries(t *testing.T) {
@@ -341,5 +466,62 @@ func TestKeeperReachFromDeduplicationHashesOnly(t *testing.T) {
 	// /blocks stays in the read for young records: they can only make a part count
 	if !strings.Contains(rec, "/blocks'") {
 		t.Errorf("young records are no longer read from /blocks:\n%s", rec)
+	}
+}
+
+// A dropped INSERT's part_log row (error 389) carries a part name that a real part gets later (seen on 26.8.55.16:
+// 20251215_2_2_0). It is no origin of that part.
+func TestADroppedInsertIsNoOrigin(t *testing.T) {
+	const name = "20261210_2_2_0"
+	dropped := ev("ch-01", name, "NewPart", "dropped", 16)
+	dropped["error"] = 389
+	for _, want := range []string{name, "20261210_0_3_1"} { // the part itself, and through a merge
+		f := keeper([]map[string]any{dropped, ev("ch-01", name, "NewPart", "stored", 21), ev("ch-01", "20261210_0_3_1", "MergeParts", "", 21, name)})
+		o, complete := f.run(t, []string{want})
+		if !complete || len(o) != 1 || o[0].Rows != 21 || o[0].Token != "flows-raw:3:stored:1:s1" {
+			t.Errorf("%s: complete %v, origins %+v; want the stored INSERT's 21 rows alone", want, complete, o)
+		}
+	}
+}
+
+// Pushed: every rollup's part was created, by whichever INSERT with the token, also by one that failed later. A
+// dropped push alone (389) does not show who created the part, nor that it was created.
+func TestRollupPartsMustHaveBeenCreated(t *testing.T) {
+	const tok = "flows-raw:3:a:1:s1"
+	for name, c := range map[string]struct {
+		pushes []viewPush
+		others []tokenQ
+		want   bool
+	}{
+		"created by the INSERT itself":   {[]viewPush{{"a", "r1", 0}, {"a", "r2", 0}}, nil, true},
+		"one dropped, creator not shown": {[]viewPush{{"a", "r1", 0}, {"a", "r2", 389}}, nil, false},
+		"one failed":                     {[]viewPush{{"a", "r1", 0}, {"a", "r2", 252}}, nil, false},
+		"created by its retry":           {[]viewPush{{"a", "r1", 0}, {"b", "r1", 389}, {"b", "r2", 0}}, []tokenQ{{"b", "QueryFinish"}}, true},
+		"created by a retry that failed": {[]viewPush{{"b", "r1", 0}, {"c", "r1", 389}, {"c", "r2", 0}}, []tokenQ{{"b", "ExceptionWhileProcessing"}, {"c", "QueryFinish"}}, true},
+	} {
+		f := keeper([]map[string]any{ev("ch-01", "20261210_5_5_0", "NewPart", "a", 10)})
+		f.rollups, f.pushes, f.tokenQ = []string{"r1", "r2"}, c.pushes, map[string][]tokenQ{tok: append(c.others, tokenQ{"a", "QueryFinish"})}
+		o, _ := f.run(t, []string{"20261210_5_5_0"})
+		if len(o) != 1 || o[0].MVOK != c.want {
+			t.Errorf("%s: %+v, want MVOK %v", name, o, c.want)
+		}
+	}
+}
+
+// A young part of one INSERT without an event is handed to the heal, which judges it by its rows. One that stands for
+// several INSERTs cannot be judged so: the history is incomplete.
+func TestYoungPartWithoutAnEventIsNamed(t *testing.T) {
+	f := keeper([]map[string]any{ev("ch-02", "20261210_1_2_1", "MergeParts", "", 60, "20261210_1_1_0", "20261210_2_2_0"), ev("ch-01", "20261210_2_2_0", "NewPart", "q2", 70)},
+		"20261210_1_1_0", "20261210_2_2_0")
+	o, _ := f.run(t, []string{"20261210_1_2_1"})
+	if len(f.unlogged) != 1 || f.unlogged[0] != "20261210_1_1_0" {
+		t.Errorf("unlogged %v, want 20261210_1_1_0", f.unlogged)
+	}
+	if p := origParts(o); len(p) != 1 || p[0] != "20261210_2_2_0" {
+		t.Errorf("origins %v, want the logged INSERT too", p)
+	}
+	f = keeper(nil, "20261210_1_2_1")
+	if _, complete := f.run(t, []string{"20261210_1_2_1"}); complete || len(f.unlogged) != 0 {
+		t.Errorf("a part of two INSERTs: complete %v, unlogged %v", complete, f.unlogged)
 	}
 }

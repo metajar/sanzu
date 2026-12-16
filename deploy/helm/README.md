@@ -39,6 +39,8 @@ Use `--timeout 20m` on install and upgrade. Do not upgrade with `--reuse-values`
 
 - **Upgrade**: the Job is a `pre-upgrade` hook. It finishes before Helm applies any upgraded resource, so new Connect pods never meet an old schema (0.1.0 ran it post-upgrade, and rows written to a column that did not exist yet went to `flows-dlq`). Migrations therefore run against the ClickHouse that is already deployed (old version and config) while the old Connect is still writing: they must be additive and backward compatible. A release that needs a newer ClickHouse for its migration has to upgrade ClickHouse first.
 - **First install**: the Job is a `post-install` hook, because ClickHouse does not exist before. It waits until every replica lists all `shardsCount` x `replicasCount` hosts. Connect may start before the tables exist; its inserts then fail with UNKNOWN_DATABASE (81) or UNKNOWN_TABLE (60), which are retried, not sent to `flows-dlq`.
+- **Changing the number of shards, or their weights (exactly-once, 0.2.0):** 
+  **Only for MORE shards: never lower `clickhouse.shardsCount`** (the rows of a removed shard are gone from all queries, and nothing here moves them; existing rows stay where they are). The steps, with every command, are in the runbook: [Changing the shard layout](../../docs/operations-runbook.md#changing-the-shard-layout). In short: stop Connect (autoscaling off, the default: `connect.replicas: 0` in the values; autoscaling on: leave it on and run `kubectl -n <ns> scale deploy/<release>-connect --replicas=0`, then check after every upgrade that the replica number is still 0; do not switch autoscaling during the procedure), `helm upgrade` with the new `clickhouse.shardsCount`, `helm upgrade` again (the migration Job runs before a new shard exists, so only the second run gives it its records), raise the generation and check it (`clickhouse/raise_generation.sh`), start Connect again (the normal `connect.replicas` and `helm upgrade`; with autoscaling on, `kubectl scale ... --replicas=<minReplicas>`), then check the rollups of the hours around the stop. Lag is no condition (shown in the simulator, not on real servers). Rows go to a shard by partition, offset and weights, and the tokens carry the number of shards, so writers with different layouts do not fence each other and rows can be stored twice. Adding or removing replicas needs none of this. A rolling restart across the change is not supported ([why](../../docs/delivery.md#residuals)). `sanzu.provenance_check` compares within one shard, so it does not see a row that is once on each of two shards. A second check, `sanzu.provenance_cross_shard` (migration 0220), compares all shards and raises `SanzuProvenanceDuplicates` with `kind="cross_shard"` when a record is stored on more than one shard.
 - **Adding shards or replicas**: on upgrade the Job only waits for the hosts already in the cluster. The new ones are created after it, and the Altinity operator copies the schema to them.
 - **Failed upgrade**: if ClickHouse is unreachable or a migration fails, the upgrade fails and no resource is changed (migrations already applied stay applied). Read `kubectl -n sanzu logs job/sanzu-clickhouse-migrate --all-containers`, fix the cause, run `helm upgrade` again. The Job gives up after `migrations.activeDeadlineSeconds` (1200).
 - **Failed first install**: before retrying with `helm upgrade`, wait until `kubectl -n sanzu get chi` shows `Completed`: the upgrade does not wait for replicas the cluster does not list yet.
@@ -112,7 +114,7 @@ Both modes run on the Sanzu build of Connect (`images.connect`); the chart refus
 
 | `connect.delivery` | Pipeline | Guarantee |
 |---|---|---|
-| `exactly-once` (default) | `connect/pipeline.yaml` | Raw holds each `flows-raw` record once across Connect restarts, rebalances and lost replies; rollups are exact except after an in-ClickHouse write failure (reconciled). |
+| `exactly-once` (default) | `connect/pipeline.yaml` | Raw holds each `flows-raw` record once across Connect restarts, rebalances and lost replies (not across a power loss or host crash of a ClickHouse server: [delivery.md](../../docs/delivery.md#residuals)); rollups are exact except after an in-ClickHouse write failure (reconciled). |
 | `at-least-once` | `connect/pipeline-at-least-once.yaml` (the 0.1.x pipeline) | A block ClickHouse stored but Connect did not commit is stored again. The fallback and the rollback. |
 
 Settings of exactly-once mode (ignored in at-least-once):
@@ -122,16 +124,16 @@ Settings of exactly-once mode (ignored in at-least-once):
 | `connect.blocks.count` | 1000 | The Kafka input cuts each partition into blocks of consecutive records, after this many records... |
 | `connect.blocks.period` | 5s | ...or this time. INSERT/s is at most active partitions / period: a short period costs ClickHouse parts and Keeper load, a long one adds up to that much latency before a row is queryable |
 | `connect.sink.maxRows` | 50000 | rows per INSERT (one INSERT is rows of one day) |
-| `connect.sink.identicalRetryTimeout` | 10m | how long a block that may have reached ClickHouse is re-sent identically before the sink looks it up under a new token. Giving up is counted (`sanzu_sink_rollups_unverified_total`) |
-| `connect.sink.visibilityTimeout` | 60m | how long a block waits for a stored part that is not visible on every replica (one is down). After it the sink proceeds and may store the block twice, counted (`sanzu_sink_unverified_blocks_total`) |
-| `connect.sink.settle` | 10s | quiet time before a part counts as gone and the block is sent under a new token |
+| `connect.sink.identicalRetryTimeout` | 10m | how long a block that may have reached ClickHouse is re-sent identically before the sink looks it up again and sends what is missing under the index that lookup gives. Giving up is counted (`sanzu_sink_rollups_unverified_total`) |
+| `connect.sink.visibilityTimeout` | 60m | how long a block waits for something it cannot see (a replica is down) before the sink logs an ERROR naming it. The hold has no timeout and continues after the ERROR; act within Kafka's 48 h retention ([runbook](../../docs/operations-runbook.md#sanzusinkpartitionblocked)) |
+| `connect.sink.settle` | 10s | quiet time before an OK with no visible rows is read as a token whose rows are gone and the block is sent under the next unit index |
 | `connect.blocks.fetchMaxBytes` | 8MiB | largest Kafka fetch per partition; bounds the records read ahead of the output |
 | `connect.sink.maxInFlightRows` | -1 | rows held in memory by blocks waiting for their turn or for ClickHouse. -1 = derived: 40 % of the Go memory limit / 3 KB per held row (so the memory bound follows the container limit); 0 = no bound; else that many rows |
 | `connect.sink.claimConcurrency` | 1 | blocks of a partition prepared in parallel (experimental; 1 = off) |
 | `connect.pipeline.checkpointLimit` | unset = 20000 | un-acked records per partition (exactly-once: at least `blocks.count`, and partitions x (ceil(`checkpointLimit` / `blocks.count`) + 1) at most 1024) |
 | `connect.pipeline.mode` | native | form of the hot path (env `CONNECT_PIPELINE`): `native` (the `sanzu_flow` processor: Connect CPU per stored row 67 against 464 CPU-µs for `bloblang`, 6.9x less, exactly-once at 8,000 flows/s on the Docker load-test stack, [connect-profile.md](../../docs/benchmarks/connect-profile.md)) or `bloblang` (the Bloblang mappings, needed only for a Bloblang processor of your own in the hot path). Same rows, metrics and DLQ records ([docs/enrichment.md](../../docs/enrichment.md#pipeline-forms)); a switch is a normal rolling update |
 
-The Connect pod's `terminationGracePeriodSeconds` is 60 s, above Connect's `shutdown_timeout` of 45 s, so a rolling update lets an INSERT of unknown outcome finish its identical retry; do not lower it. After a hard kill the next owner heals the rollups of such an INSERT (`sanzu_sink_rollup_heals_total`) when `system.part_log` and `system.query_log` are enabled and granted to `sanzu_ingest` (the chart's `chi.yaml` does both); otherwise it counts them. Start-up fails if `deduplicate_blocks_in_dependent_materialized_views` is not 1 or the deduplication window in seconds is below twice `connect.sink.identicalRetryTimeout`. A merged part heals exactly through `_block_number` (migration 0205); parts merged before it, or with deleted rows, are counted.
+The Connect pod's `terminationGracePeriodSeconds` is 60 s, above Connect's `shutdown_timeout` of 45 s, so a rolling update lets an INSERT of unknown outcome finish its identical retry; do not lower it. After a hard kill the next owner heals the rollups of such an INSERT (`sanzu_sink_rollup_heals_total`) when `system.part_log` and `system.query_log` are enabled and granted to `sanzu_ingest` (the chart's `chi.yaml` does both); otherwise it counts them. Start-up fails if the deduplication window in seconds is below twice `connect.sink.identicalRetryTimeout`, if the profile of `sanzu_ingest` forbids a setting that every INSERT carries, or if a server has no `system.query_log` or `system.part_log`. A merged part heals exactly through `_block_number` (migration 0205); parts merged before it, or with deleted rows, are counted.
 
 `connect.pipeline.inputBatchCount` and `inputBatchPeriod` are **removed** (`connect.blocks.*` replaces them): setting either fails the render. `values.yaml` is the authoritative list of defaults.
 
@@ -139,9 +141,9 @@ The render fails when:
 
 - `connect.pipeline.checkpointLimit` is below `connect.blocks.count` (a block could never be completed);
 - `kafka partitions x (ceil(checkpointLimit / blocks.count) + 1)` exceeds 1024, the number of blocks the output holds at once (24 partitions with the defaults: 24 x (20 + 1) = 504);
-- `kafka.topics.flowsRaw.retentionHours` + 6 h (one segment) + 24 h is not below the age from which the exactly-once output refuses rows: raw TTL - 48 h, at least 60 h. With the shipped 15-day TTL that age is 312 h, so `retentionHours` can be at most 281. Kafka would otherwise hold records that a late replay sends to `flows-dlq` instead of storing them. The chart reads the TTL from its migrations; it does not see a TTL you changed in ClickHouse yourself.
+- `kafka.topics.flowsRaw.retentionHours` + 6 h (one segment) + 24 h is not below the age from which the exactly-once output refuses rows: raw TTL - 48 h, at least 60 h. With the shipped 15-day TTL that age is 312 h, so `retentionHours` can be at most 281. Kafka would otherwise hold records that a late replay sends to `flows-dlq` instead of storing them. The chart reads the TTL from its migrations; it does not see a TTL you changed in ClickHouse yourself. Keep the raw TTL at 108 hours (4.5 days) or more: below that, expiring parts can hold a partition, and Connect warns at start-up.
 
-**Before any upgrade that changes the Connect image, the pipeline or the schema, and before a change of delivery mode in either direction: scale Connect to 0 first, then `helm upgrade`, then scale up** (`kubectl -n <ns> scale deploy/<release>-connect --replicas=0`; NOTES.txt prints it). **Do not switch the mode with a rolling update:** old and new pods would write the same partitions and can store rows twice. The rollback is `connect.delivery=at-least-once` with the same scale-to-0 first. Migrations 0203, 0204 and 0205 run in the pre-upgrade hook before the rollout, as the others do; the chart's ClickHouse settings and the `sanzu_ingest` grants the sink needs are in the same release.
+**Before any upgrade that changes the Connect image, the pipeline or the schema, and before a change of delivery mode in either direction: first finish any [DLQ replay](#replaying-the-dead-letter-topic) (delete its Job; a replay row whose INSERT had an unknown outcome gets a new token after the upgrade and can be stored twice), then scale Connect to 0, then `helm upgrade`, then scale up** (`kubectl -n <ns> scale deploy/<release>-connect --replicas=0`; NOTES.txt prints it). **Do not switch the mode with a rolling update:** old and new pods would write the same partitions and can store rows twice. **Changing the layout (`clickhouse.shardsCount`, or shard weights in a hand-edited cluster definition) needs more than scale-to-0:** see [Migrations and upgrades](#migrations-and-upgrades) (Connect to 0 through the values, change, upgrade again, raise, start; lag is no condition; the tokens contain the number of shards); a rolling restart across the change is not supported (old and new pods write different tokens for the same cell, so Keeper does not fence them; by reading, not tested; [why](../../docs/delivery.md#residuals)). The rollback is `connect.delivery=at-least-once` with the same scale-to-0 first. Migrations 0203, 0204, 0205, 0215 and 0216 run in the pre-upgrade hook before the rollout, as the others do (a cluster that ran the pre-release exactly-once sink, with the projection `prov_bm`, since replaced by `prov_units`, has [extra steps](../../docs/delivery.md#upgrading-a-cluster-that-ran-the-pre-release-exactly-once-sink)); the chart's ClickHouse settings and the `sanzu_ingest` grants the sink needs are in the same release.
 
 ## Enrichers
 
@@ -183,6 +185,25 @@ Where it comes from, measured on the Docker stack with the NetBox test double (p
 | 100,000 (2,000 devices) | 170 MiB | 116 MiB | 1.2 KiB |
 | 300,000 | 446 MiB | 392 MiB | 1.3 KiB |
 | 600,000 | 705 MiB | 651 MiB | 1.1 KiB |
+
+**Keeper (exactly-once mode).** One Keeper ensemble serves every shard, and every Keeper replica holds all of them. The deduplication records it keeps:
+
+records = min(250000, INSERT/s per shard x 3600) x 6 tables x shards, about 500 B of RSS each (measured on ClickHouse 26.8; 211 B of that is node data),
+
+plus Keeper's base RSS (about 200 MiB idle: `VmRSS` 205,916 kB of an empty `clickhouse-keeper:26.8.55.16`, measured) and its log caches. The caches are not gated by the soft limit below. Their 26.8 defaults, read with the `conf` four-letter command on a throwaway container of that image: `latest_logs_cache_size_threshold` = 1,073,741,824 B (1 GiB) and `commit_logs_cache_size_threshold` = 524,288,000 B (500 MiB), with entry-count thresholds of 200,000 and 100,000 (`latest_logs_cache_entry_count_threshold`, `commit_logs_cache_entry_count_threshold`); together up to about 1.49 GiB. Whether they fill that far was not measured: about 1.6 KB per record was seen while the first 100,000 records were written, so the sum below is an upper bound.
+
+Required limit = (records x 500 B + base + log caches) / 0.9, because Keeper 26.8 refuses requests at `max_memory_usage_soft_limit` = 0.9 x the container's memory limit, comparing its RSS (observed: 460.80 MiB at a 512 MiB limit).
+
+| Case | Records per shard | Records x 500 B | Required limit (base 0.20 GiB, caches 1.49 GiB) |
+|---|---|---|---|
+| Baseline, 4.8 INSERT/s per shard (17,280 per table, 103,680 per shard), 1 / 2 / 4 shards | 103,680 | 52 / 104 / 207 MB | 2.1 GiB at 4 shards (less below): **3Gi covers it** |
+| Worst case, full window (sustained over 69 INSERT/s per shard for 1 h: 1.5 M per shard), 1 shard | 1,500,000 | 750 MB | 2.65 GiB: 3Gi covers it |
+| Worst case, 2 shards | 1,500,000 | 1.5 GB | 3.43 GiB: **set 4Gi**. 3Gi (soft limit 2.7 GiB) covers it only while the caches stay under about 1.1 GiB, which is not guaranteed |
+| Worst case, 4 shards | 1,500,000 | 3.0 GB | 4.98 GiB: **3Gi is not enough; set 6Gi** (5Gi leaves 0.02 GiB of margin) |
+
+Set it with `clickhouse.keeper.resources.limits.memory` (the requests can stay). The chart keeps 3Gi as its default: it covers every baseline case up to 4 shards and the one-shard worst case.
+
+*What you see when Keeper refuses writes (at 0.9 x the limit).* Keeper logs `Processing requests refused because of max_memory_usage_soft_limit` (as reported from the ClickHouse 26.8 Keeper; the line was not re-read from the source here). INSERTs fail with a Keeper error. The sink retries and holds the claim: nothing is committed, so nothing is stored twice, and `sanzu_sink_errors_total` rises. `SanzuSinkPartitionBlocked` fires (warning above 120 s for 1 m, critical above 900 s: reason `transient` while ClickHouse errors are retried), and the lag alerts follow: `SanzuKafkaConsumerLagHigh` (more than 100,000 records for 10 m) and `SanzuKafkaLagTimeHigh` (oldest unread record over 5 minutes for 5 m). Nothing is lost while `flows-raw` still holds the records: 48 h by default (`kafka.topics.flowsRaw.retentionHours`). **There is no alert on Keeper memory today**; watch the Keeper pod's memory against its limit yourself. Beyond the container limit the kernel OOM-kills Keeper, which restarts from its snapshot and changelog (the records are durable); INSERTs fail while the quorum is lost (inferred, not provoked).
 
 The table itself is smaller: 252-277 heap bytes per interface entry (`sanzu_enrich_bytes` estimates 242-258). The rest is the re-sync. Each enricher is also capped at `max_bytes` (256 MiB of table, about a million entries): a larger list is refused (alert `SanzuEnricherSyncRejected`), so raise `settings.max_bytes` and the memory together. Lookup-only enrichers hold only the keys seen, under the same cap.
 
@@ -365,7 +386,7 @@ Walk this before go-live. The file does not install as is: the lines marked `REP
 **Retention**
 
 - [ ] `kafka.topics.flowsRaw.retentionHours` (48) is the time you have to repair Connect or ClickHouse before unread records are deleted. With exactly-once the chart refuses more than 281 (the output sends rows older than 312 h to `flows-dlq`). Raising it means more Kafka disk.
-- [ ] Raw 15 d, 1m 7 d, 5m 90 d, 1h 365 d, query logs `clickhouse.queryLogTTLDays` (15): agree with your data-retention policy before sending real addresses. The query logs hold the addresses people searched for.
+- [ ] Raw 15 d, 1m 7 d, 5m 90 d, 1h 365 d, query logs `clickhouse.queryLogTTLDays` (15; the exactly-once sink reads its INSERT history from `system.query_log`: the chart refuses less than 5 (the longest look-back is 108 h), see [Residuals](../../docs/delivery.md#residuals)): agree with your data-retention policy before sending real addresses. The query logs hold the addresses people searched for.
 
 **High availability**
 
@@ -386,7 +407,7 @@ Walk this before go-live. The file does not install as is: the lines marked `REP
 **Delivery (exactly-once)**
 
 - [ ] `connect.delivery: exactly-once` (the default). Settings left at the defaults unless a measurement says otherwise (`connect.blocks.*`, `connect.sink.*`); the mechanism and its limits are in [docs/delivery.md](../../docs/delivery.md).
-- [ ] Alerts for the sink are routed: `SanzuSinkConfigError`, `SanzuSinkPartitionBlocked`, `SanzuSinkUnverified`, `SanzuProvenanceDuplicates`, `SanzuRollupMismatch`.
+- [ ] Alerts for the sink are routed: `SanzuSinkConfigError`, `SanzuSinkPartitionBlocked`, `SanzuSinkUnverified`, `SanzuSinkRollupsUnchecked`, `SanzuProvenanceDuplicates`, `SanzuRollupMismatch`.
 - [ ] Alerts for the collector are routed: `SanzuCollectorKafkaDrops`, `SanzuCollectorUdpLoss`, `SanzuCollectorReceiveDrops`, `SanzuUnknownExporter`, `SanzuExporterClusterAddress`.
 - [ ] `monitoring.clusterCIDRs` lists this cluster's pod and service CIDRs; empty, `SanzuExporterClusterAddress` cannot fire and an exporter behind NAT shows only as unknown ([Collector placement](#collector-placement)).
 - [ ] Never switch `connect.delivery` on a running release without scaling Connect to 0 first (install notes).
@@ -499,9 +520,23 @@ A worked example: [`deploy/helm/examples/k3s-values.yaml`](examples/k3s-values.y
 | goflow2 | 3, spread over nodes, PDB maxUnavailable 1 | The LB re-hashes that pod's exporters to another pod. Packets in flight and the NetFlow v9/IPFIX templates are lost until the exporter re-sends templates (keep template refresh <= 60 s, PRD C6). This is UDP, so nothing was acknowledged. |
 | Kafka | 3 dual-role KRaft nodes, RF 3, min.insync.replicas 2 | Partitions fail over. Connect's offsets live in Kafka. |
 | Connect | 3, one consumer group, PDB maxUnavailable 1 | The group rebalances and uncommitted batches are re-read. Offsets are committed only after ClickHouse acks (E4). Exactly-once (default): re-read blocks are recognised and not stored again; at-least-once: the worst case is duplicates. |
-| ClickHouse | shards x 2 replicas, Keeper x 3 | Inserts go to the other replica. `sanzu_ingest` uses `distributed_foreground_insert=1`, so an ack means the row is in a replicated part on a PVC. |
+| ClickHouse | shards x 2 replicas, Keeper x 3 | Inserts go to the other replica. `sanzu_ingest` uses `distributed_foreground_insert=1`, so an ack means the row is in a replicated part on a PVC (not that it reached the disk's platters: ClickHouse does not fsync parts by default, so a power loss or host crash can lose a part that only the crashed replica held, [delivery.md](../../docs/delivery.md#residuals)). You can sync raw parts by hand ([below](#syncing-raw-to-disk)); the chart has no value for it and its cost was not measured. In exactly-once mode a partition can wait, with no timeout, for the lost pod if it needs a part that only that pod holds ([runbook](../../docs/operations-runbook.md#sanzusinkpartitionblocked)). |
 
 Known limit: stock goflow2 v2.2.7 hard-codes its Kafka producer settings (acks=1, 3 retries 100 ms apart) and has no flag to change them, so a broker restart cost flows: on the k3s lab (2026-12-11, `tests/k8s/chaos.sh`, [docs/benchmarks/k8s-chaos.md](../../docs/benchmarks/k8s-chaos.md)) a graceful broker pod delete lost 24 flows at the collector and a node drain lost 72 (`Failed to produce message to topic flows-raw`), in 2 of 4 runs, while every record that reached Kafka was stored exactly once. The chart therefore runs the Sanzu goflow2 build (`images.goflow2`, [goflow2/README.md, Producer](../../goflow2/README.md#producer)): acks=all, an idempotent producer with one in-flight produce per broker, produce and metadata retries that cover `goflow2.producer.retryMax x retryBackoff` (60 s by default) and an in-memory buffer (`goflow2.producer.bufferMessages`). On the lab, with that build, 3 broker kills and 1 node drain gave goflow2's flow count = Kafka's offsets exactly, with 0 missing and 0 duplicated rows and the producer's drop counter at 0 ([docs/benchmarks/goflow2-producer.md](../../docs/benchmarks/goflow2-producer.md); a low traffic rate, about 40-70 flows/s). What can still lose flows is visible: Kafka unreachable for longer than the retry budget (counted in `goflow2_kafka_dropped_flows_total`, alert `SanzuCollectorKafkaDrops`), a buffer that fills (the excess then drops at the UDP queue, `SanzuCollectorReceiveDrops` / `SanzuCollectorUdpLoss`), and a broker lost beyond its replication. Not measured: the throughput limit of one in-flight produce per broker at high rates, and a pod shutdown during a broker outage. `SanzuCollectorKafkaShortfall` compares goflow2's count with Kafka's. UDP loss before the collector cannot be recovered (PRD M4).
+
+### Syncing raw to disk
+
+An option, off by default; its cost was not measured. What it closes and leaves: [delivery.md](../../docs/delivery.md#option-sync-raw-to-disk-before-an-insert-is-acknowledged). Set it on every ClickHouse server (namespace and release `sanzu` here; not tested as written):
+
+```sh
+PW=$(kubectl -n sanzu get secret sanzu-clickhouse-users -o jsonpath='{.data.admin-password}' | base64 -d)
+for p in $(kubectl -n sanzu get pods -l clickhouse.altinity.com/chi=sanzu -o jsonpath='{.items[*].metadata.name}'); do
+  kubectl -n sanzu exec $p -c clickhouse -- clickhouse-client --user sanzu_admin --password "$PW" -q \
+    "ALTER TABLE sanzu.flows_local MODIFY SETTING fsync_after_insert = 1, fsync_part_directory = 1"
+done
+```
+
+Read it back with the query in delivery.md, in the same loop; both columns must be 1.
 
 ## Replaying the dead-letter topic
 
@@ -613,8 +648,10 @@ If the damaged hours are all younger than 15 days, raw still has them: [rebuild 
    clickhouse/raise_generation.sh --helm --namespace <ns> --release <release> --reason 'rollup restore'
    ```
    Exit 0 means that every replica shows the new generation. On any other exit leave Connect at 0, repair what the script names and run it again.
+   It ends with the two commands for step 9, with the hours around the stop filled in. Note them.
 8. **Start Connect** with the replica count from step 3 (`kubectl -n <ns> scale deploy/<release>-connect --replicas=<count>`; with autoscaling, `minReplicas`). It inserts nothing until 15 minutes after the raise; then the lag goes down.
 9. **Check the hours around the stop** (exactly-once only). An INSERT that the stop in step 3 cut off can have reached raw but not every rollup, and after the raise Connect no longer repairs it. Step 5 has repaired `flows_5m` and `flows_1h`; this also covers `flows_1m` and the two distinct-address sketches.
+   - Run the two commands that step 7 printed. When it printed none, use the ones below. The restored hours are checked in step 6.
    - Wait until Connect has read everything of these hours. This ends with 0 at the earliest 30 minutes after the hour of the stop:
      ```sh
      clickhouse/replay_offsets.sh --helm --namespace <ns> --release <release> --caught-up \

@@ -26,6 +26,11 @@ type podCH struct {
 	getPart map[string]int // hostName() -> GET_PART entries in its replication queue
 	ghost   string         // a hostName() that answers data queries but never the identity query
 	queries []string
+	// KeeperParts: Keeper's parts per shard (1-based) and Keeper replica name, Active parts per hostName()
+	zkParts map[int]map[string][]string
+	active  map[string][]string
+	// afterDetail runs after the detail query's answer (mu held)
+	afterDetail func()
 }
 
 type pod struct {
@@ -50,6 +55,8 @@ func newPodCH() *podCH {
 
 var shardNumRE = regexp.MustCompile(`_shard_num = (\d+)`)
 
+var prefixRE = regexp.MustCompile(`startsWith\(name, '([^']*)'\)`)
+
 func (f *podCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	q := string(body) + r.URL.Query().Get("query")
@@ -73,6 +80,43 @@ func (f *podCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch {
+	case strings.Contains(q, "SELECT hostName() AS h, zookeeper_path AS p, replica_name AS r FROM clusterAllReplicas"):
+		up(func(p *pod, h string) {
+			write(map[string]any{"h": h, "p": "/zk/" + strconv.Itoa(p.entry.shard), "r": "r" + p.entry.host[len(p.entry.host)-1:]})
+		})
+		return
+	case strings.Contains(q, "system.zookeeper") && strings.Contains(q, "/replicas' "), strings.Contains(q, "system.zookeeper") && strings.HasSuffix(strings.TrimSpace(q), "/replicas'"):
+		for sh, reps := range f.zkParts {
+			if strings.Contains(q, "'/zk/"+strconv.Itoa(sh)+"/replicas'") {
+				for name := range reps {
+					write(map[string]any{"name": name})
+				}
+			}
+		}
+		return
+	case strings.Contains(q, "system.zookeeper") && strings.Contains(q, "/parts'") && strings.Contains(q, "startsWith(name"):
+		for sh, reps := range f.zkParts {
+			for name, parts := range reps {
+				path := "/zk/" + strconv.Itoa(sh) + "/replicas/" + name + "/parts"
+				if !strings.Contains(q, "'"+path+"'") {
+					continue
+				}
+				for _, pt := range parts {
+					if m := prefixRE.FindStringSubmatch(q); m != nil && !strings.HasPrefix(pt, m[1]) {
+						continue
+					}
+					write(map[string]any{"path": path, "name": pt})
+				}
+			}
+		}
+		return
+	case strings.Contains(q, "system.parts") && strings.Contains(q, "AND active AND partition_id"):
+		up(func(_ *pod, h string) {
+			for _, pt := range f.active[h] {
+				write(map[string]any{"h": h, "name": pt})
+			}
+		})
+		return
 	case strings.Contains(q, "is_local"):
 		up(func(p *pod, h string) {
 			for _, e := range p.local {
@@ -113,7 +157,12 @@ func (f *podCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					write(map[string]any{"h": h, "part": podPart, "o": o, "t": 1765000000})
 				}
 			}
+			write(map[string]any{"h": h, "part": "", "o": 0, "t": 0})
 		})
+		withGhost()
+		if f.afterDetail != nil {
+			f.afterDetail()
+		}
 	case strings.Contains(q, "_block_number"):
 		write(map[string]any{"o": 10, "t": 1765000000, "p": 3})
 	case strings.Contains(q, "system.parts"):
@@ -154,7 +203,7 @@ func (f *podCH) count(s string) (n int) {
 
 func (f *podCH) set(change func()) { f.mu.Lock(); defer f.mu.Unlock(); change() }
 
-func podBackend(t *testing.T, f *podCH) *HTTPBackend {
+func podBackend(t testing.TB, f *podCH) *HTTPBackend {
 	t.Helper()
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
@@ -165,7 +214,7 @@ func podBackend(t *testing.T, f *podCH) *HTTPBackend {
 	return b
 }
 
-func checked(t *testing.T, f *podCH) *HTTPBackend {
+func checked(t testing.TB, f *podCH) *HTTPBackend {
 	t.Helper()
 	b := podBackend(t, f)
 	if _, err := b.Check(context.Background()); err != nil {
@@ -178,6 +227,26 @@ var (
 	allServices = []string{"chi-x-0-0", "chi-x-0-1", "chi-x-1-0", "chi-x-1-1"}
 	podQuery    = LookupQuery{Partition: 3, Day: 20261210, Offsets: []int64{10, 11}, Times: []int64{1765000000, 1765000000}}
 )
+
+// A replica that the detail query skipped and that is back for the next query did not answer for its rows.
+func TestDetailNamesOnlyReplicasItsRowsCameFrom(t *testing.T) {
+	f := newPodCH()
+	b := checked(t, f)
+	f.set(func() {
+		f.pods[1].down = true
+		f.afterDetail = func() { f.pods[1].down = false }
+	})
+	for _, q := range []LookupQuery{podQuery, {Partition: 3, Day: 20261210, Offsets: []int64{99}, Times: []int64{1765000000}}} { // with and without hits
+		f.set(func() { f.pods[1].down = true })
+		_, answered, err := b.Detail(context.Background(), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"chi-x-0-0", "chi-x-1-0", "chi-x-1-1"}; !slices.Equal(answered, want) {
+			t.Errorf("offsets %v: answered %v, want %v", q.Offsets, answered, want)
+		}
+	}
+}
 
 // Lookup and Detail speak system.clusters names, the names of Topology.Replicas.
 func TestPodHostNamesAreTranslated(t *testing.T) {
@@ -293,7 +362,8 @@ func TestHostFiltersUseHostNames(t *testing.T) {
 	if !slices.Equal(answered, allServices) || f.count(filter) != 1 {
 		t.Errorf("PartRows: answered %v, %d queries with %q", answered, f.count(filter), filter)
 	}
-	origins, complete, err := b.PartOrigins(ctx, 20261210, []string{podPart}, shard, 0)
+	origins, why, err := b.PartOrigins(ctx, 20261210, []string{podPart}, shard, 0)
+	complete := why == ""
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +390,8 @@ func TestDownReplica(t *testing.T) {
 		t.Fatalf("answered %v, want %v", res.Answered, want)
 	}
 	// no replica of the asked hosts is known: nothing is read, least of all unfiltered
-	_, complete, err := b.PartOrigins(ctx, 20261210, []string{podPart}, []string{"chi-x-0-1"}, 0)
+	_, why, err := b.PartOrigins(ctx, 20261210, []string{podPart}, []string{"chi-x-0-1"}, 0)
+	complete := why == ""
 	if err != nil || complete || f.count("system.part_log") != 0 {
 		t.Fatalf("complete=%v err=%v part_log queries=%d", complete, err, f.count("system.part_log"))
 	}
@@ -521,14 +592,87 @@ func TestHealDeniedDetail(t *testing.T) {
 		cause     error
 		want, not string
 	}{
-		{fmt.Errorf("wrapped: %w", ie), "could not be identified", "grants"},
-		{NewCHError(500, 497, "Code: 497. DB::Exception: ACCESS_DENIED"), "grants", "identified"},
-		{errors.New("dial tcp: connection refused"), "kept failing", "grants"},
+		{fmt.Errorf("wrapped: %w", ie), "no_log: read failed, replica unidentified: ", "grants"},
+		{NewCHError(500, 497, "Code: 497. DB::Exception: ACCESS_DENIED"), "no_log: read failed, grants: ", "unidentified"},
+		{errors.New("dial tcp: connection refused"), "no_log: read failed: ", "grants"},
 	}
 	for _, c := range cases {
 		got := healDeniedDetail("system.part_log / system.query_log", c.cause)
 		if !strings.Contains(got, c.want) || strings.Contains(got, c.not) {
 			t.Errorf("cause %v: detail %q, want it to contain %q and not %q", c.cause, got, c.want, c.not)
 		}
+	}
+}
+
+// KeeperParts (a lookup's Keeper evidence): every part Keeper lists for the shard's replicas, down
+// or not, covered only by Active parts of that shard on replicas that answer (the part, a merge, a
+// mutation); another shard's identical name does not count.
+func TestKeeperPartsCoverage(t *testing.T) {
+	f := newPodCH()
+	f.zkParts = map[int]map[string][]string{
+		2: {"r0": {"20261210_1_1_0", "20261210_2_2_0"}, "r1": {"20261210_1_1_0", "20261210_3_3_0", "20261210_4_4_0", "20261209_9_9_0"}},
+		1: {"r0": {"20261210_7_7_0"}},
+	}
+	f.active = map[string][]string{
+		"chi-x-1-0-0": {"20261210_1_1_0"},
+		"chi-x-1-1-0": {"20261210_2_3_1_5"}, // a merge (and mutation) of blocks 2..3
+		"chi-x-0-0-0": {"20261210_4_4_0"},   // shard 1's block 4: not shard 2's
+		"chi-x-1-0-1": {"20261210_7_7_0"},   // not a pod of the cluster
+	}
+	b := checked(t, f)
+	view, ok, err := b.KeeperParts(context.Background(), 20261210, 1)
+	if err != nil || !ok {
+		t.Fatalf("ok %v err %v", ok, err)
+	}
+	parts := view.Parts
+	// Keeper's replicas of the shard, each with the host that answered as it
+	if got := fmt.Sprint(view.Replicas); got != "[{r0 chi-x-1-0} {r1 chi-x-1-1}]" {
+		t.Fatalf("replicas %s", got)
+	}
+	got := map[string][]string{}
+	for _, p := range parts {
+		slices.Sort(p.CoveredOn)
+		got[p.Name] = p.CoveredOn
+	}
+	want := map[string][]string{
+		"20261210_1_1_0": {"chi-x-1-0"},
+		"20261210_2_2_0": {"chi-x-1-1"},
+		"20261210_3_3_0": {"chi-x-1-1"},
+		"20261210_4_4_0": nil, // committed, Active on no replica of the shard
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %v\nwant %v", got, want)
+	}
+	// who lists each part (the hold's ERROR names them): one entry per part, every replica listing it
+	listed := map[string][]string{}
+	for _, p := range parts {
+		slices.Sort(p.ListedBy)
+		listed[p.Name] = p.ListedBy
+	}
+	wantListed := map[string][]string{
+		"20261210_1_1_0": {"r0", "r1"}, "20261210_2_2_0": {"r0"}, "20261210_3_3_0": {"r1"}, "20261210_4_4_0": {"r1"},
+	}
+	if fmt.Sprint(listed) != fmt.Sprint(wantListed) || len(parts) != 4 {
+		t.Fatalf("listed by %v (%d parts)\nwant %v", listed, len(parts), wantListed)
+	}
+	// the replica holding the merge goes down: blocks 2..3 are covered nowhere that answers
+	f.set(func() { f.pods[3].down = true })
+	view, ok, err = b.KeeperParts(context.Background(), 20261210, 1)
+	if err != nil || !ok {
+		t.Fatalf("ok %v err %v", ok, err)
+	}
+	parts = view.Parts
+	if got := fmt.Sprint(view.Replicas); got != "[{r0 chi-x-1-0} {r1 }]" { // down: Keeper knows it, no host answered
+		t.Fatalf("replicas with r1 down %s", got)
+	}
+	for _, p := range parts {
+		if (p.Name == "20261210_2_2_0" || p.Name == "20261210_3_3_0") && len(p.CoveredOn) > 0 {
+			t.Errorf("%s covered on %v by a down replica", p.Name, p.CoveredOn)
+		}
+	}
+	// no replica of the shard answers: no Keeper path, no evidence
+	f.set(func() { f.pods[2].down = true })
+	if _, ok, err = b.KeeperParts(context.Background(), 20261210, 1); err != nil || ok {
+		t.Fatalf("no replica of the shard: ok %v err %v (want no evidence)", ok, err)
 	}
 }

@@ -74,6 +74,7 @@ tens of thousands of flows/s per collector. The measured part: while a broker wa
 
 ## What this does and does not show
 
+- **Not shown for the sink (2026-12-15):** no Connect log was kept for these four runs, so they are cited for the collector (goflow2 and Kafka counts), not as evidence about the sink's INSERTs.
 - In 3 broker kills and 1 drain on the new image, goflow2's count equals Kafka's offsets exactly, no flow is missing from the raw table, and none is stored twice
   (the exact-equality check above is what would catch a producer duplicate). On the stock image, 2 of the 4 H8 runs lost flows (24 and 72).
 - The stock image lost nothing in 2 of its 4 runs, so 4 clean runs here do not prove the loss is gone; they are consistent with it and the mock test (30 runs per failure mode,

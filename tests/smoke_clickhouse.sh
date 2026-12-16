@@ -126,6 +126,10 @@ after=$(q "SELECT groupArray(version) FROM (SELECT version FROM sanzu.schema_mig
 # Remove the test row from raw AND the rollups (best effort): deleting it from one side only
 # would be drift that the rollup reconciliation reports.
 for t in flows_local flows_1m_local flows_5m_local flows_1h_local; do
-    q "DELETE FROM sanzu.$t WHERE exporter_name = '$marker'" >/dev/null 2>&1 || true
+    # a mutation: the lightweight DELETE FROM is refused on flows_local (projection prov_units)
+    q "ALTER TABLE sanzu.$t DELETE WHERE exporter_name = '$marker'" >/dev/null 2>&1 || true
+done
+for t in flows_distinct_5m_local flows_distinct_1h_local; do  # no exporter_name there
+    q "ALTER TABLE sanzu.$t DELETE WHERE exporter_address = toIPv6('::ffff:192.0.2.1') AND in_if_index = 10 AND out_if_index = 20" >/dev/null 2>&1 || true
 done
 exit 0

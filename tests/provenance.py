@@ -420,7 +420,9 @@ def cleanup(run):
     sh(COMPOSE + ["up", "-d", "--no-deps", "--wait", "connect"])
     waitfor("cleanup: sanzu-connect did not commit past the test records",
             lambda: all(committed().get(p, 0) >= e for p, e in run["ends"].items()), 60)
-    for table in TABLES:  # replicated: one replica is enough, and mutations_sync=2 waits for both
+    # the sketches too: distinct_reconcile_mv (0218) compares them with raw
+    for table in TABLES + ("flows_distinct_5m_local", "flows_distinct_1h_local"):
+        # replicated: one replica is enough, and mutations_sync=2 waits for both
         q(f"ALTER TABLE sanzu.{table} DELETE WHERE exporter_address = toIPv6('{run['exporter']}') "
           "SETTINGS mutations_sync = 2")
     reconciled(run["hours"])

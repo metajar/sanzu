@@ -28,7 +28,9 @@ func TestClassify(t *testing.T) {
 		err  error
 		want Class
 	}{
-		{"http 400", ch(400, 0, "bad request"), ClassData},
+		{"http 400 with a code that is in no list", ch(400, 62, "Code: 62. DB::Exception: Syntax error"), ClassData},
+		{"http 400 with the code in the body only", ch(400, 0, "Code: 62. DB::Exception: Syntax error"), ClassData},
+		{"http 400 without a code (a proxy's)", ch(400, 0, "<html><h1>400 Bad request</h1></html>"), ClassTransient},
 		{"cannot parse (117)", ch(500, 0, "Code: 117. DB::Exception: Cannot parse input"), ClassData},
 		{"unknown field is transient", ch(400, 0, "Code: 117. DB::Exception: Unknown field found while parsing JSONEachRow format: foo"), ClassTransient},
 		{"type mismatch 53", ch(500, 0, "Code: 53. DB::Exception: Type mismatch"), ClassData},
@@ -116,15 +118,25 @@ func TestCutClaimsMaxRowsAndInterleavedDays(t *testing.T) {
 			t.Errorf("claim %d has %d rows, want %d", i, len(cs[i].items), want)
 		}
 	}
-	// the day changes back and forth: runs, not buckets (a claim is a contiguous run)
+	// the day changes back and forth: one claim per day (cell), in offset order (a unit token does not
+	// name a first offset, so a claim need not be a contiguous run)
 	var odd []*item
 	base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC).Unix()
 	for i, d := range []int64{0, 0, 1, 0, 1, 1} {
 		odd = append(odd, &item{row: &Row{Partition: 0, Offset: int64(i), Time: base + d*86400}})
 	}
 	cs = cutClaims(odd, cutOpts{loc: time.UTC, maxRows: 100, shards: 1})
-	if len(cs) != 4 {
-		t.Errorf("runs: want 4 claims, got %d", len(cs))
+	if len(cs) != 2 {
+		t.Fatalf("days: want 2 claims, got %d", len(cs))
+	}
+	for i, want := range [][]int64{{0, 1, 3}, {2, 4, 5}} {
+		var got []int64
+		for _, it := range cs[i].items {
+			got = append(got, it.row.Offset)
+		}
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("claim %d offsets %v, want %v", i, got, want)
+		}
 	}
 }
 
@@ -350,9 +362,11 @@ func TestReplayIsANoOp(t *testing.T) {
 	}
 }
 
-// A winner's part sits only on a silent replica: the claim holds, and after the
-// visibility timeout proceeds with a fresh token and counts it.
-func TestVisibilityHoldThenProceed(t *testing.T) {
+// A winner's part holding the claim's rows sits only on a replica that is down (5 h; the other never
+// fetched it). The claim holds past the visibility timeout: Keeper lists the part uncovered on any replica
+// that answers, so an INSERT would store the rows twice. When the replica is back the rows are found:
+// stored once, no INSERT.
+func TestVisibilityHoldsWhileAPartIsOnlyOnADownReplica(t *testing.T) {
 	clock := newVClock()
 	f := newFake(clock, 1, 1, faultCfg{rollups: 1, lagMax: 1000 * time.Hour})
 	// someone committed [0..9] (token of first row) on ch-1-1; then ch-1-1 dies and ch-1-2 never got it
@@ -375,10 +389,12 @@ func TestVisibilityHoldThenProceed(t *testing.T) {
 	}
 	// whichever replica got it, make that one silent
 	holder := f.parts[0].local
-	f.down[holder] = clock.Now().Add(1000 * time.Hour)
+	f.down[holder] = clock.Now().Add(5 * time.Hour)
 	f.cfg.pDown = 0
 
-	s, m := newTestSink(t, f, clock, func(c *Config) { c.VisibilityTimeout = 60 * time.Minute })
+	lc := &logCapture{}
+	s, m := newTestSink(t, f, clock, func(c *Config) { c.VisibilityTimeout = 60 * time.Minute; c.Log = slog.New(lc) })
+	hidden := f.partName(f.parts[0])
 	res, err := s.Write(context.Background(), testBlock(0, 1, 0, 9, t0))
 	if err != nil {
 		t.Fatal(err)
@@ -386,21 +402,45 @@ func TestVisibilityHoldThenProceed(t *testing.T) {
 	if len(res.Failures) != 0 {
 		t.Fatalf("failures %+v", res.Failures)
 	}
-	if m.unverifiedBlocks.Load() < 1 {
-		t.Errorf("unverified blocks not counted (claims lost %d)", m.claimsLost.Load())
+	if el := clock.Now().Sub(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)); el < 5*time.Hour {
+		t.Errorf("went on before the replica holding the part was back: %s elapsed", el)
 	}
-	if clock.Now().Sub(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)) < 60*time.Minute {
-		t.Errorf("proceeded before the visibility timeout: %s elapsed", clock.Now().Sub(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)))
-	}
-	// a fresh token was used
-	found := false
 	for _, p := range f.parts {
-		if p.token == first+":v1" {
-			found = true
+		if p.token == UnitToken("flows-raw", 0, Day(t0, time.UTC), 0, 0, 0, 1) {
+			t.Errorf("the claim sent its rows (part %s): a second copy of the hidden part's rows", f.partName(p))
 		}
 	}
-	if !found {
-		t.Errorf("no part with the :v1 token")
+	if m.already.Load() != 10 {
+		t.Errorf("already_stored %d, want 10", m.already.Load())
+	}
+	// before the ERROR (at visibility_timeout), the first WARN already names them: lookups of a shard with a
+	// silent replica read Keeper
+	var warns []string
+	for _, r := range lc.recs {
+		if strings.HasPrefix(r, "claim is waiting") {
+			warns = append(warns, r)
+		}
+	}
+	if len(warns) == 0 || !strings.Contains(warns[0], "silent_replicas="+holder) ||
+		!strings.Contains(warns[0], "blocking_parts="+hidden+" (listed by "+holder+")") || !strings.Contains(warns[0], "waiting=3") {
+		t.Errorf("first WARN does not name the replica and part (or is not the 30 s one): %v", warns)
+	}
+	// the operator's ERROR: once per claim, naming the down replica and the part only it holds
+	var errs []string
+	for _, r := range lc.recs {
+		if strings.HasPrefix(r, "claim holding past the visibility timeout") {
+			errs = append(errs, r)
+		}
+	}
+	if len(errs) != 1 {
+		t.Fatalf("%d hold ERROR lines, want 1: %v", len(errs), lc.recs)
+	}
+	t.Logf("%s", errs[0])
+	for _, k := range []string{"partition=0", fmt.Sprintf("day=%d", Day(t0, time.UTC)), "shard=0", "first=0", "rows=10", "silent_replicas=" + holder,
+		"blocking_parts=" + hidden + " (listed by " + holder + ")", "SYSTEM DROP REPLICA"} {
+		if !strings.Contains(errs[0], k) {
+			t.Errorf("hold ERROR lacks %q: %s", k, errs[0])
+		}
 	}
 }
 
@@ -565,46 +605,6 @@ func TestExporterOf(t *testing.T) {
 	}
 }
 
-// swallowingBackend acknowledges INSERTs and stores nothing: rows that can never be found again.
-type swallowingBackend struct {
-	Backend
-	inserts int
-}
-
-func (b *swallowingBackend) Insert(ctx context.Context, req InsertRequest) error {
-	b.inserts++
-	return nil
-}
-
-// Rows whose own INSERTs return OK but that the lookup never sees must not be inserted forever.
-func TestInvisibleRowsAreNotInsertedForever(t *testing.T) {
-	clock := newVClock()
-	f := newFake(clock, 1, 1, faultCfg{rollups: 0})
-	be := &swallowingBackend{Backend: f}
-	m := &countMetrics{}
-	s := New(Config{Topic: "flows-raw", Now: clock.Now, Sleep: clock.Sleep, Metrics: m, ReportInterval: -1}, be)
-	if err := s.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	done := make(chan error, 1)
-	go func() {
-		_, err := s.Write(context.Background(), testBlock(1, 1, 0, 3, clock.Now().Unix()))
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Write did not return: the claim loop re-inserts forever")
-	}
-	if be.inserts != 2 || m.unverifiedBlocks.Load() != 1 {
-		t.Fatalf("%d inserts (max %d), unverified blocks %d (want 1)", be.inserts, 2, m.unverifiedBlocks.Load())
-	}
-}
-
 type logCapture struct {
 	mu   sync.Mutex
 	recs []string
@@ -626,24 +626,31 @@ func (c *logCapture) Handle(_ context.Context, r slog.Record) error {
 func (c *logCapture) WithAttrs([]slog.Attr) slog.Handler { return c }
 func (c *logCapture) WithGroup(string) slog.Handler      { return c }
 
-// a claim held by a silent replica with a part still being fetched
-type holdingBackend struct{ Backend }
+// a claim held by a silent replica (Keeper cannot vouch for the lookup) until a point in time
+type holdingBackend struct {
+	Backend
+	clock *vclock
+	until time.Time
+}
 
 func (b holdingBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error) {
 	r, err := b.Backend.Lookup(ctx, q)
-	if len(r.Answered) > 1 {
+	if len(r.Answered) > 1 && b.clock.Now().Before(b.until) {
 		r.Answered = r.Answered[:1]
 	}
 	return r, err
 }
-func (b holdingBackend) FetchesPending(context.Context, int, int) (bool, error) { return true, nil }
+func (b holdingBackend) KeeperParts(ctx context.Context, day, shard int) (KeeperView, bool, error) {
+	v, _, err := b.Backend.KeeperParts(ctx, day, shard)
+	return v, !b.clock.Now().Before(b.until), err
+}
 
 func TestLongWaitIsLoggedAtWarnOnceThenEvery5Minutes(t *testing.T) {
 	clock := newVClock()
 	f := newFake(clock, 1, 1, faultCfg{rollups: 0})
 	lc := &logCapture{}
 	s := New(Config{Topic: "flows-raw", Now: clock.Now, Sleep: clock.Sleep, Metrics: &countMetrics{}, ReportInterval: -1,
-		VisibilityTimeout: 13 * time.Minute, Log: slog.New(lc)}, holdingBackend{f})
+		Log: slog.New(lc)}, holdingBackend{f, clock, clock.Now().Add(13 * time.Minute)})
 	if err := s.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -661,14 +668,14 @@ func TestLongWaitIsLoggedAtWarnOnceThenEvery5Minutes(t *testing.T) {
 	if len(waits) < 2 || len(waits) > 4 {
 		t.Fatalf("%d waiting lines, want 2-4: %v", len(waits), lc.recs)
 	}
-	for _, k := range []string{"partition=1", "first=0", "rows=3", "token=flows-raw:1:0:", "reason=visibility"} {
+	for _, k := range []string{"partition=1", "first=0", "rows=3", "token=flows-raw:1:d20260101:g0:u0:s1of1", "reason=visibility"} {
 		if !strings.Contains(waits[0], k) {
 			t.Errorf("waiting line lacks %q: %s", k, waits[0])
 		}
 	}
 }
 
-// Rows mode, no provenance: the row's token is used, one INSERT per row, no lookup.
+// Rows mode, no provenance: the row's token with the generation read at start-up is used, one INSERT per row, no lookup of the row.
 func TestRowsModePlainRowKeepsItsToken(t *testing.T) {
 	clock := newVClock()
 	f := newFake(clock, 1, 1, faultCfg{rollups: 0})
@@ -687,8 +694,8 @@ func TestRowsModePlainRowKeepsItsToken(t *testing.T) {
 	if _, err := s.Write(context.Background(), Block{Topic: "flows-raw", Rows: rows}); err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(tokens) != "[sanzu-dlq:a sanzu-dlq:b]" || lookups != 0 {
-		t.Fatalf("tokens %v, %d lookups: want one INSERT per row with its own token and no lookup", tokens, lookups)
+	if fmt.Sprint(tokens) != "[sanzu-dlq:a:g0 sanzu-dlq:b:g0]" || lookups != 1 {
+		t.Fatalf("tokens %v, %d lookups: want one INSERT per row with its own token and generation, and only the start-up lookup", tokens, lookups)
 	}
 }
 
@@ -712,6 +719,7 @@ type scriptBackend struct {
 	Backend
 	t0       int64
 	visible  map[int64]bool
+	unitOf   map[int64]uint32 // the unit of a visible row
 	tokens   []string
 	onInsert func(n int, req InsertRequest, s *scriptBackend)
 	reps     []string
@@ -730,6 +738,15 @@ func (b *scriptBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult
 			res.Hits = append(res.Hits, o)
 		}
 	}
+	units := map[uint32]bool{}
+	for o, u := range b.unitOf {
+		if b.visible[o] && u > 0 && !units[u] {
+			units[u] = true
+			for _, r := range b.reps {
+				res.Units = append(res.Units, UnitPart{Lo: u, Hi: u, Part: fmt.Sprintf("u%d", u), Replica: r})
+			}
+		}
+	}
 	return res, nil
 }
 func (b *scriptBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string, error) {
@@ -744,58 +761,6 @@ func (b *scriptBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, [
 	return out, b.reps, nil
 }
 func (b *scriptBackend) FetchesPending(context.Context, int, int) (bool, error) { return false, nil }
-
-// The evidence "an OK under a fresh :v token whose rows stay invisible" belongs to one position of
-// the claim. After partial progress the claim starts under a new token: a winner that vanished at
-// the new position must lead to settle and :v again, not to giving up (and treating rows as stored).
-func TestFreshOKDoesNotSurvivePartialProgress(t *testing.T) {
-	clock := newVClock()
-	f := newFake(clock, 1, 1, faultCfg{rollups: 0})
-	t0 := clock.Now().Unix()
-	be := &scriptBackend{Backend: f, t0: t0, visible: map[int64]bool{}, reps: f.reps[0]}
-	be.onInsert = func(n int, req InsertRequest, s *scriptBackend) {
-		switch n {
-		case 1: // deduplicated by a shorter winner that is not visible: OK, nothing appears
-		case 2: // :v1 OK; only rows 0..2 become visible (the rest is the vanished winner's part)
-			for o := int64(0); o <= 2; o++ {
-				s.visible[o] = true
-			}
-		case 3: // new position, original token: deduplicated by a part that then vanishes: OK, invisible
-		case 4: // :v1 at the new position: everything shows
-			for o := int64(3); o <= 5; o++ {
-				s.visible[o] = true
-			}
-		}
-	}
-	m := &countMetrics{}
-	s := New(Config{Topic: "flows-raw", Now: clock.Now, Sleep: clock.Sleep, Metrics: m, ReportInterval: -1}, be)
-	if err := s.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	done := make(chan error, 1)
-	go func() { _, err := s.Write(context.Background(), testBlock(1, 1, 0, 5, t0)); done <- err }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Write did not return")
-	}
-	want := []string{"flows-raw:1:0:%d:s1", "flows-raw:1:0:%d:s1:v1", "flows-raw:1:3:%d:s1", "flows-raw:1:3:%d:s1:v1"}
-	if len(be.tokens) != 4 {
-		t.Fatalf("%d INSERTs %v, want 4: the claim must settle and re-insert at the new position", len(be.tokens), be.tokens)
-	}
-	for i, w := range want {
-		if got := be.tokens[i]; got != fmt.Sprintf(w, t0) {
-			t.Errorf("INSERT %d token %q want %q", i+1, got, fmt.Sprintf(w, t0))
-		}
-	}
-	if m.unverifiedBlocks.Load() != 0 {
-		t.Errorf("unverified blocks %d: the claim gave up", m.unverifiedBlocks.Load())
-	}
-}
 
 // A row of another time_received/exporter with the same (partition, offset) is a lookup hit the detail
 // query never finds: with every replica answering and nothing queued it must not wedge the partition
@@ -1010,9 +975,9 @@ func (b *delayBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []
 	return b.Backend.Detail(ctx, q)
 }
 
-// A block whose rows change day at every record (collector clocks interleaved around midnight) is
-// cut into one claim per run; resolved one at a time at ClickHouse latency that is minutes for a
-// few thousand rows. They are independent, so they are resolved concurrently.
+// A block whose rows change day at every record (collector clocks interleaved around midnight) is cut
+// into one claim per day (cell), not one per run of a day. Claims of different cells are independent and
+// resolved concurrently: here 8 days at ClickHouse latency.
 func TestShortDayRunsAreResolvedConcurrently(t *testing.T) {
 	run := func(conc int) (time.Duration, int) {
 		clock := newVClock()
@@ -1026,7 +991,7 @@ func TestShortDayRunsAreResolvedConcurrently(t *testing.T) {
 		defer s.Close()
 		blk := Block{Topic: "flows-raw", Partition: 0, Seq: 1}
 		for o := int64(0); o < 64; o++ {
-			ts := t0 + int64(o%2)*86400 // the day alternates on every record
+			ts := t0 + int64(o%8)*86400 // the day changes on every record
 			blk.Rows = append(blk.Rows, Row{Partition: 0, Offset: o, Time: ts, Body: []byte(fmt.Sprintf(`{"o":%d}`, o))})
 		}
 		start := time.Now()
@@ -1034,12 +999,17 @@ func TestShortDayRunsAreResolvedConcurrently(t *testing.T) {
 		if err != nil || len(res.Failures) != 0 {
 			t.Fatalf("conc %d: %v %v", conc, err, res.Failures)
 		}
+		for o := int64(0); o < 64; o++ {
+			if n := f.rawCount("ch-1-1")[identity{0, o, t0 + (o%8)*86400}]; n != 1 {
+				t.Errorf("conc %d: offset %d stored %d times", conc, o, n)
+			}
+		}
 		return time.Since(start), len(f.insertSizes)
 	}
 	seq, nSeq := run(1)
 	par, nPar := run(8)
-	if nSeq != 64 || nPar != 64 {
-		t.Errorf("INSERTs: sequential %d, concurrent %d, want 64 claims each", nSeq, nPar)
+	if nSeq != 8 || nPar != 8 {
+		t.Errorf("INSERTs: sequential %d, concurrent %d, want 8 claims each (one per day)", nSeq, nPar)
 	}
 	if par*3 > seq {
 		t.Errorf("concurrent %v is not at least 3x faster than sequential %v", par, seq)

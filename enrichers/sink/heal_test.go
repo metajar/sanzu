@@ -3,6 +3,7 @@ package sink
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,7 @@ func firstProcessOf(t *testing.T, f *fakeCH, clock *vclock, blk Block) {
 	s1, _ := newTestSink(t, f, clock, nil)
 	armed := true
 	f.dropMV = func(req InsertRequest) bool {
-		if !armed || !strings.HasPrefix(req.Token, fmt.Sprintf("flows-raw:0:%d:", blk.Rows[0].Offset)) {
+		if !armed || len(req.Rows) == 0 || req.Rows[0].Offset != blk.Rows[0].Offset {
 			return false // only the INSERT of this block's claim is cancelled (not a heal of an older part)
 		}
 		armed = false
@@ -116,7 +117,8 @@ func TestRestartAfterCancelledInsertCountsWhatItCannotHeal(t *testing.T) {
 			c.setup(f, clock)
 		}
 		before := f.insertCalls
-		s2, m := newTestSink(t, f, clock, nil)
+		lc := &logCapture{}
+		s2, m := newTestSink(t, f, clock, func(c *Config) { c.Log = slog.New(lc) })
 		if _, err := s2.Write(context.Background(), testBlock(0, 1, c.from, 99, t0)); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
@@ -128,6 +130,17 @@ func TestRestartAfterCancelledInsertCountsWhatItCannotHeal(t *testing.T) {
 		}
 		if rawOver(f) != 0 {
 			t.Errorf("%s: raw has duplicates", c.name)
+		}
+		if c.reason == HealNoLog { // the WARN says which part of the history is missing
+			found := false
+			lc.mu.Lock()
+			for _, r := range lc.recs {
+				found = found || strings.Contains(r, "reason=no_log") && strings.Contains(r, "detail=no_log: leaf without token: ") && strings.Contains(r, " partition=")
+			}
+			lc.mu.Unlock()
+			if !found {
+				t.Errorf("%s: no WARN naming the missing token: %q", c.name, lc.recs)
+			}
 		}
 		_ = before
 	}
@@ -231,11 +244,11 @@ func TestConfirmDoesNotMixSameNamedPartsOfOtherShards(t *testing.T) {
 	}
 	defer s.Close()
 	rem := []*item{{row: &Row{Partition: 0, Offset: 5, Time: t0}}}
-	confirmed, _, _, _, err := s.confirm(context.Background(), claimInfo{partition: 0, day: 20261209, shard: 0}, rem, map[int64]bool{5: true}, nil)
+	cf, err := s.confirm(context.Background(), claimInfo{partition: 0, day: 20261209, shard: 0}, rem, lookupOut{hits: map[int64]bool{5: true}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if confirmed[5] {
+	if cf.hits[5] {
 		t.Error("row 5 confirmed by a part that is on one replica of its shard (young, not in Keeper) plus a same-named part of another shard")
 	}
 }

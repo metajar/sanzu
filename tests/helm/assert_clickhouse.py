@@ -191,13 +191,15 @@ for case, e in EXPECT.items():
     t.eq(users.get("sanzu_admin/grants/query"), ["GRANT ALL ON *.* WITH GRANT OPTION"], f"{case}: admin grants")
     igrants = users.get("sanzu_ingest/grants/query") or []
     t.eq(igrants, DOCKER_INGEST_GRANTS, f"{case}: ingest grants = Docker's")
+    t.ok("REVOKE INSERT, ALTER, TRUNCATE, DROP ON sanzu.sink_generation" in igrants and igrants.index("REVOKE INSERT, ALTER, TRUNCATE, DROP ON sanzu.sink_generation") > igrants.index("GRANT INSERT, SELECT ON sanzu.*"),
+         f"{case}: sanzu_ingest cannot write sanzu.sink_generation (the REVOKE comes after the GRANT)")
     t.eq(sorted(igrants), sorted([
-        "GRANT INSERT, SELECT ON sanzu.*", "GRANT REMOTE ON *.*", "GRANT SELECT ON system.clusters", "GRANT SELECT ON system.macros",
+        "GRANT INSERT, SELECT ON sanzu.*", "REVOKE INSERT, ALTER, TRUNCATE, DROP ON sanzu.sink_generation", "GRANT REMOTE ON *.*", "GRANT SELECT ON system.clusters", "GRANT SELECT ON system.macros",
         "GRANT SELECT ON system.merge_tree_settings", "GRANT SELECT ON system.parts", "GRANT SELECT ON system.replicas",
         "GRANT SELECT ON system.replication_queue", "GRANT SELECT ON system.zookeeper",
         "GRANT SHOW COLUMNS ON system.part_log", "GRANT SHOW COLUMNS ON system.query_log",
-        "GRANT SELECT(database, table, partition_id, part_name, event_type, rows, query_id, event_date, event_time, merged_from) ON system.part_log",
-        "GRANT SELECT(query_id, initial_query_id, type, event_date, Settings) ON system.query_log"]),
+        "GRANT SELECT(database, table, partition_id, part_name, event_type, error, rows, query_id, event_date, event_time, merged_from) ON system.part_log",
+        "GRANT SELECT(query_id, initial_query_id, type, event_date, event_time, Settings) ON system.query_log"]),
          f"{case}: ingest grants: sanzu.* plus REMOTE, the system tables of the exactly-once sink and the heal's columns of part_log/query_log")
     t.eq(users.get("sanzu_ingest/profile"), "sanzu_ingest", f"{case}: ingest profile")
     t.eq(users.get("grafana/grants/query"), ["GRANT SELECT ON sanzu.*"], f"{case}: grafana grants")
@@ -212,9 +214,12 @@ for case, e in EXPECT.items():
     t.eq(mgrants[:2], ["GRANT SELECT ON system.parts", "GRANT SHOW TABLES ON sanzu.*"],
          f"{case}: sanzu_metrics grants system.parts + SHOW TABLES")
     t.ok("GRANT SELECT ON sanzu.rollup_reconcile" in mgrants, f"{case}: sanzu_metrics reads the reconciliation results")
+    t.ok("GRANT SELECT ON sanzu.distinct_reconcile" in mgrants, f"{case}: sanzu_metrics reads the sketch reconciliation results")
     t.ok("GRANT SELECT ON sanzu.provenance_check" in mgrants, f"{case}: sanzu_metrics reads the provenance check results")
+    t.ok("GRANT SELECT ON sanzu.provenance_cross_shard" in mgrants, f"{case}: sanzu_metrics reads the results of the provenance check over all shards")
     for g in mgrants[2:]:
-        if g in ("GRANT SELECT ON sanzu.rollup_reconcile", "GRANT SELECT ON sanzu.provenance_check"):
+        if g in ("GRANT SELECT ON sanzu.rollup_reconcile", "GRANT SELECT ON sanzu.distinct_reconcile", "GRANT SELECT ON sanzu.provenance_check",
+                 "GRANT SELECT ON sanzu.provenance_cross_shard"):
             continue
         t.ok(re.fullmatch(r"GRANT SELECT\([a-z_, ]+\) ON sanzu\.flows_1[mh](_local)?", g),
              f"{case}: sanzu_metrics flow grant is column-scoped on a rollup: {g}")

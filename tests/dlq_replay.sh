@@ -63,6 +63,46 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 
+# 0. No stack needed (INTERRUPT_ONLY=1 runs only this): what replay.sh says on stderr when a run
+#    does not finish, in exactly-once mode and not in a dry run. A fake Connect prints two
+#    sanzu_recv lines with the hour of an insert record, then waits; the run is terminated.
+fake="$tmp/fake-connect"
+cat >"$fake" <<'FAKE'
+#!/bin/sh
+case "$1" in
+  blobl) cat >/dev/null; case "$2" in *re_match*) echo true ;; *) echo 1700000000000 ;; esac ;;
+  run)
+    echo 'level=warning msg="sanzu_recv 2026-12-01T11"'
+    echo 'level=warning msg="sanzu_recv 2026-12-01T10"'
+    echo 'level=warning msg="sanzu_recv 2026-12-01T11"'
+    echo 'level=warning msg="sanzu_recv "'
+    sleep 60 ;;
+esac
+FAKE
+chmod +x "$fake"
+unfinished() { # unfinished DELIVERY ARGS...: run replay.sh, terminate it after 3 s; stdout $tmp/o, stderr $tmp/e, status $tmp/rc
+  _d=$1; shift
+  REPLAY_CONNECT_BIN="$fake" SANZU_DELIVERY="$_d" sh connect/dlq/replay.sh "$@" >"$tmp/o" 2>"$tmp/e" &
+  _p=$!
+  sleep 3
+  kill -TERM "$_p" 2>/dev/null || true
+  _rc=0; wait "$_p" || _rc=$?
+  echo "$_rc" >"$tmp/rc"
+}
+unfinished exactly-once --idle 100
+[ "$(cat "$tmp/rc")" = 130 ] || fail "interrupt: exit status $(cat "$tmp/rc"), want 130"
+for want in "interrupted; run again to resume" "if an earlier run was interrupted, check the rollups" \
+  "this run did not finish" "clickhouse/verify_rollups.sh" "docs/dlq-replay.md" "  2026-12-01 10:00" "  2026-12-01 11:00"; do
+  grep -qF -e "$want" "$tmp/e" || { cp "$tmp/e" "$tmp/out"; fail "interrupt: stderr lacks '$want'"; }
+done
+[ "$(grep -c '^  2026-12-01 11:00' "$tmp/e")" = 1 ] || fail "interrupt: an hour is listed twice"
+grep -qi "rollups" "$tmp/o" && { cp "$tmp/o" "$tmp/out"; fail "interrupt: stdout changed (mentions rollups)"; }
+unfinished exactly-once --dry-run --idle 100
+if grep -q "this run did not finish\|earlier run was interrupted" "$tmp/e"; then cp "$tmp/e" "$tmp/out"; fail "interrupt: a dry run says to check the rollups"; fi
+unfinished at-least-once --idle 100
+if grep -q "this run did not finish\|earlier run was interrupted" "$tmp/e"; then cp "$tmp/e" "$tmp/out"; fail "interrupt: at-least-once mode says to check the rollups"; fi
+[ -z "${INTERRUPT_ONLY:-}" ] || { echo "dlq_replay: interrupt messages ok"; exit 0; }
+
 code=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$CONNECT_PORT/ready") || true
 [ "$code" = "200" ] || fail "connect /ready on port $CONNECT_PORT returned '$code' (is the stack up? make up)"
 

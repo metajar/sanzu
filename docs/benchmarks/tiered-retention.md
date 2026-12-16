@@ -30,7 +30,7 @@ number. [What the ALTERs do](#what-the-alters-do) says which claims were observe
 - Partitions are days and `ttl_only_drop_parts = 1`: a part moves, or is dropped, when its **newest**
   row is old enough. Expect up to about one day more than the nominal 3 hot and 15 total.
 - Exactly-once replays: a re-read Kafka batch makes the sink look up its offsets in `flows_local` (the
-  `prov_bm` projection, which works on either volume). With `flows-raw` kept 48 h (the default) replayed
+  `prov_units` projection, which works on either volume). With `flows-raw` kept 48 h (the default) replayed
   rows are younger than the 3 hot days. If you keep `flows-raw` longer than 3 days, or replay older rows
   from the DLQ (kept 168 h), those lookups read parts on `cold` and catch-up is slower. Moves keep part
   names, so the rollup heal (which follows `system.part_log`) is not affected (exactly-once lead,
@@ -252,7 +252,7 @@ only affects what is still stored.
 **docs/rollups.md**, replace "`sanzu.flows` keeps raw rows for 15 days.":
 
 > `sanzu.flows` keeps raw rows for 15 days, the last 3 days on the data disk and the rest on the cold disk
-> ([tiered retention](benchmarks/tiered-retention.md)).
+> ([tiered retention](tiered-retention.md)).
 
 and under "Disk use per flow":
 
@@ -265,7 +265,7 @@ and under "Disk use per flow":
 > (`/var/lib/clickhouse-cold`, raw older than 3 days). No alert watches either; check
 > `SELECT name, free_space, total_space FROM system.disks`. Below 10 % free on `default`, ClickHouse moves
 > raw parts to `cold` early. To change hot days or retention follow
-> [tiered retention](benchmarks/tiered-retention.md#changing-hot-days-or-raw-retention): set
+> [tiered retention](tiered-retention.md#changing-hot-days-or-raw-retention): set
 > `materialize_ttl_recalculate_only = 1` before any `MODIFY TTL`, and keep the query-log TTL equal to raw
 > retention.
 

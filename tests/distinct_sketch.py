@@ -9,7 +9,9 @@ read from docs/benchmarks/distinct-sketch.md (3 x the measured worst RMSE):
   - the sketch rows exist on BOTH replicas' local tables (the MV fires on the replica that took the
     insert; the replicated target copies the part) and each replica's merge is within the bound;
   - the sketches are keyed by the boundary columns (a second interface pair is a separate row);
-  - the reconciliation view (sanzu.rollup_reconcile) does not read the new tables;
+  - sanzu.rollup_reconcile_mv does not read the sketch tables; sanzu.distinct_reconcile_mv (0218) does: it
+    finds no difference in the hour, and after the sketch rows are deleted from flows_distinct_5m_local
+    two checks record the same one and the Prometheus scrape query, as sanzu_metrics, counts the hour;
   - the 5m sketch table keeps 30 days and the 1h one 365 on both replicas (migration 0214);
   - the dashboard's time filter on a 1-minute window returns the whole bucket around it, not nothing.
 Rows are removed afterwards. Quiet on success.
@@ -69,6 +71,43 @@ def doc_numbers():
     if not m or not p:
         raise RuntimeError(f"{DOC}: no 'Precision: P = N' / 'Error string: `estimated; RMSE x %, max y % (n seeds + zipf data)`' lines")
     return int(p.group(1)), float(m.group(1)), float(m.group(2)), int(m.group(3))
+
+
+def scrape_sql():
+    """The query of the clickhouse-rollup-reconcile job in prometheus/prometheus.yaml (no YAML parser here)."""
+    lines = open(os.path.join(ROOT, "prometheus", "prometheus.yaml")).read().splitlines()
+    i = next(n for n, l in enumerate(lines) if l.strip() == "- job_name: clickhouse-rollup-reconcile")
+    i = next(n for n in range(i, len(lines)) if lines[n].strip() == "- >-") + 1
+    indent = len(lines[i]) - len(lines[i].lstrip())
+    out = []
+    for line in lines[i:]:
+        if line.strip() and len(line) - len(line.lstrip()) < indent:
+            break
+        out.append(line.strip())
+    return " ".join(filter(None, out))
+
+
+def sketch_check(hour):
+    """One run of distinct_reconcile_mv on this replica: {rollup: [raw - sketch srcs, dsts, exporters that differ]}."""
+    mark = ch("SELECT toUnixTimestamp64Milli(now64(3))")
+    ch("SYSTEM REFRESH VIEW sanzu.distinct_reconcile_mv")
+    ch("SYSTEM WAIT VIEW sanzu.distinct_reconcile_mv")
+    out = ch(f"SELECT `rollup`, argMax(raw_src_addrs - rollup_src_addrs, check_time), "
+             f"argMax(raw_dst_addrs - rollup_dst_addrs, check_time), argMax(differing_exporters, check_time), argMax(raw_src_addrs, check_time) "
+             f"FROM sanzu.distinct_reconcile WHERE hour = toDateTime({hour}) "
+             f"AND check_time >= fromUnixTimestamp64Milli({mark}) GROUP BY `rollup` FORMAT TSV")
+    got = {r: [int(s), int(d), int(n)] for r, s, d, n, raw in (line.split("\t") for line in out.splitlines()) if int(raw)}
+    if set(got) != {"distinct_5m", "distinct_1h"}:
+        first = ch("SELECT max(checks_from) FROM sanzu.distinct_reconcile")
+        raise RuntimeError(f"distinct_reconcile did not check raw rows of hour {hour}: {out!r} (checks_from {first}: "
+                           f"1970 only if raw was empty when 0218 ran)")
+    return got
+
+
+def mismatch_hours():
+    """{rollup: hours} of this replica from the Prometheus scrape query, as its user."""
+    out = ch(scrape_sql(), user="sanzu_metrics", password="sanzu_metrics")
+    return dict(re.findall(r'^sanzu_rollup_mismatch_hours\{.*rollup="(\w+)".*\} (\d+)', out, re.M))
 
 
 UPGRADE_EXPORTER = "2001:db8:d1:214::1"
@@ -140,7 +179,12 @@ def main():
     tag = random.randrange(0x1000, 0xffff)
     marker = f"TEST-DISTINCT-{int(time.time())}-{os.getpid()}"
     exporter = f"2001:db8:d1:{tag:x}::1"
-    h0 = (int(time.time()) // 3600 - 49) * 3600
+    other = f"2001:db8:d1:{tag:x}::2"
+    # the hour 48 hours before the last closed one, which the reconciliation always checks; its hours move at
+    # 10 past, so do not straddle that
+    while 420 <= time.time() % 3600 < 605:
+        time.sleep(5)
+    h0 = ((int(time.time()) - 600) // 3600 - 49) * 3600
     t5 = [h0 + 300 * 3, h0 + 300 * 7]            # two 5m buckets in the hour
     # addresses: bucket 0 srcs 0..N-1, bucket 1 srcs N-OVERLAP..2N-OVERLAP-1 (OVERLAP shared)
     src_range = [(0, N_SRC), (N_SRC - OVERLAP, 2 * N_SRC - OVERLAP)]
@@ -244,11 +288,33 @@ def main():
             est = int(ch(f"SELECT uniqCombined64Merge({p})(src_addrs) FROM sanzu.{tbl} WHERE {cond} "
                          f"AND exporter_address = toIPv6('{exporter}') AND in_if_index = 1"))
             check(f"1-minute window on {tbl}", est, want)
-        # reconciliation does not read the sketch tables
-        defs = ch("SELECT groupConcat(' ')(create_table_query) FROM system.tables WHERE database = 'sanzu' "
-                  "AND name LIKE '%reconcile%'")
+        # the sketches have a reconciliation of their own
+        defs = ch("SELECT create_table_query FROM system.tables WHERE database = 'sanzu' AND name = 'rollup_reconcile_mv'")
         if "flows_distinct" in defs:
-            errs.append("a rollup_reconcile object reads flows_distinct_*")
+            errs.append("rollup_reconcile_mv reads flows_distinct_* (distinct_reconcile_mv does that)")
+        got = sketch_check(h0)
+        if got != {"distinct_5m": [0, 0, 0], "distinct_1h": [0, 0, 0]}:
+            errs.append(f"raw - sketch in the test hour, nothing lost: {got}, want 0 everywhere")
+        # the 5m sketches under another exporter: the sums over the exporters agree, two exporters differ
+        ch(f"INSERT INTO sanzu.flows_distinct_5m_local SELECT * REPLACE (toIPv6('{other}') AS exporter_address) "
+           f"FROM (SELECT * FROM sanzu.flows_distinct_5m_local WHERE exporter_address = toIPv6('{exporter}'))")
+        ch(f"ALTER TABLE sanzu.flows_distinct_5m_local DELETE WHERE exporter_address = toIPv6('{exporter}') "
+           f"SETTINGS mutations_sync = 2")
+        got = sketch_check(h0)
+        if got != {"distinct_5m": [0, 0, 2], "distinct_1h": [0, 0, 0]}:
+            errs.append(f"5m sketches moved to another exporter: {got}, want sums that agree and 2 differing exporters")
+        sketch_check(h0)
+        if mismatch_hours()["distinct_5m"] == "0":
+            errs.append("the scrape query does not count an hour whose differences cancel between two exporters")
+        ch(f"ALTER TABLE sanzu.flows_distinct_5m_local DELETE WHERE exporter_address = toIPv6('{other}') "
+           f"SETTINGS mutations_sync = 2")
+        first, second = sketch_check(h0), sketch_check(h0)
+        if first != second or min(first["distinct_5m"]) <= 0 or first["distinct_1h"] != [0, 0, 0]:
+            errs.append(f"raw - sketch after deleting 5m sketch rows: {first}, then {second}; want the same twice, "
+                        f"distinct_5m above 0, distinct_1h 0")
+        hours = mismatch_hours()
+        if set(hours) != {"1m", "5m", "1h", "distinct_5m", "distinct_1h"} or hours["distinct_5m"] == "0":
+            errs.append(f"the scrape query does not count the mismatched sketch hour: {hours}")
     except (RuntimeError, OSError, ValueError) as e:
         errs.append(str(e))
     finally:
@@ -259,9 +325,14 @@ def main():
                 pass
         for t in ("flows_distinct_5m_local", "flows_distinct_1h_local"):
             try:
-                ch(f"ALTER TABLE sanzu.{t} ON CLUSTER '{cluster}' DELETE WHERE exporter_address = toIPv6('{exporter}')")
+                ch(f"ALTER TABLE sanzu.{t} ON CLUSTER '{cluster}' DELETE WHERE exporter_address IN (toIPv6('{exporter}'), toIPv6('{other}')) "
+                   "SETTINGS mutations_sync = 2")
             except (RuntimeError, OSError):
                 pass
+        try:
+            ch("SYSTEM REFRESH VIEW sanzu.distinct_reconcile_mv")  # clears the planted difference
+        except (RuntimeError, OSError):
+            pass
     for e in errs:
         print("distinct_sketch: FAIL: " + e, file=sys.stderr)
     if not errs:

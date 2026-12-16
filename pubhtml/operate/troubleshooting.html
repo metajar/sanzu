@@ -247,7 +247,7 @@ make logs SERVICE=connect</code></pre>
   <li><strong>Too low:</strong> check <em>Traffic with unknown sampling rate</em>. Rate 0 is counted 1:1. Set the rate in <code>exporters.csv</code> or have the router send its sampler option table.</li>
   <li><strong>Doubled:</strong> sampling is probably on for both input and output, or Count is <em>Every record</em> or <em>Crossing the edge</em>. Sample on input only.</li>
   <li><strong>Spiky graphs:</strong> set <em>Flow export interval (s)</em> to your routers' active timeout.</li>
-  <li><strong>A little off after a crash or restart:</strong> in at-least-once mode (and in 0.1.x) a batch can be stored twice. In exactly-once mode, the default, raw holds each record once, so a difference is more likely a rollup that missed a push: run the provenance audit for the hour, and if it finds 0 duplicate pairs and no missing offsets, rebuild all three rollups from raw (<a href="monitoring.html#sanzurollupmismatch">SanzuRollupMismatch</a>).</li>
+  <li><strong>A little off after a crash or restart:</strong> in at-least-once mode (and in 0.1.x) a batch can be stored twice. In exactly-once mode, the default, raw holds each record once (except after a power loss or host crash of a ClickHouse server), so a difference is more likely a rollup that missed a push: run the provenance audit for the hour, and if it finds 0 duplicate pairs and no missing offsets, rebuild all three rollups from raw (<a href="monitoring.html#sanzurollupmismatch">SanzuRollupMismatch</a>).</li>
   <li><strong>Too high after a DLQ replay:</strong> records may have been sent twice (<a href="dlq-replay.html#duplicates">limits</a>).</li>
   <li><strong>Missing packets:</strong> see the next entry.</li>
 </ul>

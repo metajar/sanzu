@@ -377,7 +377,8 @@ class Monitor(threading.Thread):
             e["states"].add(al["state"])
             e["firing"] = e["firing"] or al["state"] == "firing"
             lab = {k: v for k, v in al["labels"].items() if k in ("pod", "instance", "partition", "node",
-                                                                  "namespace", "exporter", "replica")}
+                                                                  "namespace", "exporter", "replica",
+                                                                  "rollup", "reason")}
             e["labels"].add(json.dumps(lab, sort_keys=True))
 
 

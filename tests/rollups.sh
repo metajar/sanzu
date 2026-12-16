@@ -117,6 +117,10 @@ cleanup() {
     for t in $TABLES; do
         q "ALTER TABLE sanzu.$t DELETE WHERE startsWith(flow_type, '$marker') SETTINGS mutations_sync = 2" >/dev/null 2>&1 || true
     done
+    # the sketches have no flow_type; 192.0.2.9 is this test's exporter only
+    for t in flows_distinct_5m_local flows_distinct_1h_local; do
+        q "ALTER TABLE sanzu.$t DELETE WHERE exporter_address = toIPv6('::ffff:192.0.2.9') SETTINGS mutations_sync = 2" >/dev/null 2>&1 || true
+    done
     [ "$checked" = 0 ] || (check_now) >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -256,7 +260,8 @@ expect_scrape() { # expect_scrape N1m N5m N1h (mismatched hours, per replica)
     done
 }
 PROM="http://localhost:$(envget PROMETHEUS_PORT 9090)/api/v1/query"
-expect_prom() { # expect_prom N1m N5m N1h: wait for the series on both replicas, and the alerts
+expect_prom() { # expect_prom N1m N5m N1h: wait for the series on both replicas, and the alerts (the sketches'
+    # series, distinct_*, are checked by tests/distinct_sketch.py)
     _want=""
     _alerts=""
     for _r in $REPLICAS; do
@@ -267,11 +272,11 @@ expect_prom() { # expect_prom N1m N5m N1h: wait for the series on both replicas,
     done
     _t0=$(date +%s)
     while :; do
-        _got=$(curl -sS "$PROM" --data-urlencode 'query=sanzu_rollup_mismatch_hours' | python3 -c '
+        _got=$(curl -sS "$PROM" --data-urlencode 'query=sanzu_rollup_mismatch_hours{rollup!~"distinct_.*"}' | python3 -c '
 import json, sys
 r = json.load(sys.stdin)["data"]["result"]
 print("".join(sorted("%s/%s=%s " % (x["metric"]["replica"], x["metric"]["rollup"], x["value"][1]) for x in r)), end="")')
-        _gota=$(curl -sS "$PROM" --data-urlencode 'query=ALERTS{alertname="SanzuRollupMismatch",alertstate=~"pending|firing"}' | python3 -c '
+        _gota=$(curl -sS "$PROM" --data-urlencode 'query=ALERTS{alertname="SanzuRollupMismatch",alertstate=~"pending|firing",rollup!~"distinct_.*"}' | python3 -c '
 import json, sys
 r = json.load(sys.stdin)["data"]["result"]
 print("".join(sorted("%s/%s " % (x["metric"]["replica"], x["metric"]["rollup"]) for x in r)), end="")')
@@ -414,6 +419,23 @@ for R in $ROLLUPS; do expect_diff "$H0" "$R" "0 0 0"; done
 expect_diff "$HPREV" 1h "0 0 0"
 expect_diff "$HOLD" 1h "0 0 0"
 expect_diff "$HLATE" 1h "0 0 0"
+expect_scrape 0 0 0
+
+# The test's rows of flows_1h moved to another exporter: the totals agree, two exporters differ (0219).
+q "INSERT INTO sanzu.flows_1h_local SELECT * REPLACE (toIPv6('::ffff:192.0.2.10') AS exporter_address)
+   FROM sanzu.flows_1h_local WHERE flow_type = '$marker' AND time_received = toDateTime($H0)" >/dev/null
+q "ALTER TABLE sanzu.flows_1h_local DELETE WHERE flow_type = '$marker' AND exporter_address = toIPv6('::ffff:192.0.2.9')
+   AND time_received = toDateTime($H0) SETTINGS mutations_sync = 2" >/dev/null
+check_now
+expect_diff "$H0" 1h "0 0 0"
+for h in $REPLICAS; do
+    got=$(chx "$h" -q "SELECT differing_exporters, differs FROM sanzu.rollup_reconcile WHERE hour = toDateTime($H0) AND \`rollup\` = '1h' ORDER BY check_time DESC LIMIT 1 FORMAT TSV")
+    [ "$got" = "$(printf '2\t1')" ] || fail "$h: rows moved between exporters: (differing_exporters, differs) is '$got', want 2 1"
+done
+check_now
+expect_scrape 0 0 1
+rebuild 1h "$H0"
+check_now
 expect_scrape 0 0 0
 
 # The INSERT without the DELETE counts the hour twice, and is caught.

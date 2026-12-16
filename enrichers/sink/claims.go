@@ -5,8 +5,21 @@ import (
 	"time"
 )
 
-// Token returns the insert_deduplication_token of a claim:
-// <topic>:<p>:<o>:<t>:s<S>, plus :v<n> after a retry with a fresh token.
+// UnitToken returns the insert_deduplication_token of a claim at index n of its cell in generation gen:
+// <topic>:<p>:d<YYYYMMDD>:g<gen>:u<n>:s<shard>of<S>; shard is 0-based here and 1-based in the token (as
+// insert_shard_id). Its rows carry sanzu_unit = gen<<32 | n+1. Keeper keeps one INSERT per token, so two
+// writers at the same index store one of their claims. The shard is in the token because a server logs the
+// INSERTs it forwards to other shards too: system.query_log must tell each shard's INSERTs apart.
+func UnitToken(topic string, partition int32, day int, gen uint32, n, shard, shards int) string {
+	if shards < 1 {
+		shards = 1
+	}
+	return fmt.Sprintf("%s:%d:d%d:g%d:u%d:s%dof%d", topic, partition, day, gen, n, shard+1, shards)
+}
+
+// Token returns the insert_deduplication_token of the first-offset format:
+// <topic>:<p>:<o>:<t>:s<S>, plus :v<n> after a retry with a fresh token. Claims used it before the unit
+// tokens (UnitToken); the heal still parses it.
 func Token(topic string, partition int32, firstOffset, firstTime int64, shards, v int) string {
 	if shards < 1 {
 		shards = 1
@@ -49,34 +62,43 @@ type cutOpts struct {
 	mixPartition bool // rows mode: rows of several partitions
 }
 
-// cutClaims cuts the items (offset order) into claims: maximal runs of one
-// partition and one day (3.2), capped at maxRows, each split by shard.
+// cutClaims cuts the items (offset order) into claims: the rows of one partition and one day (3.2),
+// in offset order, capped at maxRows, each split by shard. Rows of one day need not be consecutive (a
+// midnight with interleaved collector clocks alternates days at every record): a unit token names the
+// claim's index in its cell, not a first offset, so one claim per cell replaces one per run.
 func cutClaims(items []*item, o cutOpts) []*claim {
-	var out []*claim
-	var run []*item
-	var runDay int
-	var runPart int32
-	flush := func() {
-		if len(run) == 0 {
-			return
-		}
-		out = append(out, splitShards(run, runPart, runDay, o.shards, o.weights)...)
-		run = nil
+	type key struct {
+		p   int32
+		day int
 	}
+	var order []key
+	runs := map[key][]*item{}
+	var out []*claim
 	for _, it := range items {
 		if !it.row.HasProvenance() {
 			continue
 		}
-		d := Day(it.row.Time, o.loc)
-		if len(run) > 0 && ((d != runDay && !o.spanDays) || it.row.Partition != runPart || len(run) >= o.maxRows) {
-			flush()
+		k := key{it.row.Partition, Day(it.row.Time, o.loc)}
+		if o.spanDays {
+			k.day = -1
 		}
-		if len(run) == 0 {
-			runDay, runPart = d, it.row.Partition
+		if _, ok := runs[k]; !ok {
+			order = append(order, k)
 		}
-		run = append(run, it)
+		runs[k] = append(runs[k], it)
 	}
-	flush()
+	for _, k := range order {
+		run := runs[k]
+		day := k.day
+		if day == -1 {
+			day = Day(run[0].row.Time, o.loc) // broken variant: the first row's day
+		}
+		for len(run) > 0 {
+			n := min(len(run), o.maxRows)
+			out = append(out, splitShards(run[:n], k.p, day, o.shards, o.weights)...)
+			run = run[n:]
+		}
+	}
 	return out
 }
 

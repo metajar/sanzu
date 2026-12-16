@@ -192,6 +192,8 @@ before/after is the lead's single window for all of wave B.
 
 ## The exactly-once projection `prov_bm` coexists (condition 4a)
 
+Measured with `prov_bm`, which `prov_units` has since replaced (same projection plus the `sanzu_unit` key; not measured again here).
+
 `prov_bm` from `am/lead-exactly-once`'s `0203_exactly_once.sql` was applied by hand on the scratch stack
 (never committed), then the bloom filters and projections were added next to it. The sink's offset lookup
 (the query in `enrichers/sink/ch_http.go` `Lookup`) was run through `EXPLAIN indexes = 1, projections = 1`:
@@ -305,3 +307,5 @@ the two indexes. Variable descriptions tell the user that exact addresses are fa
 > `sanzu.flows_local` skip indexes (0212): `src_addr_bf`, `dst_addr_bf` — `bloom_filter(0.01)`, granularity 4,
 > on `src_addr` / `dst_addr`. They coexist with projection `prov_bm` (0203): the sink's offset lookup still
 > reads `prov_bm`.
+
+(`prov_bm` has since been replaced by `prov_units`; [schema.md](../schema.md) has the current text.)
