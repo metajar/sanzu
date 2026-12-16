@@ -954,6 +954,7 @@ def fault_keeper_stall(ds, info):
 
 
 KEEPER_OUTAGE_S = int(os.environ.get("KEEPER_OUTAGE_S", "720"))
+KEEPER_OUTAGE_PARTS = int(os.environ.get("KEEPER_OUTAGE_PARTS", "6"))  # INSERTs waiting in their commit when Keeper is stopped
 FLOW_TABLES = ("flows_local", "flows_1m_local", "flows_5m_local", "flows_1h_local", "flows_distinct_5m_local",
                "flows_distinct_1h_local")
 
@@ -1153,6 +1154,11 @@ def started_at(service):
     return run(["docker", "inspect", "-f", "{{.State.StartedAt}}", container(service)]).decode().strip()
 
 
+def parts_wanted(waited):
+    """How many INSERTs must wait in their commit before Keeper is stopped, after `waited` s: fewer when they do not come."""
+    return KEEPER_OUTAGE_PARTS if waited < 60 else min(3, KEEPER_OUTAGE_PARTS) if waited < 90 else 1
+
+
 def fault_keeper_outage(ds, info, meter):
     """See the module docstring. The failpoint holds each INSERT for 5 s between writing its part and the Keeper commit,
     so that stopping Keeper finds INSERTs exactly there; it is off again long before Keeper is back."""
@@ -1167,18 +1173,22 @@ def fault_keeper_outage(ds, info, meter):
         try:
             for r in REPLICAS:
                 eo_lib.failpoint(system_on, r, "rmt_delay_commit_part")
-            seen = {}  # part -> when first seen
+            seen, armed = {}, time.time()  # part -> when first seen
 
             def committing():
-                """A new raw part on clickhouse-01 that has been waiting for half a second: not a fetch or a merge."""
+                """New raw parts on clickhouse-01 that have waited for half a second (not a fetch or a merge) and have more than a
+                second left of their 5: enough of them to stop Keeper, or none. Each becomes a part that Keeper does not know. On
+                2026-12-16 the first one was enough, and five INSERTs came one second too late."""
                 now = time.time()
                 names = {n for n, in rows("SELECT name FROM system.parts WHERE database = 'sanzu' AND table = 'flows_local' "
                                           "AND _state = 'PreActive' AND level = 0")}
-                return [n for n in names if now - seen.setdefault(n, now) >= 0.5]
+                waiting = [n for n in names if 0.5 <= now - seen.setdefault(n, now) <= 3.5]
+                return waiting if len(waiting) >= parts_wanted(now - armed) else []
             try:
-                wait("no INSERT was seen waiting in its Keeper commit", committing, 60, every=0.1)
+                waiting = wait("no INSERT was seen waiting in its Keeper commit", committing, 120, every=0.1)
             except Fail as e:
                 raise Miss(str(e))
+            info["window"].update(parts_waiting_at_the_stop=len(waiting), waited_for_them_s=round(time.time() - armed, 1))
             asked = time.time()
             run(["docker", "stop", "-t", "1", keeper])  # less than the 5 s the INSERTs wait
             stopped = time.time()
@@ -1268,7 +1278,7 @@ def fault_keeper_outage(ds, info, meter):
             log("keeper-outage: part %s %s %s: left by %s; %s %s s after Keeper's return; partition %s held after it until (s) "
                 "%s; %d lines of Connect's log name the part" % (k + (x["way"], x["ended"], end[0], p, held or "not held",
                                                                      x["named_in_connects_log"])))
-        kind2 = [x for x in w["parts"] if x["table"] == "flows_local" and x["active_when_keeper_answered"]]
+        kind2 = [x for x in w["parts"] if x["table"] == "flows_local"]
         w["ways"] = dict(collections.Counter(x["way"] for x in kind2))
         # a rollup may be short only where the sink counted it (docs/delivery.md), and by no more
         queries, parts, _ = insert_overlaps.collect(rows, system_on, REPLICAS, since, int(time.time()))
@@ -1276,7 +1286,10 @@ def fault_keeper_outage(ds, info, meter):
         counted = counted_cells("\n".join(connect_log))
         short = lasting(lambda: [(t,) + tuple(x) for t in ROLLUPS for x in rollup_diff(t, 12)])
         w["rollups_short"], w["starved_cells"], w["counted_cells"] = short, sorted(starved), {"%s d%s" % c: v for c, v in counted.items()}
-        bad += ["keeper-outage: " + x for x in uncounted_shortfall(short, starved, counted)]
+        unnamed = eo_lib.summarize(*meter.snapshot())["rollups_unverified"] - sum(
+            1 for _ in unverified_lines("\n".join(connect_log)))
+        bad += ["keeper-outage: " + x + (" (by a log line; its metric counted %d without one)" % unnamed if unnamed > 0 else "")
+                for x in uncounted_shortfall(short, starved, counted)]
         log("keeper-outage: rollups against raw %s; cells whose INSERT left a rollup without a part %s; counted by the sink %s" % (
             short or "equal", sorted(starved) or "none", counted or "none"))
         for when, part in (("during_the_outage", [s for s in samples if s[0] < back]),
@@ -3472,7 +3485,9 @@ def hit_line(fault, ds, info, note):
             left(w.get("stored_at_the_start")), ds.n)
     if fault == "keeper-outage":
         n = get("of_them_still_active")
-        return n > 0, "%d raw parts (%d rows) not in Keeper after %s s without it, %d still Active when it answered (left by: " \
+        # a part that was Active at Keeper's start is a hit, also if ClickHouse took it out before the first look: the sink
+        # may have read it in between (2026-12-16: it did)
+        return get("raw_parts_not_in_keeper") > 0, "%d raw parts (%d rows) not in Keeper after %s s without it, %d still Active when it answered (left by: " \
             "%s), %d detached later; %d rollup parts, %d detached; %s before it" % (
                 get("raw_parts_not_in_keeper"), get("raw_rows_not_in_keeper"), get("keeper_away_s"), n,
                 json.dumps(w.get("ways")), get("raw_parts_detached"), get("rollup_parts_not_in_keeper"),
@@ -3762,6 +3777,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
     info["load_before"], keeper_before = host_load(), keeper_reading()
     sink_before = meter.begin_fault()
     dlq_before = sum(end_offsets("flows-dlq").values())
+    committed_before = read_offsets() if MODE == "exactly-once" else None
     log_since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     del FAULT_FINDINGS[:]
     stop = False
@@ -3870,6 +3886,10 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         note.update(attribute(ds, first, info))
         note["audit"], audit_bad = audit(fault, ds, duplicates)
         bad += audit_bad
+        if MODE == "exactly-once":
+            note["committed_offsets"], offsets_bad = judge_committed(
+                fault, committed_before, sum(end_offsets("flows-dlq").values()) - dlq_before)
+            bad += offsets_bad
         checked = provenance_check() if ds.reconciles and reconciled and hour_checked() else None
         if checked is not None:
             note["provenance_check_duplicates"] = checked
@@ -4681,6 +4701,73 @@ def attribute(ds, stored, info):
         out["duplicated_offsets_not_committed_at_kill"] = sum(1 for p, o in pairs.values() if o >= c.get(p, 0))
         out["duplicated_ids_stored_before_restart"] = len(dup.keys() & info["stored_uncommitted_ids"])
     return out
+
+
+COMMITTED_BUT_ABSENT = """
+SELECT kafka_partition, sum(n), groupArray((a, n)) FROM
+(SELECT kafka_partition, lagInFrame(o, 1, f - 1) OVER (PARTITION BY kafka_partition ORDER BY o ROWS BETWEEN UNBOUNDED PRECEDING
+        AND CURRENT ROW) + 1 AS a, o - a AS n FROM
+ (SELECT DISTINCT kafka_partition, toInt64(kafka_offset) AS o, bound.1 AS f, bound.2 AS e, %(bounds)s[toString(kafka_partition)] AS bound
+  FROM %(table)s WHERE mapContains(%(bounds)s, toString(kafka_partition)) AND o >= f AND o < e
+  UNION ALL SELECT toUInt16(tupleElement(x, 1)), tupleElement(x, 3), tupleElement(x, 2), tupleElement(x, 3),
+        (tupleElement(x, 2), tupleElement(x, 3)) FROM (SELECT arrayJoin(%(list)s) AS x)))
+WHERE n > 0 GROUP BY kafka_partition ORDER BY kafka_partition"""
+
+
+def every_committed_offset():
+    """{partition: committed offset, 0 where Kafka shows none} of every partition; Fail if Kafka does not show them all."""
+    out = kafka_tool("kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --group sanzu-connect")
+    got = {}
+    for f in map(str.split, out.splitlines()):
+        if len(f) > 4 and f[1] == "flows-raw" and (f[3].isdigit() or f[3] == "-"):
+            got[int(f[2])] = int(f[3]) if f[3] != "-" else 0
+    if len(got) != PARTITIONS:
+        raise Fail("Kafka shows the committed offsets of %d of %d partitions" % (len(got), PARTITIONS))
+    return got
+
+
+def read_offsets():
+    """every_committed_offset(), or why they cannot be read."""
+    try:
+        return wait("committed offsets", every_committed_offset, 30, every=3)
+    except (Fail, OSError, subprocess.SubprocessError) as e:
+        return str(e)
+
+
+def judge_committed(fault, before, dead):
+    """(note, problems): is every offset that the group committed during the fault in raw? All partitions, the live traffic too,
+    which audit() leaves out. dead: records dead-lettered meanwhile; they are committed and not in raw."""
+    after = read_offsets()  # before raw is read: what is stored later cannot be blamed
+    note = {"before": before, "after": after, "dead_lettered": dead}
+    why = ("the fault deletes rows on purpose" if fault == "raise-forgotten" else
+           "before the fault: %s" % before if isinstance(before, str) else "after it: %s" % after if isinstance(after, str) else None)
+    if why is None:
+        try:
+            sync_replicas()  # rows are committed as soon as one replica has them, and the read may ask the other
+            note["absent"] = committed_but_absent(before, after)
+        except (Fail, OSError, ValueError, subprocess.SubprocessError) as e:
+            why = "raw could not be read: %s" % e
+    if why:
+        note["not_decidable"] = why
+        log("%s: committed offsets against raw: NOT DECIDABLE: %s" % (fault, why))
+        # this fault exists for this check, so it does not pass without it
+        return note, ["%s: committed offsets against raw: not decidable: %s" % (fault, why)] if fault == "keeper-outage" else []
+    n = sum(v[0] for v in note["absent"].values())
+    note["checked"] = sum(max(0, after[p] - before[p]) for p in after)
+    said = "%d of %d rows committed to Kafka during the fault are not in raw, %d were dead-lettered" % (n, note["checked"], dead)
+    log("%s: %s %s" % (fault, said, note["absent"] or ""))
+    return note, ["%s: %s: {partition: [rows, [(first offset, rows)]]} %s" % (fault, said, note["absent"])] if n != dead else []
+
+
+def committed_but_absent(start, end, table=None):
+    """{partition: [rows, "[(first offset, how many), ...]"]} of the offsets from `start` to `end` that raw does not hold."""
+    span = {p: (start[p], e) for p, e in end.items() if e > start[p]}
+    if not span:
+        return {}
+    q = COMMITTED_BUT_ABSENT % {
+        "table": table or "sanzu.flows", "list": "[%s]" % ", ".join("(%d, toInt64(%d), toInt64(%d))" % ((p,) + s) for p, s in span.items()),
+        "bounds": "map(%s)" % ", ".join("'%d', (toInt64(%d), toInt64(%d))" % ((p,) + s) for p, s in span.items())}
+    return {int(p): [int(n), gaps] for p, n, gaps in rows(" ".join(q.split()))}
 
 
 def audit(fault, ds, duplicates):

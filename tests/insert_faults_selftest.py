@@ -206,7 +206,7 @@ got = f.gone_and_detached({("ch1", "flows_local", "d_2_2_0"), ("ch1", "flows_loc
 check(got == ({("ch1", "flows_local", "d_2_2_0")},) * 2, "gone_and_detached: %r" % (got,))
 f.rows, f.REPLICAS = real_rows, real_replicas
 for w, want in (({"raw_parts_not_in_keeper": 0, "rollup_parts_not_in_keeper": 3, "rollup_parts_detached": 3}, False),
-                ({"raw_parts_not_in_keeper": 2, "of_them_still_active": 0, "raw_parts_detached": 2}, False),
+                ({"raw_parts_not_in_keeper": 2, "of_them_still_active": 0, "raw_parts_detached": 2}, True),
                 ({"raw_parts_not_in_keeper": 2, "of_them_still_active": 2}, True)):
     got = f.hit_line("keeper-outage", ds1, {"window": w, "stored_at_fault": 600}, {})
     check(got[0] is want, "hit_line keeper-outage %r: %r" % (w, got))
@@ -245,6 +245,20 @@ except f.Fail:
     ended = False
 signal.signal(signal.SIGTERM, before)
 check(ended, "SIGTERM ends a run that waits")
+check([f.parts_wanted(t) for t in (0, 59, 61, 95)] == [6, 6, 3, 1], "parts_wanted")
+keep = f.read_offsets, f.committed_but_absent, f.sync_replicas
+f.sync_replicas = lambda: None
+f.read_offsets, f.committed_but_absent = lambda: {1: 1016, 2: 50}, lambda a, b: {1: [8, "[(1000,8)]"]}
+note, bad = f.judge_committed("ch-kill", {1: 900, 2: 50}, 0)
+check(len(bad) == 1 and "8 of 116 rows" in bad[0] and note["after"] == {1: 1016, 2: 50}, "judge_committed: rows lost: %r" % bad)
+check(f.judge_committed("data-error-bisect", {1: 900, 2: 50}, 8)[1] == [], "judge_committed: all of them dead-lettered")
+check(f.judge_committed("ch-kill", "no answer", 0)[1] == [] and len(f.judge_committed("keeper-outage", "no answer", 0)[1]) == 1
+      and "not_decidable" in f.judge_committed("ch-kill", "no answer", 0)[0], "judge_committed: not decidable")
+f.read_offsets, f.committed_but_absent, f.sync_replicas = keep
+real_tool, f.kafka_tool = f.kafka_tool, lambda a: "GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG\n" + "\n".join(
+    "sanzu-connect flows-raw %d %s 9 0 c h i" % (p, "-" if p else 5) for p in range(f.PARTITIONS))
+check(f.every_committed_offset() == {p: 0 if p else 5 for p in range(f.PARTITIONS)}, "every_committed_offset")
+f.kafka_tool = real_tool
 looks = iter([[("t", 1, 50, 40), ("t", 2, 9, 5)], [("t", 2, 9, 5)], [("t", 2, 9, 5), ("t", 1, 60, 50)], [("t", 2, 9, 5)]])
 check(f.lasting(lambda: next(looks), every=0) == [("t", 2, 9, 5)], "lasting: only what every look shows")
 check(f.lasting(lambda: [], every=0) == [], "lasting: nothing")
