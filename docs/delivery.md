@@ -22,12 +22,12 @@ because the pipelines need the `sanzu_enrichers` processor). The other exit path
 - different batch boundaries on replay;
 - a replay at any later time while the row is still in raw, and a consumer-group reset.
 
-**Rollups are exact except after an in-ClickHouse write failure.** `flows_1m`, `flows_5m` and `flows_1h` count a stored record once, with
-one exception that Sanzu cannot prevent: ClickHouse writes the raw rows and then pushes them to the three rollups through materialized views,
+**Rollups are exact except after an in-ClickHouse write failure, or when two writers meet at one unit index.** `flows_1m`, `flows_5m` and `flows_1h` count a stored record once, with
+two exceptions that Sanzu cannot prevent, both with one cause: ClickHouse writes the raw rows and then pushes them to the three rollups through materialized views,
 and those two steps are not one atomic commit ([ClickHouse issue 104661](https://github.com/ClickHouse/ClickHouse/issues/104661)). If a
 push fails after the raw commit (a ClickHouse crash between the two, or a failure inside one rollup's view), the rollups are **short**.
-If that failure is combined with a race between two writers for the same unit index of a cell ([How it works](#how-it-works), item 6; any two
-writers working in one partition and day at once can meet there, not only two that start at the same offset), they can be **short or over**, and all three can be over by the same amount and agree
+If two writers race for the same unit index of a cell with different rows, for example while a partition changes its owner ([How it works](#how-it-works), item 6; any two
+writers working in one partition and day at once can meet there, not only two that start at the same offset), raw keeps one writer's rows, and a rollup can take the other's, because each deduplicates for itself. **No push has to fail for this** (shown in the simulator, not yet on a server). The rollups can then be **short or over**, and all three can be over by the same amount and agree
 with each other. One failing push aborts all three. The rollup heal below does not see this: `mv_ok` is satisfied by any logged query with that token. The sink counts the cases it can see
 (`sanzu_sink_rollups_unverified_total`, `sanzu_sink_claims_lost_total`), not all of them. The rollup reconciliation reports the difference
 about 30 minutes after the hour ends, and **a rebuild from raw fixes it, after the provenance audit shows raw is clean** (a rebuild copies raw into the rollups, so it is right only when raw is). The triage is in [the runbook](operations-runbook.md#sanzurollupmismatch) and [rollups](rollups.md).
@@ -172,8 +172,8 @@ patched: an open item for Bento users. The unit index protects raw against its z
 
 Besides the conditions above, exactly-once rests on these, and can fail when they do not hold:
 
-- **A rollup push that fails**, combined with a race for the same unit index in a cell, can leave the rollups short or over, and `mv_ok`
-  hides it (above). The reconciliation reports the difference.
+- **Two writers that meet at the same unit index of a cell with different rows** can leave the rollups short or over, with or without a failed push, and `mv_ok`
+  hides it (above; a count for it is proposed, TODO(lead)). The reconciliation reports the difference.
 - **A process frozen longer than the deduplication window** between the lookup-age check (30 s) and the send of an INSERT: the record that would
   have stopped it has expired.
 - **A process frozen for more than 15 minutes** between its age check and its send, after the generation was raised, can store a raw duplicate
