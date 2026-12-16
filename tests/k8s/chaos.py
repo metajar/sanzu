@@ -1086,27 +1086,43 @@ def keeper_round(lab, rnd, mem):
                        f"Ready {sorted(ready)}, modes {modes}: stopping")
     followers = [n for n in sorted(modes) if n not in leaders]
     survivor, victims = followers[0], [leaders[0], followers[1]]
-    # clocks: the sampler pod against every ClickHouse pod
+    # clocks: the sampler pod against the two other Keeper pods and every ClickHouse pod
     sv = date_reading(cl, survivor)
+    others = {pod: date_reading(cl, pod) for pod in sorted(modes) if pod != survivor}
     chs = {pod: date_reading(cl, pod, "clickhouse") for pod in lab.ch_ready_pods().values()}
-    skew, skew_detail = keeper_hit.clock_difference(sv, chs)
-    log(f"round {rnd}: survivor {survivor} (never deleted), victims {victims}; clock difference to the ClickHouse pods "
-        f"{skew:.3f}s {skew_detail}")
-    sampler = QuorumSampler(cl, survivor)
-    for _ in range(40):  # the sampler must have printed a good sample (state leader/follower) before the fault
-        if any(ok for _, ok in keeper_hit.parse_samples(list(sampler.lines))):
+    skew, skew_detail = keeper_hit.clock_difference(sv, dict(others, **chs))
+    sv_off = sv[0] - (sv[1] + sv[2]) / 2.0     # survivor clock - local clock
+    offsets = {pod: (r[0] - (r[1] + r[2]) / 2.0) - sv_off for pod, r in others.items()}   # pod clock - survivor clock
+    log(f"round {rnd}: survivor {survivor} (never deleted), victims {victims}; clock difference to the other Keeper pods "
+        f"and the ClickHouse pods {skew:.3f}s {skew_detail}")
+    # the first loss is timed by all three pods (a follower alone answers until its election timeout)
+    samplers = {pod: QuorumSampler(cl, pod) for pod in modes}
+    survivor_sampler = samplers[survivor]
+
+    def by_pod():
+        return {pod: keeper_hit.parse_states(list(sm.lines)) for pod, sm in samplers.items()}
+
+    def stop_all():
+        for sm in samplers.values():
+            sm.stop()   # a victim's exec ends when its container stops: expected, not an error
+
+    msg = ""
+    for _ in range(40):  # a parsed sample with a working quorum must exist before the delete
+        ok_, msg = keeper_hit.prefault_check(by_pod(), survivor, offsets)
+        if ok_:
             break
         time.sleep(0.5)
     else:
-        lines = list(sampler.lines)[:3]
-        sampler.stop()
-        raise RunError(f"round {rnd}: the sampler in {survivor} printed no good sample in 20 s (first lines {lines}; needs "
-                       f"`nc`, `awk` and `date +%s.%N` in the Keeper image): stopping before the fault")
+        raw = {pod: list(sm.lines)[:2] for pod, sm in samplers.items()}
+        stop_all()
+        raise RunError(f"round {rnd}: {msg}; first raw lines {raw}; needs `nc`, `awk` and `date +%s.%N` in the Keeper "
+                       f"image: stopping before the fault")
     info = {"round": rnd, "survivor": survivor, "victims": victims, "skew": skew, "skew_detail": skew_detail,
-            "deletes": []}
+            "deletes": [], "delete_starts": [], "offsets": offsets}
     t_fault = now()
     info["fault_start"] = t_fault
     try:
+        info["delete_starts"].append(now())
         out = cl.k("-n", cl.ns, "delete", "pod", *victims, "--wait=false")
         info["deletes"].append((ts(), list(victims)))
         log(f"FAULT keeper-insert round {rnd}: {out.strip().replace(chr(10), ' | ')}")
@@ -1118,6 +1134,7 @@ def keeper_round(lab, rnd, mem):
             # never the surviving pod, whatever the list says
             again = [v for v in again if v != survivor]
             if again:
+                info["delete_starts"].append(now())
                 cl.k("-n", cl.ns, "delete", "pod", *again, "--wait=false", check=False)
                 info["deletes"].append((ts(), again))
                 for v in again:
@@ -1128,9 +1145,15 @@ def keeper_round(lab, rnd, mem):
         log(f"{a.quorum_down}s are over: no further deletes; waiting for Keeper to be whole")
         info["whole_after_seconds"] = round(keeper_whole(lab, a.recovery_timeout), 1)
     finally:
-        samples = sampler.stop()
+        states = by_pod()
+        stop_all()
+    samples = keeper_hit.parse_samples(list(survivor_sampler.lines))
     info["samples"] = len(samples)
-    info["intervals"] = keeper_hit.quorum_intervals(samples)
+    # first_bad and back come from the survivor; last_ok from the three pods (the survivor alone says it too late)
+    timeline = keeper_hit.working_timeline(states, survivor, offsets)
+    intervals = keeper_hit.refine_last_ok(keeper_hit.quorum_intervals(samples), timeline)
+    # later losses of the round: the start of the delete call before the loss, in the survivor's clock
+    info["intervals"] = keeper_hit.apply_delete_times(intervals, [d + sv_off for d in info["delete_starts"]])
     info["recovered_at"] = now()
     log(f"round {rnd}: {len(samples)} quorum samples; losses (last_ok, first_bad, back): "
         f"{[(round(i['last_ok'], 3), round(i['first_bad'], 3), i['back'] and round(i['back'], 3)) for i in info['intervals']]}")
@@ -1257,6 +1280,7 @@ def keeper_analysis(lab, t_from, fault_info):
     inserts = read_inserts(lab, t_from)
     parts, units = read_parts_and_units(lab, t_from, inserts)
     res = keeper_hit.classify(inserts, parts, units, intervals, skew)
+    fault_info["insert_rate_line"] = keeper_hit.insert_rate_line(inserts, fault_info["fault_start"])
     return res, units, intervals, skew, len(inserts)
 
 
@@ -1376,7 +1400,7 @@ def experiment(lab, name):
         res, units, intervals, skew, n_ins = keeper_analysis(lab, base["time"] - 5, fault_info)
         checks_ok = all(ok for _, ok, _ in checks)
         lab.keeper_exit = keeper_hit.exit_status(res, checks_ok)
-        hit_lines = keeper_hit.format_result(res, units, checks_ok)
+        hit_lines = [fault_info["insert_rate_line"]] + keeper_hit.format_result(res, units, checks_ok)
         fault_info["classes"] = {k: [{x: (sorted(v) if isinstance(v, set) else v) for x, v in e.items()} for e in res[k]]
                                  for k in res}
         fault_info["inserts_read"] = n_ins

@@ -84,6 +84,96 @@ def quorum_intervals(samples):
     return out
 
 
+def parse_states(lines):
+    """Lines '<epoch> <state>' of one pod -> [(t, state)] sorted; lines without a usable time are dropped."""
+    out = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        try:
+            out.append((float(parts[0]), parts[1]))
+        except ValueError:
+            continue
+    out.sort()
+    return out
+
+
+VALID_SECONDS = 0.5
+SERVING = ("leader", "follower", "standalone")
+
+
+def working_timeline(states_by_pod, survivor, offsets, valid=VALID_SECONDS):
+    """The quorum counts as working at a moment only if at least two pods answered leader or follower at that moment
+    AND one of them said leader; an answer is valid for `valid` seconds. Evaluated at every sample time of the survivor.
+    states_by_pod {pod: [(t_pod, state)]}; offsets {pod: pod clock - survivor clock}. -> [(t in survivor clock, ok)]"""
+    import bisect
+    adj = {pod: [(t - offsets.get(pod, 0.0), st) for t, st in lst] for pod, lst in states_by_pod.items()}
+    times = {pod: [t for t, _ in lst] for pod, lst in adj.items()}
+    out = []
+    for g, _ in adj.get(survivor, []):
+        answers, leader = 0, False
+        for pod, lst in adj.items():
+            i = bisect.bisect_right(times[pod], g + 1e-9) - 1
+            if i >= 0 and g - lst[i][0] <= valid and lst[i][1] in SERVING:
+                answers += 1
+                leader = leader or lst[i][1] == "leader"
+        out.append((g, answers >= 2 and leader))
+    return out
+
+
+def refine_last_ok(intervals, timeline):
+    """last_ok of each loss = the last moment before first_bad at which the quorum worked by working_timeline(); the
+    survivor alone (a follower answers until its election timeout) says it too late. Never later than the survivor's."""
+    out = []
+    for iv in intervals:
+        ok_t = [t for t, ok in timeline if ok and t <= iv["first_bad"]]
+        out.append(dict(iv, last_ok=min(iv["last_ok"], max(ok_t)) if ok_t else iv["last_ok"]))
+    return out
+
+
+def apply_delete_times(intervals, delete_starts):
+    """For the second and later losses of a round (a victim came back and was deleted again) last_ok is the start of
+    the latest delete call before the loss, if that is earlier than the sampled one. delete_starts are in the survivor's
+    clock. Not for the first loss: an INSERT takes well under a second, so every real cut would become unclear."""
+    out = []
+    for idx, iv in enumerate(intervals):
+        if idx >= 1:
+            before = [d for d in delete_starts if d <= iv["first_bad"]]
+            if before:
+                iv = dict(iv, last_ok=min(iv["last_ok"], max(before)))
+        out.append(iv)
+    return out
+
+
+def prefault_check(states_by_pod, survivor, offsets):
+    """Before the delete: at least one PARSED sample with a working quorum. -> (ok, message)."""
+    tl = working_timeline(states_by_pod, survivor, offsets)
+    if any(ok for _, ok in tl):
+        return True, ""
+    raw = next((f"{pod}: {lst[0]}" for pod, lst in states_by_pod.items() if lst), None)
+    return False, f"no parsed sample with a working quorum (first parsed sample: {raw})"
+
+
+def median(values):
+    v = sorted(values)
+    if not v:
+        return None
+    n = len(v)
+    return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2.0
+
+
+def insert_rate_line(inserts, t_fault, window=60):
+    """INSERTs per second of sanzu_ingest in the minute before the fault, and their median duration."""
+    lo = t_fault - window
+    inwin = [i for i in inserts if lo <= i["start_us"] / 1e6 < t_fault]
+    med = median([(i["end_us"] - i["start_us"]) / 1e6 for i in inwin])
+    if not inwin:
+        return f"sanzu_ingest INSERTs in the minute before the fault: none seen"
+    return (f"sanzu_ingest INSERTs in the minute before the fault: {len(inwin) / float(window):.2f}/s "
+            f"({len(inwin)} INSERTs), median duration {med * 1000:.0f} ms")
+
+
 def clock_difference(survivor, others):
     """Largest possible clock difference (seconds) between the Keeper sampler pod and the other pods.
     Each reading is (pod_time, local_before, local_after): the pod's `date` taken between two local readings, so its

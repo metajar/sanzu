@@ -274,6 +274,104 @@ def unrelated_exception_is_other(env):
     eq(len(r["other"]), 2)
 
 
+# ---- last_ok from three pods (H1.1b) ---------------------------------------------------------------------
+def grid(t0, t1, state, step=0.2):
+    n = int(round((t1 - t0) / step))
+    return [f"{t0 + i * step:.1f} {state}" for i in range(n + 1)]
+
+
+def three_pods(kh, leader_stops=10.0, survivor_follows_until=11.5, back=40.0):
+    """The leader (pod L) stops at leader_stops, the other victim (V) too; the survivor (S) says follower until
+    survivor_follows_until, then none until `back`."""
+    states = {
+        "L": kh.parse_states(grid(0, leader_stops, "leader")),
+        "V": kh.parse_states(grid(0, leader_stops, "follower")),
+        "S": kh.parse_states(grid(0, survivor_follows_until, "follower") + grid(survivor_follows_until + 0.2, back - 0.2, "none")
+                             + grid(back, back + 2, "follower")),
+    }
+    return states
+
+
+def refined_interval(kh, states):
+    iv = kh.quorum_intervals([(t, st in ("leader", "follower")) for t, st in states["S"]])
+    return kh.refine_last_ok(iv, kh.working_timeline(states, "S", {}))
+
+
+@test
+def last_ok_comes_from_a_working_quorum_not_the_survivor_alone(env):
+    kh = env.kh
+    st = three_pods(kh)
+    naive = kh.quorum_intervals([(t, x in ("leader", "follower")) for t, x in st["S"]])
+    iv = refined_interval(kh, st)
+    ok(naive[0]["last_ok"] > 11.3, "the survivor alone says about 11.5")
+    ok(iv[0]["last_ok"] < 10.6, f"the leader's last answer was at 10.0, valid 0.5 s: last_ok {iv[0]['last_ok']}")
+    # an INSERT that starts at 10.8 started without a quorum: not a hit
+    r = classify(kh, [ins("q1", 10.8, 12.0, code=999)], iv=iv)
+    ok(not kh.hit(r), kh.counts(r))
+    eq(kh.counts(r)["unclear"], 1)
+    # one that starts at 9.7 and fails at 12 is a real cut
+    r = classify(kh, [ins("q2", 9.7, 12.0, code=999)], iv=iv)
+    eq(kh.counts(r)["a"], 1)
+
+
+@test
+def a_follower_victim_stopping_first_keeps_the_quorum_working(env):
+    kh = env.kh
+    st = {"L": kh.parse_states(grid(0, 10, "leader")), "V": kh.parse_states(grid(0, 5, "follower")),
+          "S": kh.parse_states(grid(0, 11.0, "follower"))}
+    tl = dict(kh.working_timeline(st, "S", {}))
+    ok(tl[6.0], "the leader and the survivor are two pods and one is the leader")
+    ok(not tl[10.8], "after the leader's answer expired nobody leads")
+
+
+@test
+def two_followers_without_a_leader_are_no_quorum(env):
+    kh = env.kh
+    st = {"L": kh.parse_states(grid(0, 5, "follower")), "S": kh.parse_states(grid(0, 5, "follower"))}
+    ok(not any(o for _, o in kh.working_timeline(st, "S", {})))
+
+
+@test
+def clock_offsets_move_the_other_pods(env):
+    kh = env.kh
+    # L's clock runs 3 s ahead: its sample "13.0 leader" is the survivor's 10.0
+    st = {"L": kh.parse_states(grid(3, 13, "leader")), "S": kh.parse_states(grid(0, 20, "follower"))}
+    tl = kh.working_timeline(st, "S", {"L": 3.0})
+    last = max(t for t, o in tl if o)
+    ok(abs(last - 10.4) < 0.25, last)
+
+
+@test
+def a_second_loss_uses_the_delete_time(env):
+    kh = env.kh
+    iv = [{"last_ok": 10.4, "first_bad": 10.6, "back": 20.0}, {"last_ok": 30.6, "first_bad": 31.0, "back": 40.0}]
+    out = kh.apply_delete_times(iv, [10.0, 30.0])
+    eq(out[0]["last_ok"], 10.4, "the first loss never uses the delete time")
+    eq(out[1]["last_ok"], 30.0)
+    out = kh.apply_delete_times([iv[0], dict(iv[1], last_ok=29.0)], [10.0, 30.0])
+    eq(out[1]["last_ok"], 29.0, "only if it is earlier than the sampled one")
+
+
+@test
+def samples_without_a_usable_time_stop_before_the_delete(env):
+    kh = env.kh
+    bad = {pod: kh.parse_states(["1797380000.%N follower"]) for pod in ("L", "V", "S")}
+    ok_, msg = kh.prefault_check(bad, "S", {})
+    ok(not ok_, "date without %N must stop the run")
+    good = {"L": kh.parse_states(grid(0, 2, "leader")), "S": kh.parse_states(grid(0, 2, "follower"))}
+    eq(kh.prefault_check(good, "S", {})[0], True)
+    ok_, msg = kh.prefault_check({"L": [], "S": kh.parse_states(grid(0, 2, "follower"))}, "S", {})
+    ok(not ok_ and "first parsed sample" in msg, msg)
+
+
+@test
+def insert_rate_line_for_the_minute_before(env):
+    kh = env.kh
+    rows = [ins(f"q{i}", 940 + i * 2.0, 940 + i * 2.0 + 0.2) for i in range(30)] + [ins("late", 1005.0, 1006.0)]
+    line = kh.insert_rate_line(rows, 1000.0)
+    ok("0.50/s" in line and "30 INSERTs" in line and "median duration 200 ms" in line, line)
+
+
 # ---- special checks of K ----------------------------------------------------------------------------------
 @test
 def waiting_claims_window(env):
@@ -909,6 +1007,29 @@ mutant("sink checks: generation is not checked", "storage_check.sh",
 mutant("the real backend never reads the ClickHouse grid", "replay_drill",
        [("    def pods(self):\n        self.prepare()", "    def pods(self):\n        pass")],
        ["d_real_backend_runs_the_preflight_and_builds_its_sql"])
+
+
+mutant("last_ok from the survivor alone", "keeper_hit",
+       [("out.append(dict(iv, last_ok=min(iv[\"last_ok\"], max(ok_t)) if ok_t else iv[\"last_ok\"]))", "out.append(dict(iv))")],
+       ["last_ok_comes_from_a_working_quorum_not_the_survivor_alone"])
+mutant("a quorum needs no leader", "keeper_hit",
+       [("out.append((g, answers >= 2 and leader))", "out.append((g, answers >= 2))")],
+       ["two_followers_without_a_leader_are_no_quorum", "a_follower_victim_stopping_first_keeps_the_quorum_working"])
+mutant("one answering pod is a quorum", "keeper_hit",
+       [("out.append((g, answers >= 2 and leader))", "out.append((g, answers >= 1 and leader))")],
+       ["a_follower_victim_stopping_first_keeps_the_quorum_working", "last_ok_comes_from_a_working_quorum_not_the_survivor_alone"])
+mutant("answers never expire", "keeper_hit",
+       [("g - lst[i][0] <= valid and", "")], ["last_ok_comes_from_a_working_quorum_not_the_survivor_alone"])
+mutant("other pods' clocks are ignored", "keeper_hit",
+       [("adj = {pod: [(t - offsets.get(pod, 0.0), st) for t, st in lst] for pod, lst in states_by_pod.items()}",
+         "adj = {pod: [(t, st) for t, st in lst] for pod, lst in states_by_pod.items()}")], ["clock_offsets_move_the_other_pods"])
+mutant("a second loss ignores the delete time", "keeper_hit",
+       [("if idx >= 1:", "if False:")], ["a_second_loss_uses_the_delete_time"])
+mutant("the first loss uses the delete time", "keeper_hit",
+       [("if idx >= 1:", "if idx >= 0:")], ["a_second_loss_uses_the_delete_time"])
+mutant("unparsable samples pass the check before the delete", "keeper_hit",
+       [("    if any(ok for _, ok in tl):\n        return True, \"\"", "    if True:\n        return True, \"\"")],
+       ["samples_without_a_usable_time_stop_before_the_delete"])
 
 
 # ----------------------------------------------------------------------------------------------------------
