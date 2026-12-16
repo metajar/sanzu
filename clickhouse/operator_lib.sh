@@ -1,10 +1,11 @@
 # shellcheck shell=sh disable=SC2154,SC2034  # variables of the caller
-# Sourced by raise_generation.sh, verify_rollups.sh and replay_offsets.sh (POSIX sh): how the operator scripts reach
-# ClickHouse and Kafka in the Docker stack or a Helm release. Not a command.
+# Sourced by raise_generation.sh, verify_rollups.sh, replay_offsets.sh and rebuild_tables.sh (POSIX sh): how the operator
+# scripts reach ClickHouse and Kafka in the Docker stack or a Helm release. Not a command.
 #
 # The caller sets: mode (docker|helm), project, ns, release, chi, secret, lost, nothing, ROOT, ENV_FILE, and
 # defines say and die STATUS MESSAGE... . open_clickhouse then sets: server (container or pod); for Helm also sel, dep (the
-# Connect Deployment) and fullname; and defines ch SQL [client args...], which runs SQL as the admin user.
+# Connect Deployment) and fullname; and defines ch SQL [client args...], which runs SQL as the admin user, and
+# on HOST SQL, the same on the server that system.clusters lists as HOST.
 # Exit statuses used here: 2 usage or a missing tool, 3 something still writes (connect_at_zero), 5 no access.
 
 is_number() { case $1 in ''|*[!0-9]*|??????*) return 1 ;; esac; }
@@ -38,6 +39,11 @@ open_clickhouse() {
         [ -n "$server" ] || die 5 "no running clickhouse-01 in Compose project '$project' (--project). $LOST_HINT"
         # SQL on stdin, as the Docker stack's passwordless admin
         ch() { _sql=$1; shift; printf '%s\n' "$_sql" | docker exec -i "$server" clickhouse-client --user default "$@"; }
+        on() ( # a subshell: $server is changed for this call only
+            server=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$1" | head -n 1)
+            [ -n "$server" ] || { echo "no running $1 in Compose project '$project'" >&2; exit 1; }
+            ch "$2"
+        )
         return
     fi
     sel="app.kubernetes.io/instance=$release,app.kubernetes.io/component"
@@ -59,6 +65,7 @@ open_clickhouse() {
         printf '%s\n%s\n' "$pw" "$_sql" | k exec -i "$server" -c clickhouse -- sh -c \
             'IFS= read -r CLICKHOUSE_PASSWORD; export CLICKHOUSE_PASSWORD; exec clickhouse-client --user sanzu_admin "$@"' sh "$@"
     }
+    on() ( server=$1-0; ch "$2" )   # the pod of a host: its Service name plus -0
 }
 
 # ------------------------------------------------------------------ what writes as sanzu_ingest
