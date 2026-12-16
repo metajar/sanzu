@@ -692,6 +692,51 @@ def case13_one_shard_two_replicas(w):
     check("WARN" not in w.all.upper(), "case 13: no warning: %s" % w.all)
 
 
+def set_windows(w, which=SIX, win=250000, secs=3600):
+    for srv in w.st["servers"].values():
+        for t in which:
+            srv["tables"][t]["settings"].update(replicated_deduplication_window=win,
+                                                replicated_deduplication_window_seconds=secs)
+
+
+@case
+def case19_windows_rule(w):
+    """Equal and higher everywhere passes quietly; one table higher, or equal but lower, fails (the ALTER never lowers)."""
+    w.topology()
+    installed(w)
+    w.route("s1a")
+    set_windows(w, SIX, 300000, 7200)
+    w.run()
+    check(w.rc == 0 and "WARN" not in w.all.upper(), "case 19: equal, higher pair passes without a warning: %s" % w.all)
+    set_windows(w, SIX, 250000, 3600)
+    set_windows(w, ["flows_1h_local"], 300000, 3600)
+    w.run()
+    check(w.rc == 4, "case 19: one table higher fails: rc %d" % w.rc)
+    check("replicated_deduplication_window = 300000" in w.err and "ALTER TABLE sanzu.flows_local ON CLUSTER" in w.err,
+          "case 19: the ALTER carries the highest value: %s" % w.err)
+    check("= 250000, replicated" not in w.err, "case 19: no ALTER lowers an operator's value")
+    set_windows(w, SIX, 200000, 3600)
+    w.run()
+    check(w.rc == 4 and "250000" in w.err, "case 19: equal but below 0216 fails: rc %d" % w.rc)
+    set_windows(w, SIX, 250000, 1800)
+    w.run()
+    check(w.rc == 4, "case 19: seconds below 0216 fail: rc %d" % w.rc)
+
+
+@case
+def case20_column_missing_on_one_server(w):
+    """Every record exists, one server lacks a column a migration added: exit 4 naming server, table, column."""
+    w.topology()
+    installed(w)
+    w.route("s1a")
+    w.st["servers"]["s2b"]["tables"]["flows_local"]["cols"] = [c for c in w.st["servers"]["s2b"]["tables"]["flows_local"]["cols"] if c[0] != "b"]
+    w.run()
+    check(w.rc == 4 and "s2b" in w.err and "flows_local" in w.err and "column b" in w.err,
+          "case 20: exit 4 names server, table and column: rc %d %s" % (w.rc, w.err))
+    check("Repair:" in w.err and "do not run an old migration" in w.err, "case 20: ends with the repair")
+    check(w.executed == [], "case 20: no old file runs")
+
+
 @case
 def case16_count_row_not_first(w):
     """The row count of a records read is found wherever the server sorts it (ORDER BY after UNION ALL)."""

@@ -135,8 +135,8 @@ What this test needs (estimates, not measured):
   Ports:      127.0.0.1:$HTTP_PORT (HTTP) and 127.0.0.1:$NATIVE_PORT (native) of clickhouse-01 only.
   Project:    $PROJECT (network $NET, volumes ${PROJECT}_*). Nothing else on this host is touched.
   Time:       about 20-30 minutes in all: stack up 1-2 min (twice), each full migrator run over four
-              servers 1-3 min (23 files, ON CLUSTER), five of them, the rest short.
-  CPU:        mostly idle; the migrations create 25 tables and run a few ALTERs.
+              servers 1-3 min (every file, ON CLUSTER), five of them, the rest short.
+  CPU:        mostly idle; the migrations create their tables and run a few ALTERs.
 EOF
 }
 

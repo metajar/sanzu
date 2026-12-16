@@ -44,6 +44,9 @@ log() { echo "migrate: $*"; }
 warn() { echo "migrate: WARNING: $*"; }
 die() { echo "migrate: ERROR: $*" >&2; exit 1; }
 
+# Every exit-4 line ends with what to do. Never "run an old migration file again": ON CLUSTER would change
+# the servers that are right.
+REPAIR_HINT="Repair: on a server that is right run SHOW CREATE TABLE for it (or look at its columns), and run the matching CREATE or ALTER on the server that differs; do not run an old migration file again."
 T=$(mktemp -d) || die "cannot create a temporary directory"
 trap 'rm -rf "$T"' EXIT
 
@@ -213,9 +216,9 @@ schema_check() {
         for _t in $(comm -13 "$T/n1" "$T/n2"); do
             _pres="$_where"; _lack="$F_HOST:$F_PORT (shard $F_SHARD)"; schema_gap "$_t"
         done
-        awk -F'\t' -v here="$F_HOST:$F_PORT" -v there="$_where" -v t1="$T/s1/t.1" -v t2="$T/s1/t.$_i" -v k1="$T/s1/c.1" -v k2="$T/s1/c.$_i" '
+        awk -F'\t' -v hint="$REPAIR_HINT" -v here="$F_HOST:$F_PORT" -v there="$_where" -v t1="$T/s1/t.1" -v t2="$T/s1/t.$_i" -v k1="$T/s1/c.1" -v k2="$T/s1/c.$_i" '
             function norm(s) { gsub(/Replicated[A-Za-z]*MergeTree\([^)]*\)/, "REPLICATED_ENGINE", s); return s }
-            function fail(t, m) { print "sanzu." t ": " m " (" here " against " there ")" > "/dev/stderr"; bad[t] = 1; nf++ }
+            function fail(t, m) { print "sanzu." t ": " m " (" here " against " there "). " hint > "/dev/stderr"; bad[t] = 1; nf++ }
             FILENAME == t1 { n1[$1] = 1; e1[$1] = $2; o1[$1] = $3; a1[$1] = $5; c1[$1] = norm($6) }
             FILENAME == t2 { n2[$1] = 1; e2[$1] = $2; o2[$1] = $3; a2[$1] = $5; c2[$1] = norm($6) }
             FILENAME == k1 { ck1[$1 SUBSEP $2] = $3 }
@@ -235,19 +238,32 @@ schema_check() {
                     print "sanzu." t ": CREATE statement differs between " here " and " there " (a TTL or another setting changed by hand?)" >> "'"$T/warn"'"
             }' "$T/s1/t.1" "$T/s1/t.$_i" "$T/s1/c.1" "$T/s1/c.$_i" 2>> "$T/fail"
     done < "$T/servers"
-    # Deduplication windows, when 0216 is applied (the sink refuses to start otherwise).
+    # Deduplication windows, when 0216 is applied. The sink accepts one equal pair on all six tables of
+    # every server, with the window at least 0216's and the seconds at least 0216's (an operator may
+    # have raised both). Anything else fails, and the ALTER printed uses the highest values found.
     if [ -s "$T/dedup.spec" ] && grep -Fxq -- "$(cat "$T/dedup.file")" "$T/applied.names"; then
+        : > "$T/dedup.all"
         _i=0
         while read -r _s _h _p; do
             _i=$((_i + 1))
-            awk -F'\t' -v where="$_h:$_p (shard $_s)" -v cluster="$CLUSTER" '
-                function num(s, key,   v) { if (!match(s, key " = [0-9]+")) return "not set"; v = substr(s, RSTART, RLENGTH); sub(/.* = /, "", v); return v }
-                NR == FNR { w[$1] = $2; s[$1] = $3; next }
-                ($1 in w) { seen[$1] = 1; a = num($4, "replicated_deduplication_window"); b = num($4, "replicated_deduplication_window_seconds")
-                    if (a != w[$1] || b != s[$1])
-                        print "sanzu." $1 " on " where ": replicated_deduplication_window " a " (want " w[$1] "), seconds " b " (want " s[$1] "). Set it right with: ALTER TABLE sanzu." $1 " ON CLUSTER '"'"'" cluster "'"'"' MODIFY SETTING replicated_deduplication_window = " w[$1] ", replicated_deduplication_window_seconds = " s[$1] ";" > "/dev/stderr" }
-            ' "$T/dedup.spec" "$T/s1/t.$_i" 2>> "$T/fail"
+            awk -F'\t' -v where="$_h:$_p (shard $_s)" '
+                function num(s, key,   v) { if (!match(s, key " = [0-9]+")) return "unset"; v = substr(s, RSTART, RLENGTH); sub(/.* = /, "", v); return v }
+                NR == FNR { want[$1] = 1; next }
+                ($1 in want) { print where "\t" $1 "\t" num($4, "replicated_deduplication_window") "\t" num($4, "replicated_deduplication_window_seconds") }
+            ' "$T/dedup.spec" "$T/s1/t.$_i" >> "$T/dedup.all"
         done < "$T/servers"
+        awk -F'\t' -v cluster="$CLUSTER" -v hint="$REPAIR_HINT" '
+            NR == FNR { sw[$1] = $2; ss[$1] = $3; if ($2 + 0 > hw) hw = $2 + 0; if ($3 + 0 > hs) hs = $3 + 0; next }
+            { n++; h[n] = $1; t[n] = $2; w[n] = $3; s[n] = $4
+              if ($3 ~ /^[0-9]+$/ && $3 + 0 > hw) hw = $3 + 0
+              if ($4 ~ /^[0-9]+$/ && $4 + 0 > hs) hs = $4 + 0 }
+            END { for (i = 1; i <= n; i++) {
+                    if (w[i] !~ /^[0-9]+$/ || s[i] !~ /^[0-9]+$/ || w[i] + 0 != hw || s[i] + 0 != hs || w[i] + 0 < sw[t[i]] + 0 || s[i] + 0 < ss[t[i]] + 0) {
+                        print "sanzu." t[i] " on " h[i] ": replicated_deduplication_window " w[i] ", seconds " s[i] "; all six tables on every server must hold the same pair, at least " sw[t[i]] " / " ss[t[i]] " (highest found: " hw " / " hs ")" > "/dev/stderr"
+                        alter[t[i]] = 1 } }
+                  for (x in alter)
+                    print "sanzu." x ": repair with: ALTER TABLE sanzu." x " ON CLUSTER '"'"'" cluster "'"'"' MODIFY SETTING replicated_deduplication_window = " hw ", replicated_deduplication_window_seconds = " hs ";" > "/dev/stderr" }
+        ' "$T/dedup.spec" "$T/dedup.all" 2>> "$T/fail"
     fi
     [ ! -s "$T/warn" ] || while IFS= read -r _l; do warn "$_l"; done < "$T/warn"
     if [ -s "$T/fail" ]; then
@@ -260,7 +276,7 @@ schema_check() {
 # schema_gap TABLE: a table on _pres and not on _lack; a failure unless no migration creates it.
 schema_gap() {
     if [ "$1" = schema_migrations ] || grep -Eiq "CREATE[A-Za-z ]* sanzu\.$1([^A-Za-z0-9_]|\$)" "$T/all.sql"; then
-        echo "sanzu.$1 exists on $_pres and is missing on $_lack" >> "$T/fail"
+        echo "sanzu.$1 exists on $_pres and is missing on $_lack. $REPAIR_HINT" >> "$T/fail"
     else
         echo "sanzu.$1 exists on $_pres, not on $_lack, and no migration creates it" >> "$T/warn"
     fi
