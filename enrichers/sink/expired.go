@@ -74,7 +74,15 @@ func (s *Sink) noteFuture(r *Row) {
 		"partition", r.Partition, "offset", r.Offset, "time_received", at.UTC().Format(time.RFC3339), "ahead", ahead.Round(time.Second))
 }
 
-// startExpired logs and publishes the limit at start-up.
+// engineTTL is parseDeleteTTL for system.tables' engine_full, which the refresh reads (it has no column TTLs).
+func engineTTL(engineFull string) (time.Duration, bool) {
+	if engineFull == "" {
+		return 0, false
+	}
+	return parseDeleteTTL(" ENGINE = " + engineFull)
+}
+
+// startExpired logs and publishes the limit, at start-up and when a refresh finds another TTL.
 func (s *Sink) startExpired(topo Topology) {
 	if s.cfg.Mode != "claims" {
 		return

@@ -326,20 +326,21 @@ func (b *HTTPBackend) Topology(ctx context.Context) (Topology, error) {
 	if err != nil || b.cfg.SkipChecks {
 		return topo, err
 	}
-	topo.DedupWindowSeconds = b.refreshWindows(ctx)
+	topo.DedupWindowSeconds, topo.RawTTL, topo.RawTTLRead = b.refreshWindows(ctx)
 	return topo, nil
 }
 
 // refreshWindows re-reads LocalTable's deduplication window settings (an operator may change them on a running
-// deployment): the count window is stored, the seconds are returned (0: unknown). A failed read, or a missing
-// optional grant, keeps what the start-up check read: it must not cost the replicas just read.
-func (b *HTTPBackend) refreshWindows(ctx context.Context) int {
+// deployment) and its DELETE TTL: the count window is stored, the seconds (0: unknown) and the TTL are returned
+// (ttlOK: it could be read). A failed read, or a missing optional grant, keeps what the start-up check read: it must
+// not cost the replicas just read.
+func (b *HTTPBackend) refreshWindows(ctx context.Context) (seconds int, ttl time.Duration, ttlOK bool) {
 	rows, _, err := b.selectJSON(ctx, "SELECT engine_full AS e, "+
 		"(SELECT value FROM system.merge_tree_settings WHERE name = 'replicated_deduplication_window') AS dw, "+
 		"(SELECT value FROM system.merge_tree_settings WHERE name = 'replicated_deduplication_window_seconds') AS ds "+
 		"FROM system.tables WHERE database = "+sqlStr(b.cfg.Database)+" AND name = "+sqlStr(b.cfg.LocalTable), url.Values{}, b.cfg.LookupTimeout)
 	if err != nil || len(rows) != 1 {
-		return 0
+		return 0, 0, false
 	}
 	value := func(re *regexp.Regexp, dflt string) int64 {
 		if m := re.FindStringSubmatch(jstr(rows[0], "e")); m != nil {
@@ -351,7 +352,8 @@ func (b *HTTPBackend) refreshWindows(ctx context.Context) int {
 	if w := value(windowRE, "dw"); w > 0 {
 		b.window.Store(w)
 	}
-	return int(value(windowSecRE, "ds"))
+	ttl, ttlOK = engineTTL(jstr(rows[0], "e"))
+	return int(value(windowSecRE, "ds")), ttl, ttlOK
 }
 
 // readTopology reads the cluster definition and the replicas' identities.
@@ -456,8 +458,21 @@ func (b *HTTPBackend) check(ctx context.Context) (Topology, error) {
 		}
 		return false
 	}
+	if err := b.checkInsertSettings(ctx); err != nil {
+		return topo, err
+	}
 	if err := b.checkUnitSchema(ctx, &topo, denied); err != nil {
 		return topo, err
+	}
+	if warn, err := b.checkLogs(ctx); err != nil && !denied("system.query_log and system.part_log", err) {
+		return topo, err
+	} else if warn != "" {
+		topo.Warnings = append(topo.Warnings, warn)
+	}
+	if warn, err := b.checkReplication(ctx); err != nil && !denied("internal_replication", err) {
+		return topo, err
+	} else if warn != "" {
+		topo.Warnings = append(topo.Warnings, warn)
 	}
 	// the lookup as the configured user (grants: READ ON REMOTE, SELECT on the tables)
 	if _, err := b.Lookup(ctx, LookupQuery{Partition: 0, Day: 19700101, Offsets: nil}); err != nil {
@@ -548,17 +563,6 @@ func (b *HTTPBackend) check(ctx context.Context) (Topology, error) {
 		return topo, err
 	} else if msg != "" {
 		topo.Warnings = append(topo.Warnings, msg)
-	}
-	// deduplicate_blocks_in_dependent_materialized_views must be on: a rollup push deduplicates by the
-	// block's derived token, which is what makes an identical re-send safe and able to heal a rollup
-	dm, _, derr := b.selectJSON(ctx, "SELECT value FROM system.settings WHERE name = 'deduplicate_blocks_in_dependent_materialized_views'", url.Values{}, b.cfg.LookupTimeout)
-	if derr != nil && !denied("deduplicate_blocks_in_dependent_materialized_views", derr) || derr == nil && (len(dm) != 1 || jstr(dm[0], "value") != "1") {
-		return topo, fmt.Errorf("sink: deduplicate_blocks_in_dependent_materialized_views is not 1 for user %s (profile): the rollups would not deduplicate an identical re-send: %v", b.cfg.User, derr)
-	}
-	// the profile must make a Distributed INSERT return after it reached the shard
-	d, _, err := b.selectJSON(ctx, "SELECT value FROM system.settings WHERE name = 'distributed_foreground_insert'", url.Values{}, b.cfg.LookupTimeout)
-	if err != nil && !denied("distributed_foreground_insert", err) || err == nil && (len(d) != 1 || jstr(d[0], "value") != "1") {
-		return topo, fmt.Errorf("sink: distributed_foreground_insert is not 1 for user %s (profile): %v", b.cfg.User, err)
 	}
 	return topo, nil
 }
@@ -721,9 +725,7 @@ func (b *HTTPBackend) Insert(ctx context.Context, req InsertRequest) error {
 		v.Set("insert_shard_id", strconv.Itoa(req.Shard+1))
 	}
 	v.Set("max_execution_time", secs(b.cfg.InsertTimeout))
-	for k, val := range insertBlockSettings {
-		v.Set(k, val)
-	}
+	setInsertSettings(v)
 	_, err := b.do(ctx, v, buf.Bytes(), b.cfg.InsertTimeout+5*time.Second)
 	b.attemptEnded(req.QueryID, err)
 	return err
