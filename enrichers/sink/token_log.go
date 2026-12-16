@@ -27,6 +27,7 @@ type TokenLogs struct {
 	Tokens   map[string]TokenLog
 	Tables   []string // the rollup tables: every table a view on raw writes to
 	Answered []string // the replicas whose logs were read
+	Whole    []string // those of them whose logs cover the whole period: no restart in it, and older rows in both logs
 }
 
 // sameRows: two INSERTs of one token carried the same rows. The fingerprint in their query ids decides: the set of rows
@@ -63,18 +64,24 @@ type tokenVerdict struct {
 	raw       string   // the INSERT that created raw's part ("": no log says it)
 	other     []string // tables with a part from an INSERT with other rows than raw's
 	by        []string // those INSERTs
-	unknown   []string // tables whose rows cannot be told: the part exists, INSERTs with different rows used the token, no log names its creator
+	unknown   []string // tables whose rows cannot be told: the part exists, no log names its creator (or raw's), and the INSERTs of the token had different rows or are not all known
 	missing   []string // tables for which no log has the part, neither created nor dropped as a duplicate
 }
 
 // judge: a part can exist although no log names its creator. An INSERT that hits its time limit between the commit and
 // the log row leaves none (seen on ClickHouse 26.8.55.16). The next INSERT with the token is dropped there (error 389),
-// and that shows the part. If every INSERT of the token had the same rows, it does not matter whose it is.
-func (t TokenLog) judge(tables []string) (v tokenVerdict) {
+// and that shows the part. If every INSERT of the token had the same rows, it does not matter whose it is. That can only
+// be said if every one of them is known: whole (the logs of every replica of the shard cover the time since the token's
+// first use), and each with a readable fingerprint. A gap in the logs never makes a part right.
+func (t TokenLog) judge(tables []string, whole bool) (v tokenVerdict) {
 	v.logged = len(t.Inserts) > 0
+	oneSet := whole
 	for _, q := range t.Inserts {
+		if _, ok := ParseQueryID(q); !ok {
+			oneSet = false
+		}
 		if !sameRows(q, t.Inserts[0]) {
-			v.contested = true
+			v.contested, oneSet = true, false
 		}
 	}
 	if len(t.Raw) > 0 {
@@ -85,7 +92,7 @@ func (t TokenLog) judge(tables []string) (v tokenVerdict) {
 		switch {
 		case len(made) == 0 && !slices.Contains(t.Dropped, tab):
 			v.missing = append(v.missing, tab)
-		case v.contested && (len(made) == 0 || v.raw == ""):
+		case !oneSet && (len(made) == 0 || v.raw == ""):
 			v.unknown = append(v.unknown, tab)
 		}
 		if v.raw == "" {
@@ -175,7 +182,7 @@ func (s *Sink) judgeTokens(ctx context.Context, ci claimInfo, tokens []string) (
 	}
 	out := map[string]tokenVerdict{}
 	for _, t := range tokens {
-		out[t] = logs.Tokens[t].judge(logs.Tables)
+		out[t] = logs.Tokens[t].judge(logs.Tables, s.allAnswered(ci, logs.Whole))
 	}
 	return out, s.allAnswered(ci, logs.Answered), nil
 }

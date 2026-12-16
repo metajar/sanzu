@@ -106,12 +106,13 @@ func (s *Sink) ownRound(ctx context.Context, limit, age time.Duration) {
 	for _, t := range late {
 		s.countUnchecked(t.ci, t.token, "the logs of every replica of the shard, with an entry for each table, could not be read for "+ownCheckLimit.String(), nil)
 	}
-	s.ownRead(ctx, fresh, time.Minute)
-	s.ownRead(ctx, again, 2*s.cfg.IdenticalRetryTimeout)
+	s.ownRead(ctx, fresh, time.Minute, false)
+	s.ownRead(ctx, again, 2*s.cfg.IdenticalRetryTimeout, true)
 }
 
-// ownRead asks the logs back to margin before the first of the tokens was sent.
-func (s *Sink) ownRead(ctx context.Context, ask []ownToken, margin time.Duration) {
+// ownRead asks the logs back to margin before the first of the tokens was sent. wide: that is before any
+// INSERT that could have used one of them.
+func (s *Sink) ownRead(ctx context.Context, ask []ownToken, margin time.Duration, wide bool) {
 	if len(ask) == 0 {
 		return
 	}
@@ -137,7 +138,7 @@ func (s *Sink) ownRead(ctx context.Context, ask []ownToken, margin time.Duration
 	for _, t := range ask {
 		asked[t] = true
 		l := logs.Tokens[t.token]
-		v := l.judge(logs.Tables)
+		v := l.judge(logs.Tables, wide && s.allAnswered(t.ci, logs.Whole))
 		mine := slices.ContainsFunc(l.Inserts, func(q string) bool { return processOf(q) == s.qidPrefix })
 		switch {
 		case len(v.other) > 0:
@@ -145,7 +146,7 @@ func (s *Sink) ownRead(ctx context.Context, ask []ownToken, margin time.Duration
 			settled[t] = true
 		case len(logs.Tables) == 0: // no rollups
 			settled[t] = true
-		case mine && v.raw != "" && len(v.unknown) == 0 && len(v.missing) == 0 && s.allAnswered(t.ci, logs.Answered):
+		case mine && len(v.unknown) == 0 && len(v.missing) == 0 && s.allAnswered(t.ci, logs.Answered):
 			settled[t] = true
 		}
 	}

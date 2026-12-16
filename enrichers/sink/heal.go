@@ -230,7 +230,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 				s.countOther(ci, o.Token, v)
 				continue
 			case len(v.unknown) > 0:
-				s.countUnchecked(ci, o.Token, "INSERTs with different rows used the token, and no log names the creator of the part", v.unknown)
+				s.countUnchecked(ci, o.Token, "no log names the creator of the part, and the logs do not show that every INSERT with the token had the same rows", v.unknown)
 				if len(v.missing) == 0 {
 					done[o.Token] = true
 					continue
@@ -481,7 +481,7 @@ func (s *Sink) judgeUnlogged(ctx context.Context, ci claimInfo, o PartOrigin) (e
 			l.Raw = []string{q}
 		}
 	}
-	v := l.judge(logs.Tables)
+	v := l.judge(logs.Tables, s.allAnswered(ci, logs.Whole))
 	switch {
 	case v.raw == "":
 		return open(token, "no logged INSERT of its token had its rows", logs.Tables)

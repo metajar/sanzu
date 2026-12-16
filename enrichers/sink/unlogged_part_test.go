@@ -101,13 +101,20 @@ func TestRawPartWithoutALogRow(t *testing.T) {
 	})
 }
 
-// The own check: raw's creator is in no log, so nothing says that raw has the rows of the INSERTs that are.
+// The own check: no log names raw's creator. Only logs without a gap show that raw has the rows of the INSERTs they name.
 func TestOwnCheckWithoutRawsCreator(t *testing.T) {
-	e := newOwnEnv(t)
-	e.write(t, 1, 0, 20)
-	e.f.logs.parts = nil
-	for range 12 {
+	for _, gap := range []int{0, 1} { // a server lost log rows in the period
+		e := newOwnEnv(t)
+		e.write(t, 1, 0, 20)
+		e.f.logs.parts = nil
+		if gap == 1 {
+			e.f.logs.gone = append(e.f.logs.gone, goneRow{queryRow{replica: e.f.allReplicas()[0], at: e.clock.Now()}, "crash"})
+		}
 		e.after(time.Minute)
+		e.want(t, "the first read does not reach back far enough", 0, 0, 1)
+		for range 11 {
+			e.after(time.Minute)
+		}
+		e.want(t, "after 12 min", 0, gap, 0)
 	}
-	e.want(t, "after 12 min", 0, 1, 0)
 }

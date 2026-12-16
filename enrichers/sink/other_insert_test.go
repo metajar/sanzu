@@ -45,12 +45,18 @@ func TestTokenVerdict(t *testing.T) {
 		"raw's creator not logged, two sets": {log(l{a, b}, nil, l{a}, l{a}), "", "r1,r2", ""},
 		"no part in any log, one row set":    {log(l{a, a2}, l{a}, l{a}, nil, "r1"), "", "", "r2"},
 		"no part in any log, two row sets":   {log(l{a, b}, l{a}, l{a}, nil, "r1"), "", "", "r2"},
-		"one of each":                        {log(l{a, b}, l{a}, l{b}, nil, "r2"), "r1", "r2", ""},
-		"nothing logged":                     {TokenLog{}, "", "", "r1,r2"},
-		"older sink, its own retry":          {log(l{old1, old2}, l{old1}, l{old2}, l{old1}), "", "", ""},
-		"older sink, a second writer":        {log(l{old1, b}, l{b}, l{old1}, l{b}), "r1", "", ""},
+		// not every INSERT of the token is known: never right
+		"creator not logged, one row set, a gap":     {log(l{a, a2}, l{a}, l{a}, nil, "r1", "r2"), "", "r2", ""},
+		"creator not logged, an older sink's INSERT": {log(l{old1, old2}, l{old1}, l{old1}, nil, "r2"), "", "r2", ""},
+		"creator not logged, a foreign query id":     {log(l{a, "generated"}, l{a}, l{a}, nil, "r2"), "", "r2", ""},
+		"raw's creator not logged, one set, a gap":   {log(l{a, a2}, nil, l{a}, l{a}), "", "r1,r2", ""},
+		"every creator logged, a gap":                {log(l{a, a2}, l{a}, l{a}, l{a2}), "", "", ""},
+		"one of each":                                {log(l{a, b}, l{a}, l{b}, nil, "r2"), "r1", "r2", ""},
+		"nothing logged":                             {TokenLog{}, "", "", "r1,r2"},
+		"older sink, its own retry":                  {log(l{old1, old2}, l{old1}, l{old2}, l{old1}), "", "", ""},
+		"older sink, a second writer":                {log(l{old1, b}, l{b}, l{old1}, l{b}), "r1", "", ""},
 	} {
-		v := c.log.judge(tables)
+		v := c.log.judge(tables, !strings.HasSuffix(name, "a gap"))
 		if strings.Join(v.other, ",") != c.other || strings.Join(v.unknown, ",") != c.unknown || strings.Join(v.missing, ",") != c.missing || v.logged != (name != "nothing logged") {
 			t.Errorf("%s: %+v, want other %q unknown %q missing %q", name, v, c.other, c.unknown, c.missing)
 		}
@@ -76,6 +82,7 @@ func TestPartWithoutALoggedCreator(t *testing.T) {
 	}{
 		{"identical retry", 9, 9, 0, 0, 0},
 		{"identical retry, the claim holds only some of the rows", 9, 4, 0, 0, 0},
+		{"identical retry, a gap in the logs", 9, 9, 0, 1, 0},
 		{"other rows", 4, 9, 0, 1, 0},
 		{"no 389 row: the part is missing for all the logs say", -1, 9, 0, 0, 1},
 	} {
@@ -98,6 +105,9 @@ func TestPartWithoutALoggedCreator(t *testing.T) {
 			f.logs.mvParts = slices.DeleteFunc(f.logs.mvParts, func(r mvRow) bool { return r.table == 2 })
 			if c.second >= 0 {
 				send(2, c.second)
+			}
+			if strings.HasSuffix(c.name, "a gap in the logs") { // another INSERT with the token may be missing
+				f.logs.gone = append(f.logs.gone, goneRow{queryRow{replica: f.allReplicas()[0], at: clock.Now()}, "crash"})
 			}
 			inserts := 0
 			be := &insertHook{f, func(ctx context.Context, r InsertRequest) error { inserts++; return f.Insert(ctx, r) }}
@@ -209,6 +219,13 @@ func TestTokenLogs(t *testing.T) {
 		sqls = append(sqls, q)
 		row("ch-01", "", "", "")
 		switch {
+		case strings.Contains(q, "uptime()"):
+			for h, up := range map[string]string{"ch-01": "3601", "ch-02": "3599"} {
+				row(h, "", "", "")
+				row(h, "up", up, "")
+				row(h, "older", "query_log", "")
+				row(h, "older", "part_log", "")
+			}
 		case strings.Contains(q, "system.part_log"):
 			row("ch-01", a, "t_local", "0")
 			row("ch-01", a, "r1", "0")
@@ -233,10 +250,10 @@ func TestTokenLogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := fmt.Sprint(l.Tables, l.Answered), "[r1 r2] [ch-01]"; got != want {
+	if got, want := fmt.Sprint(l.Tables, l.Answered, l.Whole), "[r1 r2] [ch-01] [ch-01]"; got != want {
 		t.Errorf("tables and answered %s, want %s", got, want)
 	}
-	v := l.Tokens["tok"].judge(l.Tables)
+	v := l.Tokens["tok"].judge(l.Tables, true)
 	if len(l.Tokens["tok"].Inserts) != 2 || v.raw != a || strings.Join(v.other, ",") != "r2" || strings.Join(v.by, ",") != b || fmt.Sprint(l.Tokens["tok"].Dropped) != "[r2]" {
 		t.Errorf("%+v, verdict %+v", l.Tokens["tok"], v)
 	}
@@ -248,7 +265,7 @@ func TestTokenLogs(t *testing.T) {
 			}
 		}
 	}
-	if len(sqls) != 3 || !strings.Contains(sqls[2], "error IN (0, 389)") || !strings.Contains(sqls[2], "'generated'") {
+	if len(sqls) != 4 || !strings.Contains(sqls[2], "error IN (0, 389)") || !strings.Contains(sqls[2], "'generated'") {
 		t.Errorf("queries %q", sqls)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -33,6 +34,7 @@ func (b *HTTPBackend) TokenLogs(ctx context.Context, tokens []string, since time
 	when := fmt.Sprintf("event_date >= toDate(now() - %[1]d) AND event_time >= now() - %[1]d", int(since/time.Second))
 	answered := map[string]int{}
 	reads := 0
+	up, old := map[string]int{}, map[string]bool{} // the last read
 	// read runs sel (columns a, b, c) on every server and adds the marker row
 	read := func(sel string, row func(a, b, c string)) error {
 		rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT h, a, b, c FROM clusterAllReplicas(%s, view(`+
@@ -49,8 +51,14 @@ func (b *HTTPBackend) TokenLogs(ctx context.Context, tokens []string, since time
 				return err
 			}
 			got[rep.host] = true
-			if a := jstr(r, "a"); a != "" {
-				row(a, jstr(r, "b"), jstr(r, "c"))
+			switch a, b := jstr(r, "a"), jstr(r, "b"); {
+			case a == "":
+			case row != nil:
+				row(a, b, jstr(r, "c"))
+			case a == "up":
+				up[rep.host], _ = strconv.Atoi(b)
+			default:
+				old[rep.host+" "+b] = true
 			}
 		}
 		for h := range got {
@@ -113,11 +121,25 @@ func (b *HTTPBackend) TokenLogs(ctx context.Context, tokens []string, since time
 	}); err != nil {
 		return out, err
 	}
+	// Whose logs have no gap: a restart may have lost rows that were not flushed, and a log that starts later than the
+	// period (TTL, a new or truncated table) says nothing about its beginning.
+	secs := int(since / time.Second)
+	older := func(table string) string {
+		return fmt.Sprintf(`SELECT hostName() AS h, 'older' AS a, '%[1]s' AS b, '' AS c FROM system.%[1]s `+
+			`WHERE event_date >= toDate(now() - %[2]d) - 1 AND event_time < now() - %[2]d LIMIT 1`, table, secs)
+	}
+	if err := read(`'up' AS a, toString(uptime()) AS b, '' AS c UNION ALL `+older("query_log")+` UNION ALL `+older("part_log"), nil); err != nil {
+		return out, err
+	}
 	for h, n := range answered {
 		if n == reads {
 			out.Answered = append(out.Answered, h)
+			if up[h] > secs && old[h+" query_log"] && old[h+" part_log"] {
+				out.Whole = append(out.Whole, h)
+			}
 		}
 	}
 	sort.Strings(out.Answered)
+	sort.Strings(out.Whole)
 	return out, nil
 }

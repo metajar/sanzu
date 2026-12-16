@@ -25,6 +25,11 @@ func (f *fakeCH) TokenLogs(ctx context.Context, tokens []string, since time.Dura
 			out.Answered = append(out.Answered, r)
 		}
 	}
+	for _, r := range out.Answered { // whole: no row of it was lost in the period
+		if !slices.ContainsFunc(f.logs.gone, func(g goneRow) bool { return g.replica == r && now.Sub(g.at) <= since }) {
+			out.Whole = append(out.Whole, r)
+		}
+	}
 	if f.noQueryLog {
 		return out, nil
 	}
