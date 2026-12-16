@@ -5024,7 +5024,10 @@ def rollups_at_the_end(notes, diverged):
 
 
 def on_signal(*_):
-    raise Fail("interrupted")
+    """Ends the run, with the stack put back. No Fail: wait() and others catch that and go on (2026-12-16: a run went on
+    for two minutes after its SIGTERM). A second signal does not cut off the clean-up."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise KeyboardInterrupt("SIGTERM")
 
 
 if __name__ == "__main__":

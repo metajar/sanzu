@@ -379,5 +379,5 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, f.on_signal)  # so that the servers are not left paused
     try:
         main()
-    except (f.Fail, OSError, subprocess.SubprocessError) as e:
+    except (f.Fail, OSError, subprocess.SubprocessError, KeyboardInterrupt) as e:
         sys.exit("handover_load: FAIL: %s" % e)

@@ -234,6 +234,17 @@ for short, starved, want in (([], {c3}, 0), ([("t", 1, 500, 400)], {c3}, 0), ([(
                              ([("t", 1, 500, 400)], {c3, c4}, 1), ([("t", 1, 500, 400)], set(), 2), ([("t", 1, 400, 500)], {c3}, 1)):
     got = f.uncounted_shortfall(short, starved, cells)
     check(len(got) == want, "uncounted_shortfall %r %r: %r" % (short, starved, got))
+import os, signal, threading  # noqa: E401,E402
+before = signal.signal(signal.SIGTERM, f.on_signal)
+threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGTERM)).start()
+try:
+    f.wait("nothing", lambda: __import__("time").sleep(0.05), 3, every=0.05)
+except KeyboardInterrupt:
+    ended = True
+except f.Fail:
+    ended = False
+signal.signal(signal.SIGTERM, before)
+check(ended, "SIGTERM ends a run that waits")
 looks = iter([[("t", 1, 50, 40), ("t", 2, 9, 5)], [("t", 2, 9, 5)], [("t", 2, 9, 5), ("t", 1, 60, 50)], [("t", 2, 9, 5)]])
 check(f.lasting(lambda: next(looks), every=0) == [("t", 2, 9, 5)], "lasting: only what every look shows")
 check(f.lasting(lambda: [], every=0) == [], "lasting: nothing")
