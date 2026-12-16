@@ -65,7 +65,7 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 						var rc reach
 						v := runStatesOpt(t, seed, &rc, bv.v, bv.countFailed, bv.early)
 						ran.Add(1)
-						for _, k := range []string{"seeds_with_rebuild", "rollup_rebuild_hour", "rebuild_hour_retried_in_the_hour_before"} {
+						for _, k := range []string{"seeds_with_rebuild", "rollup_rebuild_hour", "rebuild_hour_retried_in_the_hour_before", "rebuild_hour_push_landed_after"} {
 							rebuilds.add(k, int(rc.get(k)))
 						}
 						if len(v) == 0 {

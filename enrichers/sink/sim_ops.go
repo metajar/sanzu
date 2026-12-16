@@ -82,6 +82,29 @@ func (f *fakeCH) looking(proc int, q LookupQuery) {
 	f.lookedAt[lookKey{proc, q.Partition, q.Offsets[0]}] = f.clock.Now()
 }
 
+// sawUnits: what the answer of proc's last lookup of the claim showed RAW to hold: per cell, the highest unit with a
+// committed part on a server that answered. The third kind of evidence (noteUse): a unit below it that is missing is a hole.
+func (f *fakeCH) sawUnits(proc int, q LookupQuery, res LookupResult) {
+	if len(q.Offsets) == 0 {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	saw := map[cellGen]uint32{}
+	for _, u := range res.Units {
+		for _, p := range f.parts {
+			if p.inKeeper && p.day == q.Day && len(p.rows) > 0 && p.rows[0].p == q.Partition && p.gen == u.Gen && f.partName(p) == u.Part && contains(f.reps[p.shard], u.Replica) {
+				c := cellGen{q.Partition, p.day, p.shard, p.gen}
+				saw[c] = max(saw[c], u.Hi)
+			}
+		}
+	}
+	if f.sawHigh == nil {
+		f.sawHigh, f.claimSaw = map[lookKey]map[cellGen]uint32{}, map[string]map[cellGen]uint32{}
+	}
+	f.sawHigh[lookKey{proc, q.Partition, q.Offsets[0]}] = saw
+}
+
 // sending: process proc sends this INSERT now; the time of the claim's last lookup is kept for this attempt. An
 // identical retry keeps it; a new lookup before a send starts again.
 func (f *fakeCH) sending(proc int, req InsertRequest) {
@@ -97,6 +120,9 @@ func (f *fakeCH) sending(proc int, req InsertRequest) {
 			f.claimProc = map[string]int{}
 		}
 		f.claimProc[req.QueryID] = proc
+		if saw, ok := f.sawHigh[lookKey{proc, req.Partition, req.Rows[0].Offset}]; ok {
+			f.claimSaw[req.QueryID] = saw
+		}
 	}
 }
 
@@ -155,9 +181,14 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32, queryID stri
 			cause["query_log_"+map[string]string{"lost": "lost_everywhere", "crash": "crash"}[l.why]] = true // spec table: query_log rows lost -> rollup short only; a crashed replica lost its unflushed rows
 		}
 	}
+	// R3: the lookup the number was chosen on showed a higher unit of the cell: this one was a hole, whatever the log says
+	hole := f.claimSaw[queryID][c]
+	evidence = evidence || hole > unit
 	f.truth.reused[k] = f.truth.reused[k] || evidence
 	rule := ""
-	if evidence {
+	if hole > unit {
+		f.truth.shown = append(f.truth.shown, fmt.Sprintf("R3: %s used again although raw showed unit %d above it", k.token, hole))
+	} else if evidence {
 		f.truth.shown = append(f.truth.shown, fmt.Sprintf("R4: %s used again although the INSERT log showed it used and its rows are gone", k.token))
 	}
 	if !evidence {

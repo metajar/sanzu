@@ -534,7 +534,13 @@ func call[T any](p *proc, ctx context.Context, f func() (T, error)) (T, error) {
 
 func (p *proc) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error) {
 	p.fakeCH.looking(p.w.id, q)
-	return call(p, ctx, func() (LookupResult, error) { return p.fakeCH.Lookup(ctx, q) })
+	return call(p, ctx, func() (LookupResult, error) {
+		res, err := p.fakeCH.Lookup(ctx, q)
+		if err == nil {
+			p.fakeCH.sawUnits(p.w.id, q, res) // at the server's answer
+		}
+		return res, err
+	})
 }
 
 func (p *proc) Detail(ctx context.Context, q LookupQuery) (hits []PartHit, answered []string, err error) {
@@ -996,6 +1002,12 @@ func (s *statesSim) run() []string {
 		s.reach.add(c, n)
 		if strings.HasPrefix(c, "rollup_") || strings.HasPrefix(c, "power_loss") {
 			s.reach.add("seeds_of_"+c, 1) // the classes count rows: the seeds too
+		}
+	}
+	if n := len(s.fake.truth.pushAfterRebuild); n > 0 {
+		s.reach.add("rebuild_hour_push_landed_after", n)
+		if !s.st.earlyRebuild { // under the rule each such case needs a reason why it did no harm
+			fmt.Printf("seed %d: a push landed after the rebuild in %d hours (rule, not the early variant)\n", s.st.seed, n)
 		}
 	}
 	s.reach.add("virtual_minutes", int(time.Since(began).Minutes()))

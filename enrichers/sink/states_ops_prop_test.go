@@ -1404,7 +1404,7 @@ func TestWatchResolvedRowsAreProgress(t *testing.T) {
 		m.onStored = func() { f.watchProc(1) }
 		end := f.watchBegin(1, 0, &stubBlocked{false})
 		sleep := f.watchSleep(1, func(context.Context, time.Duration) error { return nil })
-		for i := 0; i < 14; i++ {
+		for i := 0; i < 17; i++ {
 			for j := 0; j < 1; j++ {
 				clock.Add(8 * time.Second)
 				_ = sleep(context.Background(), 8*time.Second)
@@ -1615,5 +1615,97 @@ func TestDupUnitRollupFollowsRaw(t *testing.T) {
 				t.Errorf("class %q, want a failure", class)
 			}
 		})
+	}
+}
+
+// R3 as evidence: a unit that is used again although the claim's lookup showed a higher unit of its cell is a violation,
+// whatever happened to the INSERT log; a higher unit that committed after the lookup, or that only a silent server holds,
+// was not shown.
+func TestReuseOfAHoleRawShowedIsAViolation(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		lateCommit, silent bool
+		want               bool
+	}{
+		{"the hole was visible, the log is lost", false, false, true},
+		{"the higher unit committed only after the lookup", true, false, false},
+		{"the higher unit is on a silent server only", false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFakeR(clock, 1, 2, 2, faultCfg{rollups: 1})
+			f.useStates(1, 1000, time.Hour, 0)
+			k := bkey{0, 20260101, "tok"}
+			f.truth.commit(k, 0, 5, 1) // unit 1 used, its rows are gone; nothing in the INSERT log
+			higher := &fpart{id: 9, shard: 0, day: 20260101, token: "u2", gen: 5, unit: 2, inKeeper: true, rows: []frow{{0, 20, 100, ""}}, local: "ch-1-1", visibleAt: map[string]time.Time{"ch-1-1": {}}}
+			if !tc.lateCommit {
+				f.parts = append(f.parts, higher)
+			}
+			if tc.silent {
+				f.down["ch-1-1"] = clock.Now().Add(time.Hour)
+			}
+			q := LookupQuery{Day: 20260101, Partition: 0, Offsets: []int64{7}}
+			f.looking(1, q)
+			res, err := f.Lookup(context.Background(), q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.sawUnits(1, q, res)
+			if tc.lateCommit {
+				f.parts = append(f.parts, higher)
+			}
+			f.sending(1, InsertRequest{Partition: 0, Day: 20260101, Token: "tok", QueryID: "q", Rows: []*Row{{Partition: 0, Offset: 7}}})
+			f.noteUse(k, 0, 5, 1, "q")
+			if got := len(f.truth.shown) > 0; got != tc.want {
+				t.Errorf("violation=%v, want %v (shown %v, rules %v)", got, tc.want, f.truth.shown, f.truth.rules)
+			}
+		})
+	}
+}
+
+// The hour rebuild and a repair of the same rows, without luck: a rollup push fails after raw committed. A rebuild BEFORE
+// the heal re-sends (the offsets are committed, the 60 minutes are not over) makes the re-send count the rows twice, and
+// the check must report it. A rebuild AFTER the re-send, as the 60 minutes make it, leaves the rollup right.
+func TestRebuildBeforeTheRepairIsReported(t *testing.T) {
+	for _, early := range []bool{true, false} {
+		clock := newVClock()
+		f := newFake(clock, 1, 1, faultCfg{rollups: 1, pMVFail: 1})
+		blk := testBlock(0, 1, 0, 3, t0)
+		send := func(qid string) error {
+			r := InsertRequest{Unit: 1, Day: Day(t0, time.UTC), Token: ceToken(0), QueryID: qid}
+			for i := range blk.Rows {
+				r.Rows = append(r.Rows, &blk.Rows[i])
+			}
+			return f.Insert(context.Background(), r)
+		}
+		if err := send("q1"); err == nil {
+			t.Fatal("the rollup push did not fail")
+		}
+		f.cfg.pMVFail = 0
+		for k := range f.mvFail {
+			f.mvFail[k] = 0 // the pushes of the token fail no more
+		}
+		row := blk.Rows[0]
+		hour := row.Time / 3600
+		if early {
+			f.rebuildHour(hour)
+		}
+		if err := send("q2"); err != nil { // the heal's identical re-send
+			t.Fatal(err)
+		}
+		if !early {
+			f.rebuildHour(hour)
+		}
+		f.mu.Lock()
+		id := identity{row.Partition, row.Offset, row.Time}
+		class, bad := f.rollupVerdict(1, id, f.parts[0], map[int]int{})
+		landed := len(f.truth.pushAfterRebuild)
+		f.mu.Unlock()
+		if early && (bad == "" || landed != 1) {
+			t.Errorf("rebuild before the repair: class %q bad %q, pushes after it in %d hours: want a failure", class, bad, landed)
+		}
+		if !early && (bad != "" || class != "" || landed != 0) {
+			t.Errorf("rebuild after the repair: class %q bad %q, %d: want right", class, bad, landed)
+		}
 	}
 }
