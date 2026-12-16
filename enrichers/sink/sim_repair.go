@@ -16,7 +16,13 @@ type sendRec struct {
 	proc        int
 	start, back time.Time // back zero: it never returned
 	heal        bool
+	backOrd     int // the event number of back (truth.order)
 	failed      bool
+	qid         string
+	// from: the sink's line before it: lineHeal, lineClaim ("": none). retry: not the first INSERT since that line, and
+	// the one before it failed: the identical retry of an INSERT with an unknown outcome.
+	from  string
+	retry bool
 }
 
 // meeting: a detail query showed process proc rows of a part.
@@ -35,7 +41,12 @@ func (f *fakeCH) sendStarts(proc int, req InsertRequest) {
 	if f.truth.sends == nil {
 		f.truth.sends = map[bkey][]*sendRec{}
 	}
-	f.truth.sends[k] = append(f.truth.sends[k], &sendRec{proc: proc, start: f.clock.Now(), heal: heal})
+	rec := &sendRec{proc: proc, start: f.clock.Now(), heal: heal, qid: req.QueryID}
+	if l := f.sendLines[sendLineKey{proc, req.Token}]; l != nil {
+		rec.from, rec.retry = l.from, l.last != nil && l.last.failed
+		l.last = rec
+	}
+	f.truth.sends[k] = append(f.truth.sends[k], rec)
 }
 
 // sendReturns closes the oldest open INSERT of proc under the token. Caller holds f.mu.
@@ -43,6 +54,8 @@ func (f *fakeCH) sendReturns(proc int, k bkey, err error) {
 	for _, s := range f.truth.sends[k] {
 		if s.proc == proc && s.back.IsZero() {
 			s.back, s.failed = f.clock.Now(), err != nil
+			f.truth.order++
+			s.backOrd = f.truth.order
 			return
 		}
 	}
@@ -76,19 +89,21 @@ func (f *fakeCH) repairCutByOutage(id identity, p *fpart, own bkey) bool {
 	limit := p.created.Add(repairIRT)
 	for i, h := range sends {
 		ended, gone := f.truth.ended[h.proc]
-		if !h.heal || !gone || !h.back.IsZero() && (!h.failed || h.back.Before(ended)) { // (2)
+		// the INSERT of a process that ended comes back at or after the end; in one instant the event numbers say which
+		if !h.heal || !gone || !h.back.IsZero() && (!h.failed || provenBefore(h.back, h.backOrd, ended, f.truth.endedOrd[h.proc]) ||
+			h.back.Equal(ended) && (h.backOrd == 0 || f.truth.endedOrd[h.proc] == 0)) { // (2)
 			continue
 		}
 		resent := false
 		for j, o := range sends {
-			resent = resent || j != i && o.start.After(h.start)
+			resent = resent || j != i && !o.start.Before(h.start)
 		}
 		if resent {
 			continue
 		}
 		var later time.Time // the first look at the part after the process ended
 		for _, m := range f.truth.meets[p.id] {
-			if m.at.After(ended) && (later.IsZero() || m.at.Before(later)) {
+			if !m.at.Before(ended) && (later.IsZero() || m.at.Before(later)) {
 				later = m.at
 			}
 		}
@@ -96,8 +111,8 @@ func (f *fakeCH) repairCutByOutage(id identity, p *fpart, own bkey) bool {
 			continue
 		}
 		for _, iv := range f.outIv {
-			end := iv.to.Add(-6 * time.Minute)                                                                                              // outIv holds the part check after the restart too
-			if end.Sub(iv.from) > repairIRT && !iv.from.Before(h.start) && !end.After(later) && iv.from.Before(limit) && end.After(limit) { // (4)
+			end := iv.to.Add(-6 * time.Minute)                                                                                            // outIv holds the part check after the restart too
+			if end.Sub(iv.from) > repairIRT && iv.from.After(h.start) && end.Before(later) && iv.from.Before(limit) && end.After(limit) { // (4)
 				return true
 			}
 		}

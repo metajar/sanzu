@@ -39,6 +39,9 @@ type partRow struct {
 	replica string
 	flushed time.Time
 	created bool // false: error 389 (deduplicated), or a part that was not committed
+	at      time.Time
+	part    *fpart // with created: the part
+	rows    int64  // its rows then
 }
 
 // mvRow is a NewPart row of a rollup target's part_log, as the server writes it: for each rollup the query id of the
@@ -123,12 +126,17 @@ func (f *fakeCH) logQuery(req InsertRequest, rep, initiator string, finished boo
 	}
 }
 
-// logPart logs what an INSERT attempt did to raw, on the replica that took it. Caller holds f.mu.
-func (f *fakeCH) logPart(qid, rep string, created bool) {
+// logPart logs what an INSERT attempt did to raw, on the replica that took it: it created p, or nothing (nil). Caller
+// holds f.mu.
+func (f *fakeCH) logPart(qid, rep string, p *fpart) {
 	if qid == "" {
 		return
 	}
-	f.logs.parts = append(f.logs.parts, partRow{qid, rep, f.clock.Now().Add(f.flushLag()), created})
+	r := partRow{qid: qid, replica: rep, at: f.clock.Now(), flushed: f.clock.Now().Add(f.flushLag())}
+	if p != nil {
+		r.created, r.part, r.rows = true, p, int64(len(p.rows))
+	}
+	f.logs.parts = append(f.logs.parts, r)
 }
 
 // logMV logs what an INSERT attempt's push did to rollup j, on the replica that took it. Caller holds f.mu.

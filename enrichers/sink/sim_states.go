@@ -278,6 +278,7 @@ func (f *fakeCH) noteLostRaw(before []bkey, shard int) {
 		if k.shard != shard || f.keeper[0].has[k] {
 			continue
 		}
+		f.noteRecordLost(k, now)
 		silent := false
 		for _, p := range f.parts {
 			if p.inKeeper && p.shard == k.shard && p.day == k.day && p.token == k.token && now.Before(p.silentUntil) {

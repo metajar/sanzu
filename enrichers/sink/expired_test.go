@@ -166,3 +166,65 @@ func TestRowsFromTheFutureAreCountedAndStored(t *testing.T) {
 		t.Errorf("%d rows stored, want 5", n)
 	}
 }
+
+// ttlRefresh is a TopologyBackend whose refresh reads raw's TTL (read false: it could not).
+type ttlRefresh struct {
+	ttlBackend
+	read bool
+}
+
+func (b *ttlRefresh) Topology(ctx context.Context) (Topology, error) {
+	t, err := b.Check(ctx)
+	if t.RawTTLRead = b.read; !b.read {
+		t.RawTTL = 0
+	}
+	return t, err
+}
+
+// ALTER TABLE ... MODIFY TTL on a running deployment: the age limit follows with the next refresh. A refresh that could
+// not read the TTL keeps the one before.
+func TestRowAgeLimitFollowsTheTTL(t *testing.T) {
+	const day = 24 * time.Hour
+	clock := newVClock()
+	be := &ttlRefresh{ttlBackend{newFake(clock, 1, 1, faultCfg{}), 15 * day}, true}
+	m := &expiredCount{}
+	s := New(Config{Topic: "flows-raw", Now: clock.Now, Sleep: clock.Sleep, ReportInterval: -1, Metrics: m}, be)
+	t.Cleanup(s.Close)
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	row := &Row{Partition: 1, Offset: 1, Time: clock.Now().Add(-10 * day).Unix()}
+	for _, c := range []struct {
+		ttl     time.Duration
+		read    bool
+		want    time.Duration
+		expired bool
+	}{{15 * day, true, 15 * day, false}, {7 * day, true, 7 * day, true}, {30 * day, false, 7 * day, true}, {30 * day, true, 30 * day, false}, {0, true, 0, false}} {
+		be.ttl, be.read = c.ttl, c.read
+		s.refreshTopology()
+		if got := s.topology().RawTTL; got != c.want || m.ttl != c.want.Seconds() {
+			t.Errorf("TTL %s (read %v): the sink uses %s, the gauge says %v s; want %s", c.ttl, c.read, got, m.ttl, c.want)
+		}
+		if got := s.expired(row) != nil; got != c.expired {
+			t.Errorf("TTL %s: a row of 10 days expired %v, want %v", c.want, got, c.expired)
+		}
+	}
+}
+
+func TestEngineTTL(t *testing.T) {
+	for _, c := range []struct {
+		engine string
+		ttl    time.Duration
+		ok     bool
+	}{
+		{"ReplicatedMergeTree('/x', '{replica}') PARTITION BY toYYYYMMDD(time_received) ORDER BY (a, b) TTL toDateTime(time_received) + toIntervalDay(15) SETTINGS index_granularity = 8192", 15 * 24 * time.Hour, true},
+		{"ReplicatedMergeTree('/x', '{replica}') ORDER BY a TTL time_received + toIntervalDay(2) TO VOLUME 'cold', time_received + toIntervalDay(30)", 30 * 24 * time.Hour, true},
+		{"ReplicatedMergeTree('/x', '{replica}') ORDER BY a SETTINGS index_granularity = 8192", 0, true},
+		{"ReplicatedMergeTree('/x', '{replica}') ORDER BY a TTL f(time_received) + toIntervalDay(15)", 0, false},
+		{"", 0, false},
+	} {
+		if ttl, ok := engineTTL(c.engine); ttl != c.ttl || ok != c.ok {
+			t.Errorf("%s: %s, %v; want %s, %v", c.engine, ttl, ok, c.ttl, c.ok)
+		}
+	}
+}
