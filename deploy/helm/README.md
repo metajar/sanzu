@@ -583,7 +583,7 @@ If the damaged hours are all younger than 15 days, raw still has them: [rebuild 
 
 1. **Pick the backup.** Each run writes under `<s3Endpoint><yyyymmddThhmmssZ>/`; the name is its start time in UTC. Hours that are newer than the backup and older than raw (15 days) are lost.
 2. **Check the schema.** The tables must exist (install or upgrade runs the migrations Job), and the cluster must have as many shards as when the backup was taken.
-3. **Stop everything that writes**, and note the replica count first. Finish any [DLQ replay](#replaying-the-dead-letter-topic) and delete its Job. Kafka keeps the flows meanwhile, for `kafka.topics.flowsRaw.retentionHours` (48): that is the time you have for steps 4 to 8, the 15 minutes of step 8 included.
+3. **Stop everything that writes**, and note the replica count first. Finish any [DLQ replay](#replaying-the-dead-letter-topic) and delete its Job. Kafka keeps the flows meanwhile, for `kafka.topics.flowsRaw.retentionHours` (48): that is the time you have for steps 4 to 8, the 15 minutes of step 8 included. **Run no `helm upgrade` before step 8, and pause a GitOps tool that applies the chart:** either sets Connect's replicas back and starts it in the middle, and rows can then count twice.
    ```sh
    kubectl -n <ns> get deploy <release>-connect                     # note the replicas
    kubectl -n <ns> scale deploy/<release>-connect --replicas=0      # wait until its pods are gone
@@ -605,15 +605,15 @@ If the damaged hours are all younger than 15 days, raw still has them: [rebuild 
 6. **Check, before Connect starts:**
    ```sh
    clickhouse/verify_rollups.sh --helm --namespace <ns> --release <release> \
-     --from '<the hour before the backup, YYYY-MM-DD HH:00>' --to '<the current hour, YYYY-MM-DD HH:00>'
+     --from '<the hour before the backup, YYYY-MM-DD HH:00>' --to '<the hour in which Connect was stopped, YYYY-MM-DD HH:00>'
    ```
-   Exit 0 means that raw and the rollups agree on every replica. It takes only hours that have ended and are at most 6 days old. For older ones compare, per hour, `count()` of `sanzu.flows` with `sum(flow_count)` of `sanzu.flows_5m` and `sanzu.flows_1h`. Rebuild what differs.
+   Exit 0 means that raw and the rollups agree on every replica. `--to` is exclusive; once the hour in which Connect was stopped has ended, you can include it. Later hours have no rows yet, in raw or in the rollups, so leave them out. It takes only hours that have ended and are at most 6 days old. For older ones compare, per hour, `count()` of `sanzu.flows` with `sum(flow_count)` of `sanzu.flows_5m` and `sanzu.flows_1h`. Rebuild what differs.
 7. **Raise the generation** (exactly-once only), with Connect still at 0 and no INSERT running. The script checks both and refuses otherwise:
    ```sh
    clickhouse/raise_generation.sh --helm --namespace <ns> --release <release> --reason 'rollup restore'
    ```
    Exit 0 means that every replica shows the new generation. On any other exit leave Connect at 0, repair what the script names and run it again.
-8. **Start Connect** with the replica count from step 3. It inserts nothing until 15 minutes after the raise; then the lag goes down.
+8. **Start Connect** with the replica count from step 3 (`kubectl -n <ns> scale deploy/<release>-connect --replicas=<count>`; with autoscaling, `minReplicas`). It inserts nothing until 15 minutes after the raise; then the lag goes down.
 
 `flows_1m` (7 days), the distinct-address sketches and raw are not in the backup, and this does not touch them.
 

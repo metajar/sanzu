@@ -186,7 +186,7 @@ kubectl -n $NS wait --for=delete pod -l app.kubernetes.io/instance=$REL,app.kube
 With `connect.autoscaling.enabled`, restore `connect.autoscaling.minReplicas` in step 8 (the autoscaler does not scale
 up from 0). Alerts about Connect and consumer lag are expected until it is back.
 
-### 8. Upgrade, then start Connect
+### 8. Upgrade; Connect starts again
 
 ```sh
 helm upgrade $REL deploy/helm/sanzu -n $NS -f values.yaml --timeout 20m
@@ -198,6 +198,9 @@ kubectl -n $NS wait chk/$REL-keeper --for=jsonpath='{.status.status}'=Completed 
 kubectl -n $NS wait chi/$REL --for=jsonpath='{.status.status}'=Completed --timeout=15m
 kubectl -n $NS wait pod -l clickhouse.altinity.com/chi=$REL --for=condition=Ready --timeout=15m
 ```
+
+`helm upgrade` runs the migrations first and then starts Connect itself, with `connect.replicas` from your values. The `scale`
+command matters when that number is not the one you want, or with autoscaling, where Connect stays at 0 until you scale it.
 
 `helm upgrade` changes the chart version labels of every component, so Strimzi rolls the Kafka brokers and the Altinity
 operator the Keeper replicas, one at a time (the quorums hold; the collector's producer and Connect retry), and goflow2,

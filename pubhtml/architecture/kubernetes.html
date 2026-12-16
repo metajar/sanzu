@@ -230,7 +230,7 @@
 <ol class="steps">
   <li><span class="step-title">Pick a backup</span><p>Each run is under <code>&lt;s3Endpoint&gt;&lt;yyyymmddThhmmssZ&gt;/</code>.</p></li>
   <li><span class="step-title">Match the cluster</span><p>The schema must exist (an install or upgrade runs the migrations Job), with the same number of shards as when the backup was taken.</p></li>
-  <li><span class="step-title">Stop Connect</span><p>Finish any DLQ replay, then scale Connect to 0. Kafka keeps the flows meanwhile, 48 hours by default.</p></li>
+  <li><span class="step-title">Stop Connect</span><p>Finish any DLQ replay, then scale Connect to 0. Kafka keeps the flows meanwhile, 48 hours by default. Run no <code>helm upgrade</code> until the last step: it would start Connect again.</p></li>
   <li><span class="step-title">Empty the two tables and restore</span><p><code>RESTORE</code> needs empty targets, so this deletes their current rows. The command is below.</p></li>
   <li><span class="step-title">Rebuild the hours since the backup from raw</span><p>The backup does not hold them. Without this step they stay missing, and hours older than about two days never alert.</p></li>
   <li><span class="step-title">Check</span><p><code>clickhouse/verify_rollups.sh</code> compares raw with the rollups on every replica.</p></li>
