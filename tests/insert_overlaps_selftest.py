@@ -100,6 +100,12 @@ r = o.classify([q(NA, 10, 0, type="ExceptionWhileProcessing")], [])
 check((r["inserts"], r["rows_from"]["query_id"], r["rows_from"]["unknown"]), (1, 1, 0), "hash: a failed INSERT says its rows too")
 go = open(os.path.join(os.path.dirname(os.path.abspath(o.__file__)), "..", "enrichers", "sink", "queryid.go")).read()
 check(all(x in go for x in ('"sanzu-sink-%s-%d-l%s-r%dx%s"', "[0-9a-f]{16}")), True, "queryid.go still writes the form that QID reads")
+pause = [{"begun": 5, "paused": 9, "back": 12, "ip": "1.2.3.4"}]
+old, new = q(A, 8.9, 21, ms=4000), dict(q(B, 11, 16), address="::ffff:1.2.3.4")
+r = o.at_pauses([old, new], p(A, 12.1, 21), pause)
+check(r, [{"handovers": 1, "sent_while_paused": 1, "first_sent_after_s": 2, "paused_s": 3, "met": 1, "old_insert_ended_after_return": 1}], "at_pauses")
+r = o.at_pauses([old, dict(new, start=14)], p(A, 12.1, 21), pause)[0]
+check((r["handovers"], r["sent_while_paused"], r["met"]), (1, 0, 0), "at_pauses: sent after Keeper was back")
 # raw was created, a rollup by nobody; the same token on another shard is another token
 got, r = nested([q(A, 10, 21), q(B, 20, 16), q(A[:-1] + "2", 10, 5, token=TOKEN.replace("s1of1", "s2of2"))],
                 p(A, 10.05, 21, early) + p(B, 20.05, 16, (o.RAW,), 389))

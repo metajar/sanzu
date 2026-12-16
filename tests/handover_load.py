@@ -25,7 +25,9 @@ Exit 1: rows missing or twice, a rollup that differs from raw, not drained, or a
 (loader failed, too few joins and leaves, fewer than MIN_HANDOVERS partitions that changed their owner with a backlog). An overlap alone is a figure, not a failure. JSON: REPORT_JSON (the mode is added to
 its name), default LOG_DIR."""
 import json
+import gzip
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -49,7 +51,11 @@ MIN_HANDOVERS = int(os.environ.get("HANDOVER_MIN_HANDOVERS", "50"))  # partition
 DRAIN_LOOK_S = 3600  # how long to go on after DRAIN_MAX_S, which has failed the run by then, only for the figure
 FSYNC = os.environ.get("LOADTEST_FSYNC") or "0"
 LOADER = f.COMPOSE + ["-f", os.path.join(f.ROOT, "loadtest/compose.override.yaml"), "--profile", "loadtest"]
-events, begins = [], []  # what happened; when each join or leave began
+events, begins, pauses = [], [], []  # what happened; when each join or leave began; Keeper's pauses, for at_pauses()
+# why a new owner did not send at once: what its log says
+
+
+WAITS = re.compile(r"reading the deduplication record counters|claim is waiting reason=\w+|op=\w+")
 
 
 class LagWatch:
@@ -104,6 +110,10 @@ def leave(meter, name, kill=False):
         f.run(["docker", "kill", "--signal", "KILL", name])
     else:
         f.run(["docker", "stop", "-t", "60", name], timeout=90)
+    text = subprocess.run(["docker", "logs", name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60).stdout
+    if pauses and "log" not in pauses[-1] and begins[-2][1] == "join at Keeper":
+        found = WAITS.findall(text)
+        pauses[-1]["log"] = {w: found.count(w) for w in sorted(set(found))}
     f.save_log(name, "fsync%s.%d.join.log" % (FSYNC, len(events)))
     meter.drop_source(name)
     f.CONNECT_WATCH.remove(name)
@@ -126,6 +136,7 @@ def join_at_keeper(meter):
         ["docker", "logs", name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20).stdout, 60, every=0.2)
     f.wait_insert_running()
     sent, t0 = None, time.time()
+    pause = {"begun": begins[-1][0], "paused": t0, "back": t0, "ip": ip}
     try:
         f.run(["docker", "pause", keeper])
         while sent is None and time.time() - t0 < KEEPER_PAUSE_S:
@@ -136,6 +147,8 @@ def join_at_keeper(meter):
     finally:
         if f.state(keeper)[0] == "paused":
             f.run(["docker", "unpause", keeper])
+            pause["back"] = time.time()
+    pauses.append(pause)
     paused = round(time.time() - t0, 1)
     f.wait_clone_consuming(url)
     return name, {"keeper_paused_s": paused, "new_owner_sent_after_s": sent}
@@ -317,6 +330,9 @@ def main():
             report["sink"] = eo_lib.summarize(*meter.snapshot())
             report["overlaps"] = insert_overlaps.evaluate(f.rows, f.system_on, f.REPLICAS, t0 - 10, time.time(),
                                                           os.path.join(f.LOG_DIR, "fsync%s.overlaps" % FSYNC))
+            with gzip.open(os.path.join(f.LOG_DIR, "fsync%s.overlaps.rows.json.gz" % FSYNC), "rt") as fh:
+                logged = json.load(fh)
+            report["pauses"] = [dict(z, **r) for z, r in zip(pauses, insert_overlaps.at_pauses(logged["queries"], logged["parts"], pauses))]
             report["handovers"] = h = insert_overlaps.with_backlog(
                 report["overlaps"]["handovers"]["each"], [b for b, _ in begins], lags.stop() if lags else [], RATE / f.PARTITIONS)
             report.update(met_by_kind=so_far(t0 - 10), begins=begins)
@@ -345,6 +361,11 @@ def main():
     f.log("LOADTEST_FSYNC=%s, %d records/s for %d s, %s produced, drained %s s after the end; %s joins and leaves, %d steps failed" % (
         FSYNC, RATE, SECONDS, report.get("produced"), report.get("drain_s"),
         report.get("changes"), sum(e["kind"] == "FAILED" for e in events)))
+    for z in report.get("pauses", ()):
+        f.log("Keeper paused %s s during a join: %d hand-overs, for %d of them the new owner sent while it was paused, %d pairs met "
+              "(in %d the old INSERT ended after Keeper's return); its first INSERT %s s after the pause began; its log: %s" % (
+                  z["paused_s"], z["handovers"], z["sent_while_paused"], z["met"], z["old_insert_ended_after_return"],
+                  z["first_sent_after_s"], json.dumps(z.get("log"))))
     f.log("hand-overs of a partition: %s (backlog: at least %d records)" % (report.get("handovers"), RATE / f.PARTITIONS))
     for line in insert_overlaps.text(report["overlaps"]) if "overlaps" in report else ():
         f.log("overlaps: " + line)

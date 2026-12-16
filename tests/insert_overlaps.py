@@ -186,6 +186,29 @@ def by_kind(o, begins):
     return out
 
 
+def at_pauses(queries, parts, pauses):
+    """What the new owner did at each pause of Keeper. pauses: [{begun, paused, back, ip of the new owner}]. Per pause: the
+    partitions it wrote first after `begun` until 60 s after Keeper was back (hand-overs), those it sent an INSERT for while
+    Keeper was paused, the pairs that met (meetings()), and how many of those the old owner's INSERT outlived Keeper's return."""
+    sent = [i for i in merge(queries, parts)[0].values() if i["process"] and i["token"].count(":") >= 2]
+    out = []
+    for z in pauses:
+        new = [i for i in sent if i["address"].endswith(":" + z["ip"]) and z["begun"] <= i["start"] <= z["back"] + 60]
+        during = [i for i in new if z["paused"] <= i["start"] <= z["back"]]
+        met = after = 0
+        for i in new:
+            for a in sent:
+                if a["token"] == i["token"] and a["process"] != i["process"] and a["start"] <= i["start"]:
+                    hit = bool(meetings([a, i]))
+                    met += hit
+                    after += hit and a["start"] + a["ms"] / 1e3 > z["back"]
+        out.append({"handovers": len({i["token"].split(":")[1] for i in new}),
+                    "sent_while_paused": len({i["token"].split(":")[1] for i in during}),
+                    "first_sent_after_s": round(min(i["start"] for i in new) - z["paused"], 1) if new else None,
+                    "paused_s": round(z["back"] - z["paused"], 1), "met": met, "old_insert_ended_after_return": after})
+    return out
+
+
 def classify(queries, parts, since=0, until=float("inf"), several=None):
     """The figures, from what collect() returns. A token counts if one of its INSERTs started in the window. The list
     `several` gets every token with more than one INSERT: its INSERTs, with the time of each part created or dropped."""
