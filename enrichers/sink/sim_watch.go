@@ -13,8 +13,10 @@ import (
 // A hold is the sink choosing to wait: it sleeps (backoff, the visibility wait, a retry after a transient error).
 // Every sleep of a process is added up here, and every progress of the process (a successful INSERT, an
 // acknowledgement of rows, a raw commit of a row of a partition it writes) sets the sum back to 0. If a process has
-// slept for more than unseenAfter without progress while none of the partitions it is writing is marked blocked in
-// its sink (the state the gauge sanzu_sink_partition_blocked_seconds is built from), the seed fails: "UNSEEN HOLD".
+// slept for more than unseenAfter without progress, counting only the sleeps that began while none of the partitions
+// it is writing was marked blocked in its sink (the state the gauge sanzu_sink_partition_blocked_seconds is built from),
+// and none is marked at the check, the seed fails: "UNSEEN HOLD". The end of a marked hold cannot fool it: its sleep
+// is not in the sum.
 //
 // What is not a hold: time inside a call to the server (a slow INSERT is the server's work: the sink does not sleep),
 // the pause between two claims and the wait for a query slot (seconds, and the process keeps making progress, which
@@ -88,11 +90,15 @@ func (f *fakeCH) watchSleep(proc int, inner func(context.Context, time.Duration)
 	return func(ctx context.Context, d time.Duration) error {
 		if w := f.watch; w != nil {
 			w.mu.Lock()
+			inWrite, marked := false, false
 			for _, x := range w.writes {
 				if x.proc == proc { // only a sleep inside a Write is a hold (the sink's idle loops sleep too)
-					w.proc(proc).slept += d
-					break
+					inWrite = true
+					marked = marked || x.sink.isBlocked(x.partition)
 				}
+			}
+			if inWrite && !marked { // a sleep while a partition of the process is marked blocked is seen: not added
+				w.proc(proc).slept += d
 			}
 			w.mu.Unlock()
 		}

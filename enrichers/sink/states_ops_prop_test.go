@@ -916,6 +916,38 @@ func TestWatchFindsAHoldNobodySees(t *testing.T) {
 	}
 }
 
+// A marked hold of 14 minutes followed by 30 s without a mark passes (its sleep is seen); 2 min 10 s without a mark fails.
+func TestWatchCountsOnlyUnmarkedSleep(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		unmarked time.Duration
+		want     bool
+	}{{"marked 14 min, then 30 s unmarked", 30 * time.Second, false}, {"marked 14 min, then 2 min 10 s unmarked", 130 * time.Second, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFake(clock, 1, 1, faultCfg{})
+			sb := &stubBlocked{true}
+			end := f.watchBegin(1, 0, sb)
+			defer end()
+			sleep := f.watchSleep(1, func(context.Context, time.Duration) error { return nil })
+			for i := 0; i < 28; i++ { // 14 min marked
+				clock.Add(30 * time.Second)
+				_ = sleep(context.Background(), 30*time.Second)
+				f.watchTick()
+			}
+			sb.blocked = false // the hold ends; the next wait is unmarked
+			for d := time.Duration(0); d < tc.unmarked; d += 10 * time.Second {
+				clock.Add(10 * time.Second)
+				_ = sleep(context.Background(), 10*time.Second)
+				f.watchTick()
+			}
+			if got := len(f.watchViolations()) > 0; got != tc.want {
+				t.Errorf("violation %v, want %v: %v", got, tc.want, f.watchViolations())
+			}
+		})
+	}
+}
+
 // noRebuild (SANZU_NO_REBUILD=1) switches the hour rebuild off.
 var noRebuild = os.Getenv("SANZU_NO_REBUILD") != ""
 
