@@ -214,10 +214,13 @@ type fakeCH struct {
 	noQueryLog        bool                          // part_log/query_log have no entry (PartOrigins incomplete)
 	originsErr        error                         // PartOrigins fails with this (a missing grant)
 	blockReused       bool                          // PartRows: the block number now holds another partition's rows
-	originsSince      []time.Duration               // sinceSeen of every PartOrigins call
-	mvLogLag          int                           // PartOrigins reports no rollup parts for this many calls (part_log not flushed yet)
-	preBlock          bool                          // PartRows answers nothing: parts merged before migration 0205
-	mergedNames       bool                          // Detail reports a hit's part under a merged name ("m<id>")
+	recPart           map[bkey]int                  // raw's deduplication records: the part (seq) that each names
+	// what PartOrigins answered from the logs (sim_origins.go): unlogged parts, and incomplete answers by cause
+	originsUnlogged, originsNoEvent, originsNoToken int
+	originsSince                                    []time.Duration // sinceSeen of every PartOrigins call
+	mvLogLag                                        int             // PartOrigins reports no rollup parts for this many calls (part_log not flushed yet)
+	preBlock                                        bool            // PartRows answers nothing: parts merged before migration 0205
+	mergedNames                                     bool            // Detail reports a hit's part under a merged name ("m<id>")
 	// the time window of the deduplication records (window guard tests; 0: only the count window): table j
 	// drops a record older than now - winSec - evictLag[j] (steady traffic on the shard: its newest record
 	// is about now; evictLag: the table's cleanup runs late, or its window is longer)
@@ -874,14 +877,18 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 					f.outageParts++
 				}
 				f.parts = append(f.parts, p)
-				f.logPart(req.QueryID, rep, false)
+				f.logPart(req.QueryID, rep, nil)
 				continue
 			}
 			p.inKeeper = true
 			f.parts = append(f.parts, p)
-			f.logPart(req.QueryID, rep, true)
+			f.logPart(req.QueryID, rep, p)
 			if req.Token != "" {
 				f.register(0, k)
+				if f.recPart == nil {
+					f.recPart = map[bkey]int{}
+				}
+				f.recPart[k] = p.seq
 				f.truth.raw[k] = idsOf(rows)
 				f.truth.commit(k, req.Partition, req.Gen, req.Unit)
 				if req.Unit > 0 && req.Gen < f.maxGen() {
@@ -896,7 +903,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 				}
 				f.committedQ[req.QueryID] = true
 			}
-			f.logPart(req.QueryID, rep, false) // deduplicated (part_log error 389), unless an earlier day created
+			f.logPart(req.QueryID, rep, nil) // deduplicated (part_log error 389), unless an earlier day created
 		}
 		if unk && !committed319 {
 			continue
@@ -1253,7 +1260,8 @@ func (f *fakeCH) rawCount(replica string) map[identity]int {
 	return out
 }
 
-// PartOrigins: the fake knows every part's token, row count and creation time (part_log + query_log).
+// PartOrigins: with the states on it answers from the logs (sim_origins.go). Without them the fake knows every part's
+// token, row count and creation time.
 func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts []string, sinceSeen time.Duration) ([]PartOrigin, string, error) {
 	f.tick()
 	f.mu.Lock()
@@ -1269,6 +1277,9 @@ func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts
 	}()
 	if f.originsErr != nil {
 		return nil, "", f.originsErr
+	}
+	if f.states != nil && !f.noQueryLog {
+		return f.originsFromLogs(day, names, hosts, sinceSeen)
 	}
 	var out []PartOrigin
 	incomplete := ""
