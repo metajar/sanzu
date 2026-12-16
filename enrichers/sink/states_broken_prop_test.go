@@ -15,15 +15,14 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 		name        string
 		v           Variant
 		countFailed bool
-		pending     string // not separated from the baseline yet: why
 	}{
-		{"baseline (nothing removed)", Variant{}, false, ""},
-		{"R1 no usable_from wait", Variant{NoUsableWait: true}, false, ""},
-		{"R4 no high-water mark", Variant{NoHighWater: true}, false, ""},
-		{"R1 heal of older generations", Variant{HealOldGen: true}, false, "needs the operator's rollup rebuild from raw (runbook step 5) in the sweep"},
-		{"R2 a silent shard holds nothing", Variant{SilentIsEmpty: true}, false, ""},
-		{"R3 smallest unused index", Variant{SmallestUnused: true}, false, "caught as an index reuse the log showed (R4 line) once check() fails those: after the sink fixes are merged"},
-		{"R4 without the QueryFinish filter", Variant{}, true, ""},
+		{"baseline (nothing removed)", Variant{}, false},
+		{"R1 no usable_from wait", Variant{NoUsableWait: true}, false},
+		{"R4 no high-water mark", Variant{NoHighWater: true}, false},
+		{"R1 heal of older generations", Variant{HealOldGen: true}, false},
+		{"R2 a silent shard holds nothing", Variant{SilentIsEmpty: true}, false},
+		{"R3 smallest unused index", Variant{SmallestUnused: true}, false},
+		{"R4 without the QueryFinish filter", Variant{}, true},
 	}
 	for _, bv := range variants {
 		t.Run(bv.name, func(t *testing.T) {
@@ -69,7 +68,7 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 				kind = kind[:120]
 			}
 			t.Logf("%q: %d of %d seeds violate %v; first catch at seed %d; %s: %s", bv.name, caught.Load(), ran.Load(), kinds, first.Load(), time.Since(start).Round(time.Second), kind)
-			if bv.name[0] != 'b' && caught.Load() == 0 && bv.pending == "" {
+			if bv.name[0] != 'b' && caught.Load() == 0 {
 				t.Fatalf("broken variant %q passed %d states seeds: the sweep cannot see this safeguard", bv.name, ran.Load())
 			}
 		})

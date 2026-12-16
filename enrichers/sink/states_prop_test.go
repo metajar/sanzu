@@ -311,6 +311,7 @@ func (s *statesSim) start(slot int) {
 	ctx, die := context.WithCancel(context.Background())
 	p := &proc{fakeCH: s.fake, sim: s, ctx: ctx, die: die, rng: rand.New(rand.NewSource(s.st.seed*977 + int64(id)))}
 	m := &countMetrics{}
+	m.onUnver = func() { s.fake.unverified(id) }
 	cfg := Config{Topic: "flows-raw", MaxRows: s.st.maxRows, MinInsertInterval: time.Duration(p.rng.Intn(3)) * time.Second, CloseGrace: 15 * time.Second,
 		Now: s.clock.Now, Sleep: s.clock.Sleep, Metrics: m, ReportInterval: -1, Variant: s.st.variant, NoHeal: s.st.variant.NoHeal}
 	var dump slog.Handler
@@ -1054,7 +1055,10 @@ func TestPropertyStates(t *testing.T) {
 	if ran.Load() < int64(min(n, 40)) {
 		t.Errorf("only %d seeds ran within the budget", ran.Load())
 	}
-	if one == 0 && os.Getenv("SANZU_PROP_ITER") == "" && !testing.Short() && ran.Load() >= statesFullRun {
+	if one == 0 && !testing.Short() && ran.Load() < statesFullRun {
+		t.Logf("WARNING: THE CHECK THAT EVERY REQUIRED STATE WAS REACHED DID NOT RUN: only %d seeds ran (it needs %d)", ran.Load(), statesFullRun)
+	}
+	if one == 0 && !testing.Short() && ran.Load() >= statesFullRun {
 		for _, k := range statesRequired() {
 			if rc.get(k) == 0 {
 				t.Errorf("the state %q was never reached in %d seeds", k, ran.Load())
