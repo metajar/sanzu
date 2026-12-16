@@ -275,11 +275,16 @@ type confirmation struct {
 	young    []string       // parts of hits that are not ours, young enough to heal
 	// unconfirmed: the parts that hold rows of the claim without evidence that they are committed
 	unconfirmed []string
+	// stale: those of them older than ConfirmAge (see confirm)
+	stale []string
 }
 
 // confirm keeps only the hits that are committed parts with a matching
-// time_received (3.4): present on >= 2 replicas, older than ConfirmAge, or
-// listed in Keeper.
+// time_received (3.4): present on >= 2 replicas or listed in Keeper. Age is no
+// evidence: an INSERT that lost Keeper in its commit leaves an Active part on one
+// replica, which stays while Keeper is away and is detached once it is back. A part
+// older than ConfirmAge without evidence is stale: the claim waits until it is
+// listed or gone, because its token may no longer fence the rows.
 // sent: what INSERTs of this claim returned OK for.
 func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookupOut, sent map[sentRow]bool) (cf confirmation, err error) {
 	hits := lk.hits
@@ -302,6 +307,7 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 	var parts []PartHit
 	var answered []string
 	s.cfg.Metrics.DetailLookups(1)
+	asked := s.cfg.Now()
 	err = s.withRetry(ctx, ci.partition, "confirm", func(ctx context.Context) error {
 		var e error
 		parts, answered, e = s.be.Detail(ctx, LookupQuery{Partition: ci.partition, Day: ci.day, Shard: ci.shard, Offsets: offs, Times: times, Exporters: exporters})
@@ -349,6 +355,9 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 	for _, it := range rem {
 		wantTime[it.row.Offset] = it.row.Time
 	}
+	// The answer may have taken long (Keeper was away): a part that was young when it was first asked for is healed or
+	// counted, or its rollups would be short in silence.
+	took := s.cfg.Now().Sub(asked)
 	out := map[int64]bool{}
 	cf.ours = map[int64]bool{}
 	provenSet := map[string]bool{}
@@ -356,13 +365,14 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 	defer func() { s.addProven(ci, provenParts) }()
 	youngSet := map[string]bool{}
 	open := map[int64][]string{} // rows found in parts without evidence
+	old := map[string]bool{}     // of those parts, the ones older than ConfirmAge
 	found := map[int64]bool{}
 	for _, ph := range parts {
 		if ph.Time != wantTime[ph.Offset] {
 			continue // another row: it says nothing about the claim's, whose part this answer may miss
 		}
 		found[ph.Offset] = true
-		if len(replicas[ph.Part]) >= 2 || ph.Age >= s.cfg.ConfirmAge || ph.InKeeper {
+		if len(replicas[ph.Part]) >= 2 || ph.InKeeper {
 			out[ph.Offset] = true
 			ours := sent[sentRow{ph.Offset, ph.Gen, ph.Unit}]
 			if ours {
@@ -372,19 +382,23 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 				provenSet[ph.Part] = true
 				provenParts = append(provenParts, ph.Part)
 			}
-			if !ours && ph.Age < s.cfg.IdenticalRetryTimeout && !youngSet[ph.Part] &&
+			if !ours && ph.Age-took < s.cfg.IdenticalRetryTimeout && !youngSet[ph.Part] &&
 				(len(shardHosts) == 0 || contains(shardHosts, ph.Replica)) { // part names repeat across shards
 				youngSet[ph.Part] = true
 				cf.young = append(cf.young, ph.Part)
 			}
 		} else {
 			open[ph.Offset] = append(open[ph.Offset], ph.Part)
+			old[ph.Part] = old[ph.Part] || ph.Age >= s.cfg.ConfirmAge
 		}
 	}
 	for o, ps := range open {
 		for _, p := range ps {
 			if !out[o] && !contains(cf.unconfirmed, p) {
 				cf.unconfirmed = append(cf.unconfirmed, p)
+				if old[p] {
+					cf.stale = append(cf.stale, p)
+				}
 			}
 		}
 	}
@@ -607,7 +621,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			continue
 		}
 		hits := lk.hits
-		var unconfirmed []string
+		var unconfirmed, stale []string
 		var ours map[int64]bool
 		// No fast path for hits seen on >= 2 replicas: after two unknown-outcome INSERTs on two
 		// replicas each holds its own uncommitted local part of the same token (design 2.2;
@@ -629,7 +643,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				lk.complete, lk.keeperOK = false, false
 			}
 			s.cfg.Log.Debug("confirm", "p", ci.partition, "confirmed", len(cf.hits), "vanished", len(cf.vanished))
-			hits, ours, unconfirmed = cf.hits, cf.ours, cf.unconfirmed
+			hits, ours, unconfirmed, stale = cf.hits, cf.ours, cf.unconfirmed, cf.stale
 			if len(cf.vanished) == 0 {
 				vanishSince = nil
 			} else {
@@ -733,6 +747,13 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			if len(rem) == 0 {
 				break
 			}
+		}
+		if len(stale) > 0 {
+			sort.Strings(stale)
+			if err := hold(ReasonVisibility, "rows of the claim are in a part older than "+s.cfg.ConfirmAge.String()+" that is on one replica only and not listed in Keeper (an INSERT that lost Keeper in its commit): ClickHouse lists or detaches it: "+strings.Join(stale, ","), lk); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		// R2: the rows that were not found are not stored, and no unit is missing from the count
 		if !s.evidence(lk, needKeeper) {

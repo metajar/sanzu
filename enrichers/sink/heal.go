@@ -292,7 +292,12 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 		if ct.units {
 			req.Gen, req.Unit = ct.gen, uint32(ct.n+1) // the original unit: the re-send is identical
 		}
-		if why := s.spanShort(ctx, ci.shard); why != "" { // the re-send relies on raw still holding the record
+		// the re-send relies on raw still holding the record: for the time it may take, by age and by count
+		if age := s.cfg.Now().Sub(o.At); age+s.cfg.IdenticalRetryTimeout+clockSkew > s.windowSpan() {
+			s.healCount(ci, HealWindowShort, "the INSERT is "+age.Round(time.Second).String()+" old: its deduplication record may expire before the re-send ends", o)
+			continue
+		}
+		if why := s.spanShort(ctx, ci.shard); why != "" {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
