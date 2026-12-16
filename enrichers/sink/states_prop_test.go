@@ -994,6 +994,10 @@ func (s *statesSim) run() []string {
 	for c, n := range s.classes {
 		s.reach.add(c, n)
 	}
+	if n := s.classes["power_loss_unit_reused_duplicate"]; n > 0 { // the classes count rows: the seeds too
+		s.reach.add("seeds_with_power_loss_unit_reused_duplicate", 1)
+		fmt.Printf("seed %d: power_loss_unit_reused_duplicate used for %d rows (SINK_DUMP with this seed for the trace)\n", s.st.seed, n)
+	}
 	s.reach.add("lookup_whole_shard_silent", s.fake.silentLookups)
 	s.reach.add("rollup_part_log_row_lost", s.fake.logLostPushes)
 	s.reach.add("shards_unequal_units", s.fake.unequalShards())
