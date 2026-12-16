@@ -36,6 +36,7 @@ type layoutState struct {
 	seen   []int     // the other layout that the last answer showed (nil: the own one)
 	seenAt time.Time // since when
 	backAt time.Time // while held: since when the answers show the own layout again (zero: they do not)
+	again  time.Time // while held: the INSERT log is not read before (zero: the last check did not fail)
 	logged time.Time
 
 	hold atomic.Pointer[string] // why nothing new is sent (nil: it is)
@@ -115,7 +116,7 @@ func (s *Sink) ownLayoutBack(ctx context.Context, t Topology, at time.Time) {
 		l.backAt = at
 		return
 	}
-	if at.Sub(l.backAt) < layoutRecheck {
+	if at.Sub(l.backAt) < layoutRecheck || at.Before(l.again) {
 		return
 	}
 	sent, err := s.sentByAnother(ctx, t)
@@ -126,12 +127,12 @@ func (s *Sink) ownLayoutBack(ctx context.Context, t Topology, at time.Time) {
 	case sent != nil:
 		why = fmt.Sprintf("the cluster has this process's layout again (%s), but the newest INSERT (%s) was sent for %s", layoutText(own), sent.At.UTC().Format(time.RFC3339), sent.text())
 	default:
-		l.backAt, l.logged = time.Time{}, time.Time{}
+		l.backAt, l.again, l.logged = time.Time{}, time.Time{}, time.Time{}
 		l.hold.Store(nil)
 		s.cfg.Log.Warn("sink: the cluster has this process's shard layout again: the sink goes on", "layout", layoutText(own))
 		return
 	}
-	l.backAt = s.cfg.Now() // not again for every claim that refreshes the topology
+	l.again = s.cfg.Now().Add(max(s.cfg.TopologyRefresh, time.Minute)) // a hold can last hours; claims refresh too
 	l.hold.Store(&why)
 	if l.logged.IsZero() || at.Sub(l.logged) >= layoutLog {
 		l.logged = at
@@ -143,7 +144,7 @@ func (s *Sink) ownLayoutBack(ctx context.Context, t Topology, at time.Time) {
 func (s *Sink) topologyEvery() time.Duration {
 	s.layout.mu.Lock()
 	defer s.layout.mu.Unlock()
-	if held := s.layout.hold.Load() != nil; !held && s.layout.seen != nil || held && !s.layout.backAt.IsZero() {
+	if held := s.layout.hold.Load() != nil; !held && s.layout.seen != nil || held && !s.layout.backAt.IsZero() && s.layout.again.IsZero() {
 		return min(layoutRecheck, s.cfg.TopologyRefresh)
 	}
 	return s.cfg.TopologyRefresh
