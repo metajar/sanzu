@@ -509,6 +509,7 @@ func (s *Sink) tokenFor(ci claimInfo, rem []*item, gen uint32, n int) string {
 func (s *Sink) sendIdentical(ctx context.Context, ci claimInfo, req InsertRequest, lookedUpAt time.Time, qids *[]string) (sendOutcome, error) {
 	start := s.cfg.Now()
 	b := s.cfg.BackoffInitial
+	rows := rowSetOf(req.Rows)
 	first := true
 	for {
 		rel, err := s.slot(ctx)
@@ -521,7 +522,7 @@ func (s *Sink) sendIdentical(ctx context.Context, ci claimInfo, req InsertReques
 		}
 		first = false
 		t0 := s.cfg.Now()
-		req.QueryID = s.newQueryID()
+		req.QueryID = s.newQueryID(rows)
 		if qids != nil {
 			*qids = append(*qids, req.QueryID)
 		}
