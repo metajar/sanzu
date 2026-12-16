@@ -1,6 +1,7 @@
 package sink
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -11,11 +12,14 @@ import (
 
 // TestStatesBrokenVariantsFail: the random states sweep itself (no targeted scenario) must catch each safeguard
 // of the generation design that is removed on purpose. The log line gives the seeds it took to the first catch.
-// statesVariantSeeds: every variant runs all of them (the check counts seeds, not seconds); statesVariantLimit only
-// ends a run that would never finish, and the test then fails.
+// A variant runs seeds until it is caught min times, of at most statesVariantSeeds; the baseline runs
+// statesBaselineSeeds. SANZU_MEASURE_VARIANTS=1 (sink_property.sh, and setting the numbers) runs all statesVariantSeeds
+// for every one. The check counts seeds, not seconds: statesVariantLimit only ends a run that would never finish, and
+// the test then fails.
 const (
-	statesVariantSeeds = 250
-	statesVariantLimit = 30 * time.Minute
+	statesVariantSeeds  = 250
+	statesBaselineSeeds = 60
+	statesVariantLimit  = 100 * time.Minute
 )
 
 func TestStatesBrokenVariantsFail(t *testing.T) {
@@ -69,13 +73,19 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 			var wg sync.WaitGroup
 			var rebuilds reach // the hour rebuild counters of the variant's own runs
 			var holes reach    // reuses of a unit below one that raw showed, by how the log alone files them
+			measure := os.Getenv("SANZU_MEASURE_VARIANTS") != ""
+			want := int64(statesVariantSeeds) // the seeds that must run unless the variant is caught often enough before
+			if isBaseline && !measure {
+				want = statesBaselineSeeds
+			}
+			enough := func() bool { return !measure && !isBaseline && caught.Load() >= int64(bv.min) }
 			for w := 0; w < 3; w++ {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					for time.Since(start) < statesVariantLimit {
+					for time.Since(start) < statesVariantLimit && !enough() {
 						seed := next.Add(1)
-						if seed > statesVariantSeeds {
+						if seed > want {
 							break
 						}
 						var rc reach
@@ -138,6 +148,9 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 			slices.Sort(excludedSeeds)
 			t.Logf("%q: caught by %d of %d seeds %v (a catch counts only where the intact sink passes %d runs in a row); first catch at seed %d; %d seeds left out because the intact sink fails them: %v; %s: %s",
 				bv.name, caught.Load(), ran.Load(), kinds, baselineRuns, first.Load(), excluded.Load(), excludedSeeds, time.Since(start).Round(time.Second), kind)
+			if isBaseline && ran.Load() < want {
+				t.Fatalf("the baseline: only %d of %d seeds ran in %s", ran.Load(), want, statesVariantLimit)
+			}
 			if isBaseline {
 				// every failing seed of the intact sink must be the power-cut class: it passes when raw parts survive
 				// the crashes (what SANZU_DISK_LOSS=rollups does), 20 runs in a row. Any other failure fails the test.
@@ -158,8 +171,8 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 				}
 				return
 			}
-			if ran.Load() < statesVariantSeeds {
-				t.Fatalf("broken variant %q: only %d of %d seeds ran in %s", bv.name, ran.Load(), statesVariantSeeds, statesVariantLimit)
+			if !enough() && ran.Load() < want {
+				t.Fatalf("broken variant %q: only %d of %d seeds ran in %s", bv.name, ran.Load(), want, statesVariantLimit)
 			}
 			if caught.Load() < int64(bv.min) {
 				t.Fatalf("broken variant %q caught by %d of %d states seeds (%d left out), at least %d are required: the sweep does not see this safeguard well enough", bv.name, caught.Load(), ran.Load(), excluded.Load(), bv.min)

@@ -16,7 +16,7 @@ docker run --rm -v "$root:/repo:ro" -v sanzu-go-cache:/cache \
     # The broken variants first: a sweep that does not see a broken sink proves nothing with 0 failures.
     cd /repo/enrichers/sink
     rc=0
-    go test -race -count=1 -timeout 120m -v -run "BrokenVariantsFail" . > /tmp/outv 2>&1 || rc=$?
+    SANZU_MEASURE_VARIANTS=1 go test -race -count=1 -timeout 180m -v -run "BrokenVariantsFail" . > /tmp/outv 2>&1 || rc=$?
     grep -E "^(--- |ok|FAIL|PASS|panic)|caught by|seeds sent" /tmp/outv || true
     [ "$rc" -eq 0 ] && grep -q "^--- PASS: TestStatesBrokenVariantsFail" /tmp/outv || { tail -40 /tmp/outv; echo "sink_property: FAIL: a broken variant is not caught often enough; no sweep was run" >&2; exit 1; }
     for m in sink build/connect build/bento; do
