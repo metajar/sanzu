@@ -168,7 +168,7 @@ else
 phase "load images"
 DOCKER_BUILDKIT=1 docker build -q --target connect -t "$CONNECT_IMAGE_KIND" -f enrichers/build/Dockerfile enrichers >/dev/null ||
     die "building the Sanzu Connect image"
-DOCKER_BUILDKIT=1 docker build -q -t "$GOFLOW2_IMAGE_KIND" goflow2/build >/dev/null ||
+make -s goflow2-image GOFLOW2_IMAGE="$GOFLOW2_IMAGE_KIND" >/dev/null ||
     die "building the Sanzu goflow2 image"
 printf 'images:\n  connect: %s\n  goflow2: %s\n' "$CONNECT_IMAGE_KIND" "$GOFLOW2_IMAGE_KIND" > "$work/images.yaml"
 for img in $LOAD_IMAGES; do
@@ -219,7 +219,7 @@ phase "helm install"
 # No --wait: the goflow2 Service is ClusterIP here, and readiness is checked below per tier.
 # Helm still waits for the post-install migrations hook Job.
 helm install "$REL" deploy/helm/sanzu -n "$NS" -f tests/helm/kind-values.yaml -f "$work/images.yaml" --timeout 20m \
-    >"$work/helm-install.log" 2>&1 || { cat "$work/helm-install.log" >&2; die "helm install failed"; }
+    >"$work/helm-install.log" 2>&1 || { cat "$work/helm-install.log" >&2; stuck_now; die "helm install failed"; }
 
 phase "wait for tiers"
 wait_tiers

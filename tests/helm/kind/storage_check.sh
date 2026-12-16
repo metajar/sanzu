@@ -179,13 +179,96 @@ grafana_checks() {
     done
 }
 
+migrations_recorded() {
+    local want got
+    want=$(cd clickhouse/migrations && ls [0-9]*.sql | sort)
+    # rows "started:<version>" (a migration that was begun) are not applied versions
+    got=$(chq "SELECT version FROM sanzu.schema_migrations WHERE version NOT LIKE 'started:%' GROUP BY version ORDER BY version")
+    [ "$want" = "$got" ] || die "sanzu.schema_migrations differs from clickhouse/migrations: $(diff <(echo "$want") <(echo "$got"))"
+    for p in $(chi_pods); do
+        [ "$(chq "$p" "SELECT version FROM sanzu.schema_migrations WHERE version NOT LIKE 'started:%' GROUP BY version ORDER BY version")" = "$got" ] ||
+            die "$p: applied migration versions differ from the other replicas"
+    done
+    note "schema_migrations: every replica lists the same applied versions"
+    note "schema_migrations: all $(wc -l <<<"$got") files recorded, among them $(grep -E '^021[34]' <<<"$got" | tr '\n' ' ')"
+}
+
+# upgrade_block: the commands of docs/upgrade-0.2.0.md, section "Helm", that upgrade a release, in order:
+# step 1 (variables and functions; the checkout is this tree, so not its git lines), from step 3 only the
+# line that writes values.yaml, then steps 5 to 8. Not step 2 (image build), 4 (render check) or 9.
+guide_step() {  # guide_step N: the sh blocks of "### N." under "## Helm"
+    awk -v n="$1" '/^## / { h = ($0 == "## Helm") } /^### / { s = h && index($0, "### " n ". ") == 1 }
+        b && /^```$/ { b = 0 } b { print } s && /^```sh$/ { b = 1 }' docs/upgrade-0.2.0.md
+}
+upgrade_block() {
+    local n
+    guide_step 1 | grep -Ev '^git (fetch|checkout)' || return 1
+    guide_step 3 | grep -E '^\[ -f values\.yaml \] \|\| helm get values ' || return 1
+    for n in 5 6 7 8; do guide_step "$n" | grep . || return 1; done
+}
+
+# --- sink schema checks begin (tests/k8s/selftest.py extracts this block between the two marker lines)
+# After the upgrade from a 0.1.1 chart (SANZU_KIND_FROM): what migrations 0215 to 0219 must have left on every
+# replica. Skipped, with a message, when migration 0216 is not in this tree (an older base without the sink).
+SINK_MIGRATION=clickhouse/migrations/0216_dedup_windows.sql
+SINK_LOCALS="'flows_local', 'flows_1m_local', 'flows_5m_local', 'flows_1h_local', 'flows_distinct_5m_local', 'flows_distinct_1h_local'"
+mutations_done() {
+    [ "$(chq "$1" "SELECT count() FROM system.mutations WHERE database = 'sanzu' AND table = 'flows_local' AND NOT is_done")" = 0 ]
+}
+parts_without_units() {  # active parts of flows_local that have no prov_units projection part
+    chq "$1" "SELECT count() FROM system.parts WHERE database = 'sanzu' AND table = 'flows_local' AND active AND rows > 0
+              AND name NOT IN (SELECT parent_name FROM system.projection_parts
+                               WHERE database = 'sanzu' AND table = 'flows_local' AND name = 'prov_units' AND active)"
+}
+units_everywhere() { [ "$(parts_without_units "$1")" = 0 ]; }
+sink_checks() {
+    local p got n out rc
+    if [ ! -e "$SINK_MIGRATION" ]; then
+        note "sink schema checks skipped: migration 0216 is not in this tree"
+        return 0
+    fi
+    phase "sink schema after the upgrade (0215-0219)"
+    n=$(chi_pods | wc -l)
+    for p in $(chi_pods); do
+        got=$(chq "$p" "SELECT concat(table, ':', type) FROM system.columns
+                        WHERE database = 'sanzu' AND table IN ('flows', 'flows_local') AND name = 'sanzu_unit' ORDER BY table" | tr '\n' ' ')
+        [ "$got" = "flows:UInt64 flows_local:UInt64 " ] || die "$p: sanzu_unit is not UInt64 on flows and flows_local: '$got'"
+        got=$(chq "$p" "SELECT position(create_table_query, 'PROJECTION prov_units') > 0, position(create_table_query, 'PROJECTION prov_bm') > 0
+                        FROM system.tables WHERE database = 'sanzu' AND name = 'flows_local'")
+        [ "$got" = $'1\t0' ] || die "$p: flows_local must have the projection prov_units and not prov_bm (prov_units, prov_bm = '$got')"
+        wait_for "$p: no unfinished mutation on flows_local" 900 mutations_done "$p"
+        wait_for "$p: every active part of flows_local has prov_units" 300 units_everywhere "$p"
+        got=$(parts_without_units "$p")
+        [ "$got" = 0 ] || die "$p: $got active part(s) of flows_local have no prov_units projection part"
+        got=$(chq "$p" "SELECT count() FROM system.tables WHERE database = 'sanzu' AND name IN ($SINK_LOCALS)
+                        AND position(engine_full, 'replicated_deduplication_window = 250000') > 0
+                        AND position(engine_full, 'replicated_deduplication_window_seconds = 3600') > 0")
+        [ "$got" = 6 ] || die "$p: $got of the six tables have replicated_deduplication_window 250000 and 3600 s (6 expected)"
+        note "$p: sanzu_unit UInt64 on flows and flows_local; prov_units built on every active part, prov_bm gone; six tables at 250000 / 3600"
+    done
+    # The texts below are those of clickhouse/raise_generation.sh at d75de96 (branch am/lead-sink-handoff-race):
+    # "all replicas show generation N;" and "raise_generation: N of M replica(s) answer".
+    # --check prints what every replica holds first and only then refuses (exit 3) because Connect is running, as it
+    # is here: exit 0 and exit 3 are both fine, the judgement is the table below. Any other exit is a failed check.
+    rc=0
+    out=$(clickhouse/raise_generation.sh --helm --namespace "$NS" --release "$REL" --check 2>&1) || rc=$?
+    { [ "$rc" = 0 ] || [ "$rc" = 3 ]; } ||
+        { printf '%s\n' "$out" >&2; die "raise_generation.sh --helm --check failed (exit $rc)"; }
+    printf '%s\n' "$out" | grep -q 'all replicas show generation 0;' ||
+        { printf '%s\n' "$out" >&2; die "raise_generation.sh --check: not generation 0 on all replicas"; }
+    printf '%s\n' "$out" | grep -Eq "raise_generation: $n of $n replica" ||
+        { printf '%s\n' "$out" >&2; die "raise_generation.sh --check: not all $n replicas answered"; }
+    note "raise_generation.sh --helm --check: generation 0 on all $n replicas"
+}
+# --- sink schema checks end
+
 upgrade_from() {
     local old="$work/old" p exporters before ids0 run="$work/run" block
     mkdir -p "$old" "$run"
     git archive "$SANZU_KIND_FROM" | tar -x -C "$old"
     phase "install $SANZU_KIND_FROM"
     helm install "$REL" "$old/deploy/helm/sanzu" -n "$NS" -f "$old/tests/helm/kind-values.yaml" --timeout 20m \
-        >"$work/helm-install.log" 2>&1 || { cat "$work/helm-install.log" >&2; die "helm install of $SANZU_KIND_FROM failed"; }
+        >"$work/helm-install.log" 2>&1 || { cat "$work/helm-install.log" >&2; stuck_now; die "helm install of $SANZU_KIND_FROM failed"; }
     wait_tiers
     note "installed $SANZU_KIND_FROM ($(git rev-parse --short "$SANZU_KIND_FROM^{commit}")); migrations: $(chq "SELECT uniqExact(version) FROM sanzu.schema_migrations WHERE version NOT LIKE 'started:%'") applied"
 
@@ -224,7 +307,7 @@ upgrade_from() {
         }
         set -Eeuxo pipefail
         eval "$block"
-    ) >"$work/upgrade.log" 2>&1 || { tail -60 "$work/upgrade.log" >&2; die "the upgrade guide's steps failed"; }
+    ) >"$work/upgrade.log" 2>&1 || { tail -60 "$work/upgrade.log" >&2; stuck_now; die "the upgrade guide's steps failed"; }
     grep -v '^+' "$work/upgrade.log" | grep -v 'found symbolic link' >&2 || true
     note "the upgrade guide's steps ran to the end"
 
@@ -259,7 +342,7 @@ fresh_cold() {
     printf 'clickhouse:\n  coldStorage:\n    enabled: true\n    size: 1Gi\n' > "$work/cold.yaml"
     helm install "$REL" deploy/helm/sanzu -n "$NS" -f tests/helm/kind-values.yaml -f "$work/images.yaml" \
         -f "$work/cold.yaml" --timeout 20m >"$work/helm-install.log" 2>&1 ||
-        { cat "$work/helm-install.log" >&2; die "helm install failed"; }
+        { cat "$work/helm-install.log" >&2; stuck_now; die "helm install failed"; }
     wait_tiers
     migrations_recorded
     [ "$(pvc_ids | grep -c '^cold-')" = "$(chi_pods | wc -l)" ] || die "no cold PVC per replica: $(pvc_ids)"

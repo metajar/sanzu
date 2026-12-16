@@ -50,13 +50,17 @@ sys.exit(3 if fatal else 0)
     [ "$rc" != 3 ] || die "a pod cannot start:
 $out"
 }
+# stuck_now: after a helm command that failed (it can wait 20 minutes for its hook): name what cannot start, at any age.
+stuck_now() { STUCK_IMAGE_S=0 STUCK_CRASH_S=0 stuck_check; }
+# not_ready: the workloads that are not ready now, for the message of a timeout.
+not_ready() { local w; w=$(workloads | awk '$2 != $3 { printf " %s %s/%s", $1, $2, $3 }'); [ -z "$w" ] || printf ' (not ready:%s)' "$w"; }
 # tier_wait DESC TIMEOUT_S CMD...: like wait_for, and looks for stuck pods while it waits.
 tier_wait() {
     local desc=$1 t=$2 end; shift 2
     end=$(( $(date +%s) + t ))
     until "$@" >/dev/null 2>&1; do
         stuck_check
-        [ "$(date +%s)" -lt "$end" ] || die "timed out after ${t}s: $desc"
+        [ "$(date +%s)" -lt "$end" ] || die "timed out after ${t}s: $desc$(not_ready)"
         sleep "$WAIT_POLL"
     done
 }
@@ -102,7 +106,7 @@ wait_tiers() {
     k wait kafkauser --all --for=condition=Ready --timeout=5m >/dev/null
     tier_wait "CHI $CHI Completed" 900 chi_completed
     chart_workloads_exist
-    tier_wait "every Deployment, StatefulSet and DaemonSet ready: $(workloads | awk '$2 != $3' | tr '\n' ' ')" 600 workloads_ready
+    tier_wait "every Deployment, StatefulSet and DaemonSet ready" 600 workloads_ready
     SUMMARY+=("workloads ready/wanted: $(workloads | awk '{ printf "%s %s/%s; ", $1, $2, $3 }')")
     ADMIN_PW=$(admin_pw)
     [ -n "$ADMIN_PW" ] || die "no admin-password in secret $REL-clickhouse-users"

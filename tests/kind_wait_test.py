@@ -13,6 +13,11 @@ a = sys.argv[1:]
 if a[:1] == ["-n"]:
     a = a[2:]
 st = json.load(open(os.environ["FAKE_STATE"]))
+n = os.environ["FAKE_STATE"] + ".reads"          # "later": the workloads from the fourth read on
+if a[:2] == ["get", "deployments,statefulsets,daemonsets"]:
+    open(n, "a").write("x")
+    if st.get("later") and os.path.getsize(n) > 3:
+        st["workloads"] = st["later"]
 if a[:2] == ["get", "pods"]:
     print(json.dumps({"items": st["pods"]}))
 elif a[:2] == ["get", "deployments,statefulsets,daemonsets"]:
@@ -89,13 +94,13 @@ MUTANTS = {  # check -> (text in wait.sh, replacement)
 }
 
 
-def run_wait(src, pods, workloads, env):
+def run_wait(src, pods, workloads, env, later=None, call="wait_tiers"):
     with tempfile.TemporaryDirectory() as d:
         for n, t in (("kubectl", KUBECTL), ("helm", HELM)):
             with open(os.path.join(d, n), "w") as f:
                 f.write(t)
             os.chmod(os.path.join(d, n), 0o755)
-        json.dump({"pods": pods, "workloads": workloads}, open(os.path.join(d, "state.json"), "w"))
+        json.dump({"pods": pods, "workloads": workloads, "later": later}, open(os.path.join(d, "state.json"), "w"))
         open(os.path.join(d, "manifest"), "w").write(MANIFEST)
         open(os.path.join(d, "wait.sh"), "w").write(src)
         script = '''set -Eeuo pipefail
@@ -107,12 +112,12 @@ kafka_ready() { true; }; chi_completed() { true; }; admin_pw() { echo pw; }; chq
 # the real tier_wait, with 1 s instead of the 600 and 900 s of wait_tiers
 eval "$(declare -f tier_wait | sed '1s/tier_wait/real_tier_wait/')"
 tier_wait() { local d=$1; shift 2; real_tier_wait "$d" 1 "$@"; }
-wait_tiers
+$2
 printf '%s\\n' "${SUMMARY[@]}"
 '''
         e = dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"], FAKE_STATE=os.path.join(d, "state.json"),
                  FAKE_MANIFEST=os.path.join(d, "manifest"), WAIT_POLL="0.1", **env)
-        p = subprocess.run(["bash", "-c", script, "x", d], env=e, capture_output=True, text=True, timeout=60)
+        p = subprocess.run(["bash", "-c", script, "x", d, call], env=e, capture_output=True, text=True, timeout=60)
         return p.returncode, p.stdout + p.stderr
 
 
@@ -152,6 +157,20 @@ def main():
                 caught = caught or rc != want or text not in out
         print("mutant without %-8s %s" % (m, "caught" if caught else "SURVIVED"))
         check(caught, "mutant %s survived" % m)
+
+    # a timeout names what is not ready THEN, not at the start of the wait
+    rc, out = run_wait(WAIT, RUNNING, GOOD + [dep("sanzu-early", 2, 1)], {}, later=GOOD + [dep("sanzu-late", 2, 1)])
+    check(rc == 1 and "sanzu-late 1/2" in out and "sanzu-early" not in out, "timeout names the state at its end: %s" % out[-300:])
+    # after a failed helm command: named at once, whatever the limits; silent when nothing is stuck
+    bad_pod = [pod("sanzu-migrate-x", waiting("ErrImagePull"))]
+    rc, out = run_wait(WAIT, bad_pod, GOOD, {"STUCK_IMAGE_S": "600"}, call="stuck_now")
+    check(rc == 1 and "sanzu-migrate-x container c: ErrImagePull" in out, "stuck_now names the pod: %s" % out[-300:])
+    rc, out = run_wait(WAIT, RUNNING, GOOD, {}, call="stuck_now")
+    check(rc == 0, "stuck_now is silent when nothing is stuck: %s" % out[-300:])
+    # every function that storage_check.sh calls by these names exists once (ce6065e had lost them)
+    sc = open(os.path.join(ROOT, "tests/helm/kind/storage_check.sh")).read()
+    for f in ("migrations_recorded", "upgrade_block", "sink_checks"):
+        check(len(re.findall(r"(?m)^%s\(\) \{" % f, sc)) == 1, "storage_check.sh does not define %s" % f)
 
     rc, images, calls = image_step({})
     check(rc == 0 and "goflow2: sanzu-goflow2:kind-" in images and "connect: sanzu-connect:kind-" in images, "default: images.yaml: %r rc %d" % (images, rc))
