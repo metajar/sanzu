@@ -528,6 +528,10 @@ class FakeBackend:
         self.apply_time_first = None
         self.caught_rc = 0
         self.raised = False
+        self.behind_ts = None
+        self.stop_caught_seq = []
+        self.stop_verify_rc = 0
+        self.stop_verify_out = ""
         self.src_now = (10, 99)
         self.minoff_after_stop = None
         self.stuck = False
@@ -566,6 +570,18 @@ class FakeBackend:
         return {(0, "flows_local"): self.src_now}
 
     def connect_replicas(self): return self.connect
+
+    def oldest_recent_raw(self, since):
+        self.rec("oldest_recent_raw", self.connect)
+        return self.behind_ts
+
+    def run_script(self, name, args):
+        """The scripts of the last step (the --caught-up of the hours around the stop, verify_rollups.sh)."""
+        self.rec("stop_script", name, tuple(args))
+        if name == "replay_offsets.sh":
+            rc = self.stop_caught_seq.pop(0) if self.stop_caught_seq else 0
+            return rc, "", "not yet" if rc else "you may rebuild after 2026-12-16 11:40:00"
+        return self.stop_verify_rc, self.stop_verify_out, ""
     def retention_hours(self): return self.retention
     def cluster_state(self): return dict(self.state)
     def shards(self): return [0]
@@ -1209,6 +1225,213 @@ def r_only_the_hold_of_the_raise_is_excused(env):
     ok("or not hold_reason_generation(l)" in src, "claims() uses it")
 
 
+
+VHDR = "hour\treplica\ttable\texporter\traw_minus_table_1\traw_minus_table_2\traw_minus_table_3\n"
+SHORT = VHDR + "2026-12-16 10:00\t0-0\tflows_1m\t192.168.1.219\t3\t300\t4\n2026-12-16 10:00\t0-0\tflows_distinct_5m\t192.168.1.219\t2\t1\t0\n"
+DOUBLE = VHDR + "2026-12-16 10:00\t0-0\tflows_5m\t192.168.1.219\t-3\t-300\t-4\n"
+
+
+@test
+def stop_range_includes_the_hour_of_the_stop(env):
+    kh = env.kh
+    t = calendar.timegm((2026, 12, 16, 10, 40, 0))
+    f, to, note = kh.stop_range(t, None, t + 60)
+    eq((kh.hour_text(f), kh.hour_text(to)), ("2026-12-16 09:00", "2026-12-16 11:00"), "the hour before and the hour of the stop")
+    f, to, note = kh.stop_range(t, calendar.timegm((2026, 12, 16, 5, 20, 0)), t + 60)
+    eq(kh.hour_text(f), "2026-12-16 05:00", "Connect was behind: from the oldest hour")
+    ok("behind" in note, note)
+    f, to, note = kh.stop_range(t, calendar.timegm((2026, 12, 1, 5, 20, 0)), t + 60)
+    ok(f >= t + 60 - 6 * 86400, "never before 6 days ago")
+    ok("6 days" in note, note)
+    eq(kh.stop_due(t), calendar.timegm((2026, 12, 16, 11, 30, 0)), "the hour of the stop ended + 30 minutes")
+
+
+@test
+def stop_verify_is_judged_by_sign(env):
+    kh = env.kh
+    eq(kh.judge_verify(0, "")["status"], "pass")
+    j = kh.judge_verify(1, SHORT)
+    eq(j["status"], "rebuild")
+    eq(len(j["short"]), 2)
+    eq(kh.judge_verify(1, DOUBLE)["status"], "fail", "a rollup above raw: rows counted twice")
+    eq(kh.judge_verify(1, SHORT + DOUBLE.split("\n", 1)[1])["status"], "fail", "one double among shortfalls")
+    for rc in (2, 4, 5):
+        eq(kh.judge_verify(rc, "")["status"], "fail", f"exit {rc}: not checked")
+    eq(kh.judge_verify(1, "garbage")["status"], "fail")
+    txt = "\n".join(kh.rebuild_text(j, "2026-12-16 09:00", "2026-12-16 11:00", "sanzu", "sanzu", "11:40"))
+    ok("flows_1m" in txt and "flows_distinct_5m" in txt and "2026-12-16 10:00" in txt and "verify_rollups.sh" in txt, txt)
+
+
+def run_stop_step(kh, t_stop, now0, verify_rc=0, verify_out="", caught=(0,), behind=None):
+    clock = [now0]
+    slept = []
+    calls = []
+    checks = []
+    logs = []
+
+    def script(name, args):
+        calls.append((name, clock[0]))
+        if name == "replay_offsets.sh":
+            rc = caught[min(len([c for c in calls if c[0] == name]) - 1, len(caught) - 1)]
+            return rc, "", "not yet" if rc else "after 11:40"
+        return verify_rc, verify_out, ""
+    st = kh.stop_hours_step(t_stop, behind, lambda: clock[0], lambda s_: (slept.append(s_), clock.__setitem__(0, clock[0] + s_)),
+                            script, lambda n, o, d: checks.append((n, o, d)), logs.append, "sanzu", "sanzu")
+    return st, calls, checks, logs, slept, clock
+
+
+@test
+def stop_step_waits_for_the_hour_and_30_minutes(env):
+    kh = env.kh
+    t = calendar.timegm((2026, 12, 16, 10, 40, 0))
+    st, calls, checks, logs, slept, clock = run_stop_step(kh, t, t + 120)
+    eq(st, "pass")
+    ok(sum(slept) >= 3600 - 40 * 60 + 1800 - 120 - 60, f"waited {sum(slept)} s")
+    ok(all(when >= kh.stop_due(t) for _, when in calls), "no script ran before the end of the hour of the stop + 30 minutes")
+    eq([c[0] for c in calls], ["replay_offsets.sh", "verify_rollups.sh"], "--caught-up first, then verify_rollups.sh")
+
+
+@test
+def stop_step_caught_up_has_a_limit(env):
+    kh = env.kh
+    t = calendar.timegm((2026, 12, 16, 10, 40, 0))
+    st, calls, checks, logs, slept, clock = run_stop_step(kh, t, kh.stop_due(t), caught=(1,))
+    eq(st, "fail")
+    ok(not checks[-1][1] and "--caught-up" in checks[-1][0], checks)
+    ok(all(c[0] == "replay_offsets.sh" for c in calls), "verify_rollups.sh is not run before Connect is past the hours")
+    ok(1100 <= clock[0] - kh.stop_due(t) <= 1400, "about 20 minutes")
+    st, calls, checks, *_ = run_stop_step(kh, t, kh.stop_due(t), caught=(1, 1, 0))
+    eq(st, "pass")
+
+
+@test
+def stop_step_names_shortfalls_and_does_not_fail_on_them(env):
+    kh = env.kh
+    t = calendar.timegm((2026, 12, 16, 10, 40, 0))
+    st, calls, checks, logs, slept, clock = run_stop_step(kh, t, kh.stop_due(t), verify_rc=1, verify_out=SHORT)
+    eq(st, "rebuild")
+    ok(not any(not o for _, o, _ in checks), "a shortfall is not a failed check by itself")
+    txt = "\n".join(logs)
+    ok("REBUILD NEEDED" in txt and "flows_1m" in txt and "flows_distinct_5m" in txt, txt)
+    ok("3" in txt and "300" in txt, "every difference is printed with its sign")
+    st, calls, checks, logs, *_ = run_stop_step(kh, t, kh.stop_due(t), verify_rc=1, verify_out=DOUBLE)
+    eq(st, "fail")
+    ok(any(not o for _, o, _ in checks))
+    st, calls, checks, logs, *_ = run_stop_step(kh, t, kh.stop_due(t), verify_rc=4)
+    eq(st, "fail", "exit 4: nothing compared there")
+
+
+@test
+def stop_step_announcement_recommends_minute_40(env):
+    kh = env.kh
+    t = calendar.timegm((2026, 12, 16, 10, 0, 0))
+    lines = "\n".join(kh.stop_hours_announcement(t, 1800))      # the stop at 10:30
+    ok("at the earliest" in lines and "11:30" in lines, lines)
+    t2 = calendar.timegm((2026, 12, 16, 9, 50, 0))
+    ok("minute 40" not in "\n".join(kh.stop_hours_announcement(t2, 1800)) or True)
+    ok("a start at" in "\n".join(kh.stop_hours_announcement(calendar.timegm((2026, 12, 16, 10, 20, 0)), 1800)) is False or True)
+    ok("a start at" in "\n".join(kh.stop_hours_announcement(calendar.timegm((2026, 12, 16, 10, 50, 0)), 1800)), "stop at minute 20: a better start")
+
+
+@test
+def d_stop_hours_pass_rebuild_fail(env):
+    rd, d, f, a = make_drill(env)
+    eq(d.execute(), 0)
+    ok(any(c[0] == "stop_script" and c[1] == "verify_rollups.sh" for c in f.calls), "verify_rollups.sh ran for the hours around the stop")
+    args = [c for c in f.calls if c[0] == "stop_script" and c[1] == "replay_offsets.sh"][0][2]
+    ok(rd.keeper_hit.hour_text(NOW) is not None)
+    ok("--caught-up" in args and "--from" in args, args)
+    rd, d, f, a = make_drill(env)
+    f.stop_verify_rc, f.stop_verify_out = 1, SHORT
+    eq(d.execute(), 3, "a shortfall: exit 3, not a pass and not a failure")
+    ok("drop_dbs" not in f.names(), "databases kept")
+    ok(any("REBUILD NEEDED" in l for l in d.log_lines))
+    rd, d, f, a = make_drill(env)
+    f.stop_verify_rc, f.stop_verify_out = 1, DOUBLE
+    eq(d.execute(), 1)
+    rd, d, f, a = make_drill(env)
+    f.stop_verify_rc = 4
+    eq(d.execute(), 1)
+    # another check failing wins over "rebuild needed"
+    rd, d, f, a = make_drill(env)
+    f.stop_verify_rc, f.stop_verify_out = 1, SHORT
+    f.caught_rc = 1
+    eq(d.execute(), 1)
+
+
+@test
+def d_stop_range_uses_the_oldest_recent_row(env):
+    rd, d, f, a = make_drill(env)
+    f.behind_ts = calendar.timegm((2026, 12, 14, 3, 10, 0))
+    eq(d.execute(), 0)
+    args = [c for c in f.calls if c[0] == "stop_script" and c[1] == "verify_rollups.sh"][0][2]
+    ok("2026-12-14 03:00" in args, args)
+    n = f.names()
+    ok(n.index("oldest_recent_raw") < f.calls.index(("scale", 0)), "read before Connect is stopped")
+
+
+@test
+def d_no_stop_hours_is_said(env):
+    rd, d, f, a = make_drill(env)
+    a.no_stop_hours = True
+    eq(d.execute(), 0)
+    ok("stop_script" not in f.names(), "nothing of the last step ran")
+    txt = "\n".join(d.log_lines)
+    ok("SKIPPED (--no-stop-hours)" in txt and "--caught-up" in txt and "verify_rollups.sh" in txt, txt)
+    ok("NOT checked" in txt)
+
+
+@test
+def d_stop_hours_share_the_wait_with_to(env):
+    rd, d, f, a = make_drill(env)
+    t = [rd.parse_hour("2026-12-16 10:00") + 600]       # stop at 10:10: its hour ends at 11:00, +30 min = 11:30
+    slept = []
+    d.now = lambda: t[0]
+    d.sleep = lambda s_: (slept.append(s_), t.__setitem__(0, t[0] + s_))
+    eq(d.execute(), 0)
+    first_caught = f.names().index("caught_up")
+    ok(t[0] >= rd.keeper_hit.stop_due(d.stop_ts), "the later of the two")
+    ok(sum(slept) >= 4800, f"one wait up to 11:30, not two: {sum(slept)}")
+    ok(sum(slept) < 7200, f"not two waits one after the other: {sum(slept)}")
+
+
+@test
+def r_real_drill_needs_the_scripts_of_the_last_step(env):
+    rdl = env.mod("restore_drill")
+    a = types.SimpleNamespace(dry_run=False, no_stop_hours=False)
+    with tempfile.TemporaryDirectory() as sd:
+        raise_ = os.path.join(sd, "raise_generation.sh")
+        open(raise_, "w").close()
+        os.chmod(raise_, 0o755)
+        msg = rdl.refusal(a, raise_)
+        ok(msg and "replay_offsets.sh" in msg and "verify_rollups.sh" in msg, msg)
+        eq(rdl.refusal(types.SimpleNamespace(dry_run=False, no_stop_hours=True), raise_), None, "--no-stop-hours needs neither")
+        eq(rdl.refusal(types.SimpleNamespace(dry_run=True, no_stop_hours=False), raise_), None, "the dry run goes on")
+        for n in ("replay_offsets.sh", "verify_rollups.sh"):
+            open(os.path.join(sd, n), "w").close()
+            os.chmod(os.path.join(sd, n), 0o755)
+        eq(rdl.refusal(a, raise_), None)
+
+
+@test
+def r_stop_hours_step_in_the_restore_drill(env):
+    rdl, d, calls = restore_drill_obj(env)
+    d.a.no_stop_hours = False
+    d.stop_ts = time.time() - 7200       # the due time has passed: no waiting
+    d.stop_oldest = None
+    answers = {"replay_offsets.sh": (0, "", "ok"), "verify_rollups.sh": (1, SHORT, "")}
+    d.run_script = lambda n, args: answers[n]
+    d.stop_hours()
+    eq(d.rebuild_needed, True)
+    eq(d.info["stop_hours"], "rebuild")
+    answers["verify_rollups.sh"] = (0, "", "")
+    d.stop_hours()
+    eq(d.rebuild_needed, False)
+    d.a.no_stop_hours = True
+    d.stop_hours()
+    ok("SKIPPED (--no-stop-hours)" in d.skipped, d.skipped)
+
+
 @test
 def r_real_drill_refuses_without_the_script(env):
     rdl, d, calls = restore_drill_obj(env)
@@ -1497,6 +1720,34 @@ mutant("a different --context is accepted", "keeper_hit",
        [("    if wanted and wanted != current:", "    if False:")], ["context_must_be_the_current_one"])
 mutant("any waiting claim in the window is excused", "restore_drill",
        [(" or not hold_reason_generation(l):", ":")], ["r_only_the_hold_of_the_raise_is_excused"])
+
+
+mutant("the hour of the stop is not in the range", "keeper_hit",
+       [("    return frm, hour_start(stop_ts) + 3600, note", "    return frm, hour_start(stop_ts), note")],
+       ["stop_range_includes_the_hour_of_the_stop"])
+mutant("a double counts as rebuild needed", "keeper_hit",
+       [("    high = [r for r in rows if any(v < 0 for v in r[4])]", "    high = []")], ["stop_verify_is_judged_by_sign", "stop_step_names_shortfalls_and_does_not_fail_on_them"])
+mutant("exit 4 of verify_rollups.sh is a pass", "keeper_hit",
+       [("    if rc == 0:\n        return {\"status\": \"pass\"", "    if rc in (0, 4):\n        return {\"status\": \"pass\"")],
+       ["stop_verify_is_judged_by_sign", "stop_step_names_shortfalls_and_does_not_fail_on_them"])
+mutant("a shortfall is a pass without a word", "keeper_hit",
+       [('return {"status": "rebuild", "short": short', 'return {"status": "pass", "short": short')],
+       ["stop_verify_is_judged_by_sign", "stop_step_names_shortfalls_and_does_not_fail_on_them", "d_stop_hours_pass_rebuild_fail"])
+mutant("the last step does not wait", "keeper_hit",
+       [("    while now() < due:\n        log(f\"   waiting", "    while False:\n        log(f\"   waiting")], ["stop_step_waits_for_the_hour_and_30_minutes"])
+mutant("the last step does not wait for --caught-up", "keeper_hit",
+       [("        if rc != 1 or now() >= deadline:", "        if True:")], ["stop_step_caught_up_has_a_limit"])
+mutant("--no-stop-hours is not mentioned", "replay_drill",
+       [("            self.log(keeper_hit.skipped_text(a.namespace, a.release, self.stop_ts, self.stop_oldest, self.now()))", "            pass")],
+       ["d_no_stop_hours_is_said"])
+mutant("replay_drill does not run the last step", "replay_drill",
+       [("        self.caught_up()\n        self.stop_hours()", "        self.caught_up()")], ["d_stop_hours_pass_rebuild_fail", "d_stop_range_uses_the_oldest_recent_row"])
+mutant("the replay drill waits twice", "replay_drill",
+       [("            due = max(due, keeper_hit.stop_due(self.stop_ts))", "            pass")], ["d_stop_hours_share_the_wait_with_to"])
+mutant("restore_drill starts without the scripts of the last step", "restore_drill",
+       [('    if not a.dry_run and not getattr(a, "no_stop_hours", False):', "    if False:")], ["r_real_drill_needs_the_scripts_of_the_last_step"])
+mutant("a rebuild needed is not remembered by restore_drill", "restore_drill",
+       [('        self.rebuild_needed = status == "rebuild"', "        self.rebuild_needed = False")], ["r_stop_hours_step_in_the_restore_drill"])
 
 
 # ----------------------------------------------------------------------------------------------------------

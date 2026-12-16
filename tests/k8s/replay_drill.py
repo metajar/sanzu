@@ -37,7 +37,12 @@ After --apply the group is read back and must equal the script's targets. Then:
   replay_offsets.sh --caught-up (a check of its own: run once the wait is over and 30 minutes have passed since --to; exit 0).
 If anything fails after the first DELETE, Connect STAYS at 0: the script prints what is done, what is left, and the
 backup's name; Connect is never started without a completed raise.
-Exit status: 0 all passed; 1 a comparison failed after the replay; 2 refused to start or the run itself failed before
+Last step (unless --no-stop-hours): the hours around the stop of Connect (the hour before it up to the end of its hour;
+earlier if Connect was behind): wait until the hour of the stop has ended + 30 minutes (one wait with --caught-up of --to),
+replay_offsets.sh --caught-up until 0 (20 more minutes at most), then verify_rollups.sh for them. A rollup below raw is
+"rebuild needed": named, the commands are printed, nothing is rebuilt, exit 3. A rollup above raw is a failure (exit 1).
+The expected end is printed at the start; start so that the stop falls at about minute 40.
+Exit status: 0 all passed; 1 a comparison failed after the replay; 3 all passed but a rebuild is needed (hours around the stop); 2 refused to start or the run itself failed before
 anything changed (also: another run holds the lock); 4 a foreign exporter; 5 another gate failed; 6 the backup could not
 be proved readable (nothing deleted); 7 failed after the delete (Connect at 0, state printed).
 Only touches --namespace; no PVC, no uninstall; passwords never on a command line. One run at a time (ConfigMap
@@ -62,7 +67,7 @@ TARGETS = ("flows_local", "flows_1m_local", "flows_5m_local", "flows_1h_local", 
            "flows_distinct_1h_local")
 NO_PARTITION = 65535
 CAUGHT_UP_MARGIN = 1800   # replay_offsets.sh --caught-up looks 30 minutes past --to
-EXIT = {"ok": 0, "compare": 1, "refused": 2, "foreign": 4, "gate": 5, "backup": 6, "after_delete": 7}
+EXIT = {"ok": 0, "compare": 1, "refused": 2, "rebuild": keeper_hit.STOP_HOURS_EXIT, "foreign": 4, "gate": 5, "backup": 6, "after_delete": 7}
 
 
 class Stop(Exception):
@@ -359,6 +364,20 @@ class Backend:
                                "restored": self.checksum(pod, f"{rdb}.{t}", cols[t])}
         return res, f"sanzu_backup/{path}"
 
+    def oldest_recent_raw(self, since):
+        """Epoch of time_received of the oldest raw row in a part written since `since` (Connect behind: old rows that
+        arrived lately), over the shards; None if there is none. Parts rewritten by a merge count too: the range can only
+        get longer. Read before Connect is stopped."""
+        best = None
+        for shard in self.shards():
+            r = self.cl.ch(self.pods()[(shard, 0)],
+                           "SELECT count(), toUnixTimestamp(min(time_received)) FROM sanzu.flows_local WHERE _part IN "
+                           "(SELECT name FROM system.parts WHERE database = 'sanzu' AND table = 'flows_local' AND active "
+                           f"AND modification_time >= toDateTime({int(since)}))", timeout=600)[0]
+            if int(r[0]) > 0:
+                best = int(r[1]) if best is None else min(best, int(r[1]))
+        return best
+
     def source_checksums(self, frm, to):
         """The checksums backup_shard took of the sources, again: {(shard, table): (rows, sum)}."""
         where = f"WHERE {self.pred(frm, to)}"
@@ -614,6 +633,8 @@ class Drill:
         a, b = self.a, self.b
         self.state["left"] = ["scale Connect to 0", "plan the group reset", "delete the hours", "raise the generation",
                               "reset the group", "start Connect", "wait for the end offsets", "compare"]
+        self.stop_oldest = None if a.no_stop_hours else b.oldest_recent_raw(self.now() - keeper_hit.BEHIND_WINDOW)
+        self.stop_ts = self.now()
         self.log("Connect to 0")
         b.scale_connect(0)
         try:
@@ -766,7 +787,21 @@ class Drill:
         ok, detail = b.provenance(a.frm, a.to)
         self.add("provenance.py: 0 missing, 0 duplicates", ok, detail)
         self.caught_up()
+        self.stop_hours()
         return all(c[1] for c in self.checks)
+
+    def stop_hours(self):
+        """The last step: the hours around the stop of Connect (shared code in keeper_hit.py)."""
+        a, b = self.a, self.b
+        self.rebuild_needed = False
+        if a.no_stop_hours:
+            self.log(keeper_hit.skipped_text(a.namespace, a.release, self.stop_ts, self.stop_oldest, self.now()))
+            self.skipped_stop_hours = True
+            return
+        status = keeper_hit.stop_hours_step(
+            self.stop_ts, self.stop_oldest, self.now, self.sleep, lambda n, args: b.run_script(n, args), self.add,
+            self.log, a.namespace, a.release)
+        self.rebuild_needed = status == "rebuild"
 
     def caught_up(self):
         """replay_offsets.sh --caught-up is a check of its own, with Connect running: once our wait for the end offsets
@@ -774,6 +809,8 @@ class Drill:
         time), it must exit 0. If the 30 minutes are not over we wait for them. Test D is its only lab run."""
         a, b = self.a, self.b
         due = parse_hour(a.to) + CAUGHT_UP_MARGIN
+        if not a.no_stop_hours:   # one wait, for the later of the two
+            due = max(due, keeper_hit.stop_due(self.stop_ts))
         while self.now() < due:
             self.log(f"   --caught-up needs 30 minutes after --to: {int(due - self.now())} s to wait")
             self.sleep(min(60, max(1, due - self.now())))
@@ -829,9 +866,15 @@ class Drill:
             self.print_state(str(s))
             return s.code
         ok = self.compare()
+        if ok and getattr(self, "rebuild_needed", False):
+            self.log(f"everything passed, but a REBUILD IS NEEDED (hours around the stop, above): exit {EXIT['rebuild']}; "
+                     f"databases kept; S3 copy {self.state['backup']}")
+            return EXIT["rebuild"]
         if ok:
             self.b.drop_drill_databases(self.stamp)
             self.log(f"full pass: drill databases dropped; the S3 copy stays: {self.state['backup']}")
+            if getattr(self, "skipped_stop_hours", False):
+                self.log("NOTE: the hours around the stop were not checked (--no-stop-hours): see SKIPPED above")
         else:
             self.log(f"a comparison failed: databases kept; S3 copy {self.state['backup']}")
         return EXIT["ok"] if ok else EXIT["compare"]
@@ -868,6 +911,9 @@ def build_parser(chaos):
     ap.add_argument("--ch-cluster", default="sanzu", help="ClickHouse cluster name (ON CLUSTER)")
     ap.add_argument("--scripts-dir", default=os.path.join(ROOT, "clickhouse"),
                     help="where raise_generation.sh, verify_rollups.sh and replay_offsets.sh are")
+    ap.add_argument("--no-stop-hours", action="store_true",
+                    help="skip the last step (the hours around the stop of Connect: --caught-up wait and verify_rollups.sh); "
+                         "the summary says so, with the commands to run later")
     ap.add_argument("--backup-only", action="store_true",
                     help="the gates and the backup proof, without a delete (writes drill_<stamp> and an S3 copy)")
     ap.add_argument("--replay-timeout", type=int, default=7200, help="seconds to wait for lag 0 after Connect is back")
@@ -917,6 +963,9 @@ def main(argv=None, make_backend=None, kube=None, now=time.time, sleep=time.slee
         b = make_backend(a) if make_backend else Backend(a, chaos)
         d = Drill(a, b, log, now, sleep)
         log(f"===== replay drill ({mode}) {a.frm} .. {a.to} =====")
+        if a.yes_delete_raw and not a.no_stop_hours:
+            for l in keeper_hit.stop_hours_announcement(now(), 1800):   # the backup proof comes first: about half an hour
+                log(l)
         try:
             rc = d.execute()
         except (chaos.RunError, KeyboardInterrupt) as e:
