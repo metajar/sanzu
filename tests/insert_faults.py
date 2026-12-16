@@ -960,6 +960,7 @@ def fault_keeper_outage(ds, info, meter):
             run(["docker", "stop", "-t", "1", keeper])  # less than the 5 s the INSERTs wait
             stopped = time.time()
             info["window"]["keeper_stop_took_s"] = round(stopped - asked, 1)
+            info["hold_watch"] = HoldWatch()
             time.sleep(40)  # the server ends those INSERTs after 30 s (max_execution_time) and keeps their parts
             if not any(t == "flows_local" for _, t, _ in only_on_one_replica(active_parts())):
                 raise Miss("Keeper stopped in %.1f s, but no raw part is Active on one replica only: no INSERT was cut off in "
@@ -1021,6 +1022,19 @@ def fault_keeper_outage(ds, info, meter):
                 if k.startswith("sanzu_sink_partition_blocked_seconds")] or [0]) < 5, 120, every=1)
         except Fail:
             bad.append("keeper-outage: a partition is still held 120 s after the drain")
+        samples = info["hold_watch"].stop()
+        for when, part in (("during_the_outage", [s for s in samples if s[0] < back]),
+                           ("after_the_outage", [s for s in samples if s[0] >= back])):
+            longest, fired, problems = judge_alerts(part)
+            w["held_over_120_s_" + when] = longest
+            w["alert_fired_" + when] = fired
+            bad += ["keeper-outage: %s: %s" % (when.replace("_", " "), p) for p in problems]
+            log("keeper-outage: %s: longest stretch over 120 s per reason %s, alert fired for %s%s" % (
+                when.replace("_", " "), longest or "none", fired or "none",
+                "" if any(v >= ALERT_HOLD_S for v in longest.values()) else " (no stretch long enough to demand it)"))
+        if KEEPER_OUTAGE_S >= 600 and not w["alert_fired_during_the_outage"]:
+            # no stretch long enough under ONE reason would be no excuse here: nothing was stored for ten minutes
+            bad.append("keeper-outage: %s never fired during %d s without Keeper" % (ALERT, KEEPER_OUTAGE_S))
         if started_at("connect") != connect:
             bad.append("keeper-outage: Connect was restarted: the holds did not end by themselves")
         holds = {}
@@ -2291,10 +2305,13 @@ def fault_raise_forgotten(ds, info):
             bad.append("raise-forgotten: rows reached the view targets during the hold: %s" % view_rows)
         note.update(replayed_from_offset=first, held_s=round(time.time() - held_at) if held_at else 0,
                     blocked_max_s_by_reason=seen, warn_sample=warn[:2], error_sample=error[:1])
-        try:
-            note["alert_states"] = alert_state("SanzuSinkPartitionBlocked", reason=REASON_UNIT_MISSING)
-        except Exception as e:  # reported, not judged
-            note["alert_states"] = str(e)[:200]
+        if held_at:  # Connect still holds: the alert needs 120 s and `for: 1m`, so it fires by now or soon
+            try:
+                note["alert_states"] = wait("raise-forgotten: %s{reason=\"%s\"} did not fire during the hold" % (
+                    ALERT, REASON_UNIT_MISSING), lambda: (lambda st: st if "firing" in st else None)(
+                        alert_state(ALERT, reason=REASON_UNIT_MISSING, partition=part)), 180, every=10)
+            except (Fail, OSError) as e:
+                bad.append(str(e))
 
         stop_connect()
         wait("INSERTs by sanzu_ingest still running", lambda: not ingest_inserts(), 120, every=2)
@@ -3295,6 +3312,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         info["heal_reasons"] = heal_reasons(log_since)
         info["connect_peak_mib"] = connect_peak_mib()
     finally:
+        if "hold_watch" in info:
+            info["hold_watch"].stop()
         after_fault(fault, meter)
     if stop:
         return None, None
@@ -3736,6 +3755,53 @@ def ensure_connect_default():
 
 PROM_URL = "http://localhost:%s" % ENV.get("PROMETHEUS_PORT", "9090")
 MVRACE_WAIT = int(os.environ.get("MVRACE_WAIT", "1500"))  # how long to wait for the natural alert path
+
+
+ALERT = "SanzuSinkPartitionBlocked"
+ALERT_HOLD_S = 120  # a partition shown under one reason, its gauge above 120 s, for this long must have the alert firing:
+# `for: 1m`, one scrape and one evaluation (15 s each) and some room
+
+
+class HoldWatch:
+    """Every 5 s: which partitions the stack's Connect holds, for which reason, and for which reasons the alert fires."""
+
+    def __init__(self):
+        self.samples = []  # (time, {partition: (reason, seconds)} or None, reasons firing or None)
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+
+    def _loop(self):
+        while not self.done.wait(5):
+            try:
+                firing = {s["metric"].get("reason") for s in prom('ALERTS{alertname="%s",alertstate="firing"}' % ALERT)}
+            except Exception:  # no answer is not "does not fire"
+                firing = None
+            self.samples.append((time.time(), blocked_now(), firing))
+
+    def stop(self):
+        self.done.set()
+        self.thread.join(30)
+        return list(self.samples)
+
+
+def judge_alerts(samples):
+    """From HoldWatch samples: ({reason: longest stretch in s of one partition shown under it with the gauge above
+    120 s}, reasons the alert fired for, problems). A stretch of ALERT_HOLD_S without the alert firing is a problem; a
+    shorter one cannot show it. A sample without an answer neither ends a stretch nor proves that nothing fired."""
+    longest, fired, bad, since = {}, set(), {}, {}
+    for t, blocked, firing in samples:
+        fired |= firing or set()
+        if blocked is None:
+            continue
+        now = {(p, reason) for p, (reason, sec) in blocked.items() if sec > 120}
+        since = {k: since.get(k, t) for k in now}
+        for (p, reason), t0 in since.items():
+            longest[reason] = max(longest.get(reason, 0), round(t - t0))
+            if t - t0 >= ALERT_HOLD_S and firing is not None and reason not in firing:
+                bad.setdefault(reason, "%s did not fire for reason=%s although partition %d had been held for it for %d s" % (
+                    ALERT, reason, p, t - t0))
+    return longest, sorted(x for x in fired if x), [bad[r] for r in sorted(bad)]
 
 
 def prom(query):
