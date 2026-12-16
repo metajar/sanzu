@@ -913,9 +913,67 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
 
 ## Changing the shard layout
 
-The layout is the number of shards and their weights (`clickhouse.shardsCount`; the chart has no setting for weights, so weights concern a cluster definition edited by hand). **Scale Connect to 0 and wait until the pods are gone. If its consumer group still has lag, put the old layout back, start Connect, let the lag reach 0 and scale to 0 again. Check that no INSERT by `sanzu_ingest` is running. Then change the layout, raise the generation (`clickhouse/raise_generation.sh`) and start Connect.** A raise alone is not enough while there is lag (not tested).
+**Unreleased: exactly-once delivery mode only.** The layout is the number of shards and their weights (`clickhouse.shardsCount`; the chart has no setting for weights, so weights concern a cluster definition edited by hand). Adding or removing replicas needs none of this.
 
-Why: rows go to a shard by partition, offset and weights, and the tokens carry the number of shards, so writers with different layouts do not fence each other and rows can be stored twice. Adding or removing replicas needs none of this. A rolling restart across the change is not supported. If Connect is left running, it holds with reason `layout` (see the table above). **Connect does not start** when the newest INSERTs of the current generation were sent for another number of shards, or other shard weights, than the cluster has now. The error begins with `sink: Connect does not start: the cluster has ...` and names the steps. **A raise makes it start, also when there is still lag, and then rows can be stored twice: raise only after the lag was 0 under the old layout.** Connect keeps trying, so an error that came from a cluster definition that was wrong for a moment ends by itself. If the INSERT log or the generation cannot be read, Connect starts and logs a WARN ("the shard layout of earlier INSERTs could not be read"). The check looks back 96 h at most, and not past the last raise. The DLQ replay is not checked (from the code, not tested live). The background is in [delivery.md](delivery.md#residuals).
+**Say plainly:**
+
+- **Lag is no condition.** With Connect at 0, goflow2 goes on producing, so the stopped group always has lag. Rows that were stored and not committed are found on whatever shard they are, and are not stored again (simulator test: result pending, do not rely on it until this text says shown).
+- **Without the raise Connect does not start** (or holds, reason `layout`): rows go to a shard by partition, offset and weights, and the tokens carry the number of shards, so writers with different layouts do not fence each other and rows can be stored twice.
+- **A rolling restart across the change is not supported.**
+- **Step 6 matters:** an INSERT that was cut off at the stop can have its raw rows without all its rollup rows. Connect repairs that within 10 minutes under the same layout only. After a layout change it does not repair it, and when more than 10 minutes have passed it does not count it either.
+
+**Helm.** Set `NS`, `REL` (release), `CHI` (the ClickHouseInstallation name, by default the release name) and `CLUSTER` (`clickhouse.cluster`, default `sanzu`). `values.yaml` is your values file. The commands use the names the chart creates; the whole procedure is from the code, not run on a cluster yet (the kind run is the first test). **If `connect.autoscaling.enabled` is true, the chart writes no replica number and ignores `connect.replicas`, so `connect.replicas: 0` does nothing: set `connect.autoscaling.enabled: false` together with `connect.replicas: 0` in steps 1 to 4, and both back in step 5.**
+
+1. **Finish any DLQ replay** (delete its Job: `kubectl -n $NS delete job/$REL-dlq-replay configmap/$REL-dlq-replay`), then **stop Connect through the values** and check that no INSERT by `sanzu_ingest` runs. Note the time.
+
+   ```sh
+   date -u +%Y-%m-%dT%H:%M:%SZ     # write it down: the hour before it is the start of step 6
+   # in values.yaml: connect.replicas: 0 (and connect.autoscaling.enabled: false if it was true)
+   helm upgrade $REL deploy/helm/sanzu -n $NS -f values.yaml --timeout 20m
+   kubectl -n $NS wait --for=delete pod -l app.kubernetes.io/instance=$REL,app.kubernetes.io/component=connect --timeout=180s
+   kubectl -n $NS exec chi-$CHI-$CLUSTER-0-0-0 -c clickhouse -- clickhouse-client --user sanzu_admin --password "$PW" \
+     -q "SELECT hostName(), query_id FROM clusterAllReplicas('$CLUSTER', system.processes) WHERE initial_user = 'sanzu_ingest' AND query_kind = 'Insert'"   # must print nothing
+   ```
+
+   (`PW` is the admin password: `PW=$(kubectl -n $NS get secret $REL-clickhouse-users -o jsonpath='{.data.admin-password}' | base64 -d)`, or your own Secret.)
+2. **Change the layout, Connect still at 0:** in `values.yaml` set the new `clickhouse.shardsCount` (keep `connect.replicas: 0`), run the same `helm upgrade`, and wait until every new server is up and has the tables:
+
+   ```sh
+   helm upgrade $REL deploy/helm/sanzu -n $NS -f values.yaml --timeout 20m
+   kubectl -n $NS wait chi/$CHI --for=jsonpath='{.status.status}'=Completed --timeout=15m
+   kubectl -n $NS exec chi-$CHI-$CLUSTER-0-0-0 -c clickhouse -- clickhouse-client --user sanzu_admin --password "$PW" \
+     -q "SELECT hostName(), count() FROM clusterAllReplicas('$CLUSTER', system.tables) WHERE database = 'sanzu' GROUP BY 1 ORDER BY 1"   # every server, the same count
+   ```
+
+3. **The same `helm upgrade` again, Connect still at 0.** The migration Job runs before a new shard exists, so only this second run gives the new shard its records and checks the schema.
+
+   ```sh
+   helm upgrade $REL deploy/helm/sanzu -n $NS -f values.yaml --timeout 20m
+   ```
+
+4. **Raise the generation, then check it.** Go on only with exit status 0 from both.
+
+   ```sh
+   clickhouse/raise_generation.sh --helm --namespace $NS --release $REL --reason 'layout change'
+   clickhouse/raise_generation.sh --helm --namespace $NS --release $REL --check      # every server of every shard shows the generation
+   ```
+
+5. **Start Connect:** put `connect.replicas` (and `connect.autoscaling.enabled`) back in `values.yaml` and run
+
+   ```sh
+   helm upgrade $REL deploy/helm/sanzu -n $NS -f values.yaml --timeout 20m
+   kubectl -n $NS rollout status deployment/$REL-connect --timeout=10m
+   ```
+
+6. **When the hours around the stop have ended, check the rollups,** from the hour before the time you noted in step 1 to the hour after Connect started (whole hours, `--to` exclusive; only hours that have ended and are not older than 6 days). If a rollup is short, [rebuild it from raw](rollups.md#when-connect-may-keep-running-exactly-once-mode) (case A or B of that rule).
+
+   ```sh
+   clickhouse/verify_rollups.sh --helm --namespace $NS --release $REL --from 'YYYY-MM-DD HH:00' --to 'YYYY-MM-DD HH:00'
+   ```
+
+**Docker and a hand-edited cluster definition:** the same order, without the Helm steps. Stop Connect (`docker compose --env-file .env -f deploy/docker/compose.yaml stop connect`), finish any DLQ replay, check that no INSERT by `sanzu_ingest` runs (the query of step 1), change the cluster definition and bring the new servers up with their tables, raise and check the generation (`clickhouse/raise_generation.sh --docker --reason 'layout change'`, then the same with `--check`), start Connect (`docker compose --env-file .env -f deploy/docker/compose.yaml up -d connect`), and run step 6 with `clickhouse/verify_rollups.sh --docker`. Note that `make up` starts Connect too.
+
+**Start-up refusal and hold.** If Connect is started or left running without the raise, it does not start when the newest INSERTs of the current generation were sent for another number of shards, or other shard weights, than the cluster has now. The error begins with `sink: Connect does not start: the cluster has ...` and names the steps; a raise makes it start. Connect keeps trying, so an error that came from a cluster definition that was wrong for a moment ends by itself. If the INSERT log or the generation cannot be read, Connect starts and logs a WARN ("the shard layout of earlier INSERTs could not be read"). The check looks back 96 h at most, and not past the last raise. The DLQ replay is not checked (from the code, not tested live). A running Connect holds with reason `layout` (see [the table](#sanzusinkpartitionblocked)). The background is in [delivery.md](delivery.md#residuals).
 
 ## Changing a materialized view on `flows_local` (migrations and upgrades)
 
