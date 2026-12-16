@@ -10,14 +10,14 @@
 #  (e) SLOW=1 only (6 min): both replicas of shard 2 more than 300 s behind: the refresh fails; one of them: the other is read.
 #  (f) one shard: 0, and the view reads no raw rows.
 # `live`: the same rows on the running stack of deploy/docker/compose.2shard.yaml (2 x 2, started by the caller):
-# both replicas of shard 1 say 5, shard 2 reports nothing, Prometheus shows it and the alert is pending or firing;
-# the rows are removed again, also on failure, and the next check says 0. Env: ENV_FILE (./.env), PROM_TIMEOUT (240).
+# both replicas of shard 1 count 5 in the planted hour, shard 2 reports nothing, Prometheus shows 5 more than before
+# and the alert is pending or firing; the rows are removed again, also on failure, and the hour reads 0. Other
+# duplicates on the stack do not matter. Env: ENV_FILE (./.env), PROM_TIMEOUT (240).
 # Quiet on success; non-zero with a reason on failure. KEEP=1 leaves the container for a look (not with live).
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 IMAGE=$(sed -n 's/^ *image: \(clickhouse\/clickhouse-server:[^ ]*\)$/\1/p' "$ROOT/deploy/docker/clickhouse.yaml" | head -n 1)
 NAME="sanzu-cross-shard-$$"
-WORK=$(mktemp -d)
 fail() { echo "provenance_cross_shard: FAIL: $*" >&2; exit 1; }
 SCRAPE_SQL=$(python3 - "$ROOT/prometheus/prometheus.yaml" <<'PY'
 import sys
@@ -35,6 +35,9 @@ PY
 )
 [ -n "$SCRAPE_SQL" ] || fail "no clickhouse-provenance scrape query in prometheus/prometheus.yaml"
 
+# the hours move at 10 past: not during the test (about 1 minute, 7 with SLOW or live)
+not_at_10_past() { if [ "$1" -ge 1 ] && [ "$1" -lt 10 ]; then sleep $(((10 - $1) * 60 + 5)); fi; }
+
 if [ "${1:-}" = live ]; then
     ENV_FILE="${ENV_FILE:-$ROOT/.env}"; PROM_TIMEOUT="${PROM_TIMEOUT:-240}"
     chl() { _h=$1; shift
@@ -44,28 +47,36 @@ if [ "${1:-}" = live ]; then
     ALL="clickhouse-01 clickhouse-02 clickhouse-03 clickhouse-04"
     PART=7772   # no real partition has this number
     [ "$(chl clickhouse-01 -q "SELECT uniqExact(shard_num) FROM system.clusters WHERE cluster = 'sanzu'")" = 2 ] || fail "not a stack of two shards (compose.2shard.yaml)"
+    not_at_10_past "$(chl clickhouse-01 -q "SELECT toMinute(now())")"
     HOUR=$(chl clickhouse-01 -q "SELECT toUnixTimestamp(toStartOfHour(now() - INTERVAL 10 MINUTE) - INTERVAL 49 HOUR)")
     unplant() { for _t in flows_local flows_1m_local flows_5m_local flows_1h_local flows_distinct_5m_local flows_distinct_1h_local; do for _h in clickhouse-01 clickhouse-03; do
         chl $_h -q "ALTER TABLE sanzu.$_t DELETE WHERE exporter_address = toIPv6('::ffff:198.18.77.72') SETTINGS mutations_sync = 2" >/dev/null 2>&1 || true; done; done; }
     trap unplant EXIT; trap 'exit 1' INT TERM
     plantl() { chl "$1" -q "INSERT INTO sanzu.flows_local (time_received, exporter_address, kafka_partition, kafka_offset)
         SELECT $((HOUR + 600)), toIPv6('::ffff:198.18.77.72'), $PART, number FROM numbers(10) $2"; }
-    plantl clickhouse-01 ""; plantl clickhouse-03 "WHERE number % 2 = 1"
-    check() { # check WANT: refresh everywhere; shard 1 says WANT, 0204 says 0, shard 2 says nothing about the shards
+    scrapel() { chl "$1" --user sanzu_metrics --password sanzu_metrics -q "$SCRAPE_SQL" | sed -n "s/^$2{.*} //p"; }
+    check() { # check WANT: refresh everywhere; the planted hour: shard 1 counts WANT, 0204 counts 0, shard 2 does not compare
         for _h in clickhouse-02 clickhouse-04; do chl $_h -q "SYSTEM SYNC REPLICA sanzu.flows_local"; done
-        for _h in $ALL; do for _v in provenance_check_mv provenance_cross_shard_mv; do
-            chl $_h -q "SYSTEM REFRESH VIEW sanzu.$_v"; chl $_h -q "SYSTEM WAIT VIEW sanzu.$_v" || fail "$_h: refresh of $_v"; done
-            _out=$(chl $_h --user sanzu_metrics --password sanzu_metrics -q "$SCRAPE_SQL") || fail "$_h: scrape query"
-            _x=$(echo "$_out" | sed -n 's/^sanzu_provenance_cross_shard_copies{.*} //p')
-            _want=$1; case $_h in clickhouse-03 | clickhouse-04) _want="" ;; esac
-            [ "$_x" = "$_want" ] || fail "$_h: cross-shard copies '$_x', want '$_want'"
-            [ "$(echo "$_out" | sed -n 's/^sanzu_provenance_duplicate_rows{.*} //p')" = 0 ] || fail "$_h: the check of 0204 is not 0: $_out"
+        for _h in $ALL; do
+            for _v in provenance_check_mv provenance_cross_shard_mv; do
+                chl $_h -q "SYSTEM REFRESH VIEW sanzu.$_v"; chl $_h -q "SYSTEM WAIT VIEW sanzu.$_v" || fail "$_h: refresh of $_v"; done
+            _own=$(chl $_h -q "SELECT argMax(raw_rows - distinct_offsets, check_time) FROM sanzu.provenance_check WHERE hour = toDateTime($HOUR)")
+            [ "$_own" = 0 ] || fail "$_h: the check of 0204 counts $_own in the planted hour, want 0"
+            _x=$(chl $_h -q "SELECT if(count() = 0, 'none', toString(argMax(stored - distinct_offsets, check_time))) FROM sanzu.provenance_cross_shard WHERE hour = toDateTime($HOUR)")
+            _want=$1; case $_h in clickhouse-03 | clickhouse-04) _want=none ;; esac
+            [ "$_x" = "$_want" ] || fail "$_h: copies across shards in the planted hour '$_x', want '$_want'"
         done; }
+    check 0
+    base=$(scrapel clickhouse-01 sanzu_provenance_cross_shard_copies); want=$((base + 5))
+    [ -z "$(scrapel clickhouse-03 sanzu_provenance_cross_shard_copies)" ] || fail "shard 2 exports a count it did not make"
+    plantl clickhouse-01 ""; plantl clickhouse-03 "WHERE number % 2 = 1"
     check 5
+    for _h in clickhouse-01 clickhouse-02; do
+        _x=$(scrapel $_h sanzu_provenance_cross_shard_copies); [ "$_x" = "$want" ] || fail "$_h: scrape says '$_x', want $want"; done
     PORT=$(sed -n 's/^PROMETHEUS_PORT=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)
     prom() { curl -sS "http://localhost:${PORT:-9090}/api/v1/query" --data-urlencode "query=$1" | python3 -c 'import json, sys; print(" ".join(x["value"][1] for x in json.load(sys.stdin)["data"]["result"]))'; }
     t0=$(date +%s)
-    until [ "$(prom 'max(sanzu_provenance_cross_shard_copies)')" = 5 ] && [ -n "$(prom 'ALERTS{alertname="SanzuProvenanceDuplicates",kind="cross_shard"}')" ]; do
+    until [ "$(prom 'max(sanzu_provenance_cross_shard_copies)')" = "$want" ] && [ -n "$(prom 'ALERTS{alertname="SanzuProvenanceDuplicates",kind="cross_shard"}')" ]; do
         [ $(($(date +%s) - t0)) -lt "$PROM_TIMEOUT" ] || fail "Prometheus after ${PROM_TIMEOUT}s: '$(prom 'sanzu_provenance_cross_shard_copies')', alert '$(prom 'ALERTS{alertname="SanzuProvenanceDuplicates"}')'"
         sleep 5
     done
@@ -73,6 +84,7 @@ if [ "${1:-}" = live ]; then
     check 0
     exit 0
 fi
+WORK=$(mktemp -d)
 cleanup() { [ -n "${KEEP:-}" ] && { echo "kept: container $NAME, configs $WORK" >&2; return 0; }; docker rm -f "$NAME" >/dev/null 2>&1 || true; rm -rf "$WORK"; }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
@@ -101,7 +113,7 @@ for i in 1 2 3; do
   <query_log remove="1"/><query_thread_log remove="1"/><query_views_log remove="1"/><query_metric_log remove="1"/><part_log remove="1"/><trace_log remove="1"/><text_log remove="1"/><metric_log remove="1"/><latency_log remove="1"/><error_log remove="1"/><asynchronous_metric_log remove="1"/><processors_profile_log remove="1"/><asynchronous_insert_log remove="1"/><background_schedule_pool_log remove="1"/><opentelemetry_span_log remove="1"/><zookeeper_log remove="1"/><aggregated_zookeeper_log remove="1"/><transactions_info_log remove="1"/><crash_log remove="1"/><session_log remove="1"/><blob_storage_log remove="1"/><backup_log remove="1"/><s3queue_log remove="1"/><azure_queue_log remove="1"/><iceberg_metadata_log remove="1"/><delta_lake_metadata_log remove="1"/>
   <mysql_port remove="1"/><postgresql_port remove="1"/>
   <listen_host>127.0.0.1</listen_host>
-  <max_server_memory_usage>900000000</max_server_memory_usage>
+  <max_server_memory_usage>640000000</max_server_memory_usage>
   <mark_cache_size>20000000</mark_cache_size><uncompressed_cache_size>0</uncompressed_cache_size><index_mark_cache_size>5000000</index_mark_cache_size><mmap_cache_size>0</mmap_cache_size><compiled_expression_cache_size>10000000</compiled_expression_cache_size>
   <zookeeper><node><host>127.0.0.1</host><port>9181</port></node></zookeeper>
   <distributed_ddl><path>/clickhouse/task_queue/ddl</path></distributed_ddl>
@@ -141,8 +153,7 @@ migrate() { # migrate DIR
     docker exec -e CLICKHOUSE_HOST=127.0.0.1 -e CLICKHOUSE_PORT=9101 -e MIGRATIONS_DIR="$1" "$NAME" sh /repo/migrate.sh 2>&1; }
 sh_in "mkdir -p /old && cp /repo/migrations/*.sql /old/ && rm /old/0220_*"
 out=$(migrate /old) || fail "migrations before 0220: $out"
-# the hours move at 10 past: not during the test (about 1 minute, 7 with SLOW)
-m=$(ch 1 -q "SELECT toMinute(now())"); if [ "$m" -ge 1 ] && [ "$m" -lt 10 ]; then sleep $(((10 - m) * 60 + 5)); fi
+not_at_10_past "$(ch 1 -q "SELECT toMinute(now())")"
 HOUR=$(ch 1 -q "SELECT toUnixTimestamp(toStartOfHour(now() - INTERVAL 10 MINUTE) - INTERVAL 49 HOUR)")
 plant() { # plant SERVER "WHERE ..."
     ch "$1" -q "INSERT INTO sanzu.flows_local (time_received, exporter_address, kafka_partition, kafka_offset)
