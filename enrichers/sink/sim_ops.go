@@ -189,6 +189,10 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32, queryID stri
 			f.truth.unnamed = append(f.truth.unnamed, fmt.Sprintf("REUSE %s: its rows are gone, the INSERT log did not show it, and no rule of the spec excuses that", k.token))
 		}
 		f.truth.rules[rule]++
+		if f.truth.reuseRule == nil {
+			f.truth.reuseRule = map[bkey]string{}
+		}
+		f.truth.reuseRule[k] = rule
 		if f.truth.example[rule] == "" {
 			f.truth.example[rule] = k.token
 		}
@@ -440,4 +444,67 @@ func sortedIDs(m map[identity]bool) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// dupPowerLossUnitReuse: a documented limit, named exactly. A row stored twice in raw, under two tokens of the SAME cell
+// (partition, day, shard, generation) with different unit numbers, where (1) one of the two numbers was used before and
+// every raw copy of its rows was lost with the disk (both servers), (2) the INSERT log that would have shown that use was
+// lost or its server silent (the reuse was excused by one of the log rules, not by evidence), and (3) the two tokens were
+// sent by different processes. Any other duplicate stays a failure. Caller does not hold f.mu.
+func (f *fakeCH) dupPowerLossUnitReuse(id identity) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	toks := map[bkey]bool{}
+	cells := map[cellGen]bool{}
+	for _, p := range f.parts {
+		if !p.inKeeper {
+			continue
+		}
+		for _, r := range p.rows {
+			if r.p == id.p && r.o == id.o && r.t == id.t {
+				toks[bkey{p.shard, p.day, p.token}] = true
+				cells[cellGen{r.p, p.day, p.shard, p.gen}] = true
+			}
+		}
+	}
+	if len(toks) != 2 || len(cells) != 1 {
+		return false
+	}
+	var ks []bkey
+	for k := range toks {
+		ks = append(ks, k)
+	}
+	units := map[uint32]bool{}
+	for _, k := range ks {
+		ct, ok := parseClaimToken(k.token)
+		if !ok || !ct.units {
+			return false
+		}
+		units[uint32(ct.n)] = true
+	}
+	if len(units) != 2 {
+		return false
+	}
+	lostReused := false
+	for _, k := range ks {
+		lost := false
+		for _, x := range f.truth.raw[k] {
+			if _, ok := f.truth.diskRaws[x]; ok {
+				lost = true
+			}
+		}
+		switch f.truth.reuseRule[k] {
+		case "replica_silent_or_just_back", "query_log_lost_everywhere", "query_log_crash", failedRowGone:
+			lostReused = lostReused || lost
+		}
+	}
+	if !lostReused {
+		return false
+	}
+	for p0 := range f.truth.sent[ks[0]] {
+		if _, same := f.truth.sent[ks[1]][p0]; same {
+			return false // one process sent both numbers
+		}
+	}
+	return true
 }

@@ -659,6 +659,11 @@ func (h *harness) check() []string {
 						// deleted, and not read from Kafka since
 					case n == 0:
 						v = append(v, fmt.Sprintf("LOSS %s: row (%d,%d) missing", rep, p, o))
+					case n > 1 && h.fake.dupPowerLossUnitReuse(id):
+						if h.classes == nil {
+							h.classes = map[string]int{}
+						}
+						h.classes["power_loss_unit_reused_duplicate"]++ // documented limit: both servers lost the disk, the log that showed the unit was gone
 					case n > 1 && h.fake.dupSilentLost(id):
 						if h.classes == nil {
 							h.classes = map[string]int{}

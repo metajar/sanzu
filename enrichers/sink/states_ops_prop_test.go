@@ -1432,3 +1432,45 @@ func TestConfirmCountsFromTheAnswerNotFromTheProcessing(t *testing.T) {
 		t.Error("a lookup answered after the loss confirms nothing before it")
 	}
 }
+
+// power_loss_unit_reused_duplicate: all of (1) two tokens of one cell with different unit numbers hold the row, (2) one of
+// them had its rows lost with the disk, (3) its reuse was excused by a lost or silent log (not by evidence), (4) the two
+// numbers were sent by different processes. Each missing condition leaves the duplicate a failure.
+func TestPowerLossUnitReusedDuplicateIsStrict(t *testing.T) {
+	day := 20260101
+	tok := func(u int) string { return fmt.Sprintf("flows-raw:0:d%d:g0:u%d:s1of1", day, u) }
+	for _, tc := range []struct {
+		name  string
+		mod   func(f *fakeCH)
+		want  bool
+		unit2 int
+	}{
+		{"all conditions", func(f *fakeCH) {}, true, 3},
+		{"one process sent both numbers", func(f *fakeCH) { f.truth.sent[bkey{0, day, tok(3)}][6] = false }, false, 3},
+		{"no row of the reused unit lost with the disk", func(f *fakeCH) { delete(f.truth.diskRaws, identity{0, 30, 100}) }, false, 3},
+		{"the reuse was excused by evidence, not by a lost log", func(f *fakeCH) { f.truth.reuseRule[bkey{0, day, tok(2)}] = "" }, false, 3},
+		{"the same unit number twice", func(f *fakeCH) {}, false, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeR(newVClock(), 1, 1, 1, faultCfg{rollups: 1})
+			row := frow{0, 40, 101, ""}
+			f.parts = []*fpart{
+				{id: 1, shard: 0, day: day, token: tok(2), inKeeper: true, rows: []frow{row}},
+				{id: 2, shard: 0, day: day, token: tok(tc.unit2), inKeeper: true, rows: []frow{row}},
+			}
+			if tc.unit2 == 2 {
+				f.parts[1].id = 2
+			}
+			lost := identity{0, 30, 100}
+			f.truth.raw[bkey{0, day, tok(2)}] = []identity{lost, {0, 40, 101}}
+			f.truth.diskRaws[lost] = f.clock.Now()
+			f.truth.reuseRule = map[bkey]string{{0, day, tok(2)}: "replica_silent_or_just_back"}
+			f.truth.sent[bkey{0, day, tok(2)}] = map[int]bool{6: false}
+			f.truth.sent[bkey{0, day, tok(tc.unit2)}] = map[int]bool{5: false}
+			tc.mod(f)
+			if got := f.dupPowerLossUnitReuse(identity{0, 40, 101}); got != tc.want {
+				t.Errorf("excused %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
