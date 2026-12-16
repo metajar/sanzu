@@ -414,7 +414,7 @@ The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h*
 
 ### `unit_missing` holds
 
-**Unreleased: exactly-once delivery mode only. Drafted for the generation design; the exact log text and the raise command are not final.**
+**Unreleased: exactly-once delivery mode only. Drafted for the generation design; the code, the log text (`claim is waiting`) and the raise command (`clickhouse/raise_generation.sh`) are in this tree.**
 
 `reason="unit_missing"`: the claim's cell (one Kafka partition, one day, one shard) holds fewer committed units than the sink knows it wrote (a hole in the units of the current generation, which must be exactly 1..N, shows with the same reason). The sink knows what it wrote from its own OKs in this process, and the highest index of the generation that `system.query_log` shows as a finished INSERT on this shard. The sink never reuses an index it knows was used and never takes the smallest unused one, so it holds, with no timeout, and `SanzuSinkPartitionBlocked` fires. Nothing is stored twice and nothing is lost within Kafka's retention (48 h).
 

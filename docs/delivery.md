@@ -141,7 +141,7 @@ crash (verifier, 3b0a7da).
 
 ### Deleting raw rows and replaying them
 
-**Drafted for the generation design; applies when that code lands.**
+**Drafted for the generation design; the code and the scripts are in this tree.**
 
 The realistic case: bad data reached a recent day, you delete that day's raw rows and replay them from Kafka (a backfill). The sink never reuses a unit
 index it knows was used, so it does not depend on ClickHouse's deduplication records for this: every token and every row carries a **generation**, read from
