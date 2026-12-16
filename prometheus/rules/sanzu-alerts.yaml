@@ -262,10 +262,17 @@ groups:
 
   # Exactly-once delivery (delivery mode exactly-once: the sanzu_clickhouse output and the
   # sanzu_block processor of the Sanzu Connect build; docs/delivery.md). The sanzu_sink_* series
-  # exist only in that mode. A counter with a label (class) is born at its first error: a series that
-  # did not exist 5 minutes ago counts with its whole value, but only if the target was already
-  # scraped 5 minutes ago (the pattern of SanzuCollectorReceiveDrops), so an error burst that ends
-  # within one scrape is still seen.
+  # exist only in that mode.
+  #
+  # Counters that count before Prometheus has seen them. The sink creates its counters at 0 when it
+  # starts, but a fresh process can count before its first scrape, and increase() of a series whose
+  # first sample is its final value is 0. So such a rule adds up, per series, the first of these that applies:
+  #   increase over the window;
+  #   the whole value of a series that did not exist one window ago, if the target was scraped then
+  #     (up == 1: after a scrape gap or a Prometheus restart an old count only looks new);
+  #   the whole value of a process younger than the window (a new pod has no `up` one window ago; a
+  #     process restarted in place may have counted up to the value the old one had, which is no reset).
+  # Tested by prometheus/tests/sanzu-counter-birth_test.yaml.
   - name: sanzu-sink
     rules:
       # A partition waits instead of inserting. sanzu_sink_partition_blocked_seconds{partition, reason}
@@ -295,8 +302,23 @@ groups:
 
       # The sink could not repeat an INSERT identically until it was acknowledged: a rollup may miss rows that
       # raw holds. (The sink never inserts a block it cannot prove missing: it holds, SanzuSinkPartitionBlocked.)
+      # The first count of a process counts too (the comment of this group): this alert is the only prompt sign.
       - alert: SanzuSinkUnverified
-        expr: sum by (instance) (increase(sanzu_sink_rollups_unverified_total{job="connect"}[30m])) > 0
+        expr: |-
+          sum by (instance) (
+            increase(sanzu_sink_rollups_unverified_total{job="connect"}[30m]) > 0
+            or
+            (
+              (
+                (sanzu_sink_rollups_unverified_total{job="connect"} unless sanzu_sink_rollups_unverified_total{job="connect"} offset 30m)
+                and on (instance) (up{job="connect"} offset 30m == 1)
+              ) + 0
+            )
+            or
+            (
+              (sanzu_sink_rollups_unverified_total{job="connect"} and on (instance) (time() - process_start_time_seconds{job="connect"} < 1800)) + 0
+            )
+          ) > 0
         labels:
           severity: critical
           kind: rollups

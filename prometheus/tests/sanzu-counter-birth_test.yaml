@@ -1,0 +1,93 @@
+# promtool unit tests: alerts on counters whose first sample is already their final value, and the
+# opposite error, an old count that only looks new (make test-monitoring-rules).
+#
+# increase() and rate() of a series that never changed are 0, so a counter that counts before its
+# first scrape, or whose series is created at its first event, needs a clause of its own (the comment
+# of group sanzu-sink in prometheus/rules/sanzu-alerts.yaml). Every case names its instances:
+#   born      the series appears at its final value; the target was scraped all along
+#   newpod    a new process on a new instance (a Kubernetes pod) counted before its first scrape
+#   samecount the process restarted on its instance and counted up to the same value before its first
+#             scrape: the value never drops, so increase() sees no reset
+# and these must stay silent:
+#   old       an old count on an old process that Prometheus sees for the first time (Prometheus restart)
+#   gap       an old count that comes back after the target was unreachable (up 0) for longer than the window
+#   nodata    the same after Prometheus itself was down (no up either)
+#   restarted the process restarted and counted nothing since
+# The test clock starts at 0, so a process_start_time_seconds below 0 is a process older than the test.
+rule_files:
+  - ../rules/sanzu-alerts.yaml
+  - ../rules/sanzu-enrichers.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # Window 30 minutes; everything happens at minute 40, the old series are there from minute 0.
+  - name: SanzuSinkUnverified, first counts
+    interval: 1m
+    input_series:
+      - series: 'sanzu_sink_rollups_unverified_total{job="connect", instance="born:4195", label="clickhouse"}'
+        values: '_x40 1x80'
+      - series: 'up{job="connect", instance="born:4195"}'
+        values: '1x120'
+      - series: 'process_start_time_seconds{job="connect", instance="born:4195"}'
+        values: '-7200x120'
+      - series: 'sanzu_sink_rollups_unverified_total{job="connect", instance="newpod:4195", label="clickhouse"}'
+        values: '_x40 1x80'
+      - series: 'up{job="connect", instance="newpod:4195"}'
+        values: '_x40 1x80'
+      - series: 'process_start_time_seconds{job="connect", instance="newpod:4195"}'
+        values: '_x40 2390x80'
+      - series: 'sanzu_sink_rollups_unverified_total{job="connect", instance="samecount:4195", label="clickhouse"}'
+        values: '1x38 _ 1x80'
+      - series: 'up{job="connect", instance="samecount:4195"}'
+        values: '1x38 0 1x80'
+      - series: 'process_start_time_seconds{job="connect", instance="samecount:4195"}'
+        values: '-7200x38 _ 2390x80'
+    promql_expr_test:
+      - eval_time: 39m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuSinkUnverified"})'
+        exp_samples: []
+      - eval_time: 42m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuSinkUnverified", alertstate="firing"})'
+        exp_samples:
+          - labels: '{instance="born:4195"}'
+            value: 1
+          - labels: '{instance="newpod:4195"}'
+            value: 1
+          - labels: '{instance="samecount:4195"}'
+            value: 1
+      - eval_time: 75m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuSinkUnverified"})'
+        exp_samples: []
+
+  - name: SanzuSinkUnverified, old counts stay silent
+    interval: 1m
+    input_series:
+      - series: 'sanzu_sink_rollups_unverified_total{job="connect", instance="old:4195", label="clickhouse"}'
+        values: '5x120'
+      - series: 'up{job="connect", instance="old:4195"}'
+        values: '1x120'
+      - series: 'process_start_time_seconds{job="connect", instance="old:4195"}'
+        values: '-7200x120'
+      - series: 'sanzu_sink_rollups_unverified_total{job="connect", instance="gap:4195", label="clickhouse"}'
+        values: '5x5 _x40 5x75'
+      - series: 'up{job="connect", instance="gap:4195"}'
+        values: '1x5 0x40 1x75'
+      - series: 'process_start_time_seconds{job="connect", instance="gap:4195"}'
+        values: '-7200x5 _x40 -7200x75'
+      - series: 'sanzu_sink_rollups_unverified_total{job="connect", instance="nodata:4195", label="clickhouse"}'
+        values: '5x5 _x40 5x75'
+      - series: 'up{job="connect", instance="nodata:4195"}'
+        values: '1x5 _x40 1x75'
+      - series: 'process_start_time_seconds{job="connect", instance="nodata:4195"}'
+        values: '-7200x5 _x40 -7200x75'
+      - series: 'sanzu_sink_rollups_unverified_total{job="connect", instance="restarted:4195", label="clickhouse"}'
+        values: '5x38 _ 0x80'
+      - series: 'up{job="connect", instance="restarted:4195"}'
+        values: '1x38 0 1x80'
+      - series: 'process_start_time_seconds{job="connect", instance="restarted:4195"}'
+        values: '-7200x38 _ 2390x80'
+    promql_expr_test:
+      - eval_time: 119m
+        expr: 'count by (instance) (count_over_time(ALERTS{alertname="SanzuSinkUnverified"}[119m]))'
+        exp_samples: []
