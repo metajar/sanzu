@@ -225,7 +225,7 @@ parts_without_units() {  # active parts of flows_local that have no prov_units p
 }
 units_everywhere() { [ "$(parts_without_units "$1")" = 0 ]; }
 sink_checks() {
-    local p got n out
+    local p got n out rc
     if [ ! -e "$SINK_MIGRATION" ]; then
         note "sink schema checks skipped: migration 0216 is not in this tree"
         return 0
@@ -249,8 +249,12 @@ sink_checks() {
         [ "$got" = 6 ] || die "$p: $got of the six tables have replicated_deduplication_window 250000 and 3600 s (6 expected)"
         note "$p: sanzu_unit UInt64 on flows and flows_local; prov_units built on every active part, prov_bm gone; six tables at 250000 / 3600"
     done
-    out=$(clickhouse/raise_generation.sh --helm --namespace "$NS" --release "$REL" --check 2>&1) ||
-        { printf '%s\n' "$out" >&2; die "raise_generation.sh --helm --check failed"; }
+    # --check prints what every replica holds first and only then refuses (exit 3) because Connect is running, as it
+    # is here: exit 0 and exit 3 are both fine, the judgement is the table below. Any other exit is a failed check.
+    rc=0
+    out=$(clickhouse/raise_generation.sh --helm --namespace "$NS" --release "$REL" --check 2>&1) || rc=$?
+    { [ "$rc" = 0 ] || [ "$rc" = 3 ]; } ||
+        { printf '%s\n' "$out" >&2; die "raise_generation.sh --helm --check failed (exit $rc)"; }
     printf '%s\n' "$out" | grep -q 'all replicas show generation 0;' ||
         { printf '%s\n' "$out" >&2; die "raise_generation.sh --check: not generation 0 on all replicas"; }
     printf '%s\n' "$out" | grep -Eq "raise_generation: $n of $n replica" ||

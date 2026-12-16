@@ -2,7 +2,8 @@
 """Test D: delete whole hours of raw (and the five tables filled from it) on a live cluster, and replay them from Kafka.
 
 Usage:
-  tests/k8s/replay-drill.sh --from 'YYYY-MM-DD HH:00' --to 'YYYY-MM-DD HH:00'                     dry run (default)
+  tests/k8s/replay-drill.sh --from 'YYYY-MM-DD HH:00' --to 'YYYY-MM-DD HH:00'      dry run (default): the plan and the gates
+                                                                                   below, all read-only; no backup, nothing written
   tests/k8s/replay-drill.sh --from ... --to ... --yes-delete-raw --reset-script PATH             the real run
 
 --from / --to: whole hours that have ended (--to exclusive), two at most, in the ClickHouse server's time zone.
@@ -18,7 +19,7 @@ Nothing is changed unless all of these gates hold; each is printed:
   3 verify_rollups.sh --helm for those hours gives 0
   4 no HPA on Connect, all Connect replicas Ready, replication queues empty, no read-only replica, every node's disk < 85 %
   5 raise_generation.sh --helm with Connect running gives exit 3 and raises nothing
-Then the BACKUP, with proof that it can be read: per shard, raw and the five targets for those hours are copied into a
+The real run then makes the BACKUP, with proof that it can be read (not in the dry run: it creates two databases and an S3 copy): per shard, raw and the five targets for those hours are copied into a
 new plain-MergeTree database drill_<stamp>, BACKUP DATABASE to the named collection sanzu_backup, RESTORE under a second
 name drill_<stamp>_r, and row count and a checksum of the source, the copy and the restored copy are compared
 (sketch states by their finalized values). Any difference: exit 6, nothing deleted. The two databases are dropped
@@ -170,7 +171,13 @@ class Backend:
     def pred(self, frm, to):
         return f"time_received >= toDateTime('{frm}:00') AND time_received < toDateTime('{to}:00')"
 
+    def prepare(self):
+        """Lab.preflight reads the shard/replica grid (shards, replicas) that every later call needs, and checks nodes."""
+        if self.lab.shards is None:
+            self.lab.preflight()
+
     def pods(self):
+        self.prepare()
         ready = self.lab.ch_ready_pods()
         if len(ready) != self.lab.expected_replicas:
             raise self.chaos.RunError(f"ClickHouse pods ready {sorted(ready)}, expected {self.lab.expected_replicas}")
@@ -230,6 +237,7 @@ class Backend:
         return int(m.group(1)) / 3600000.0 if m else float(self.a.retention_hours)
 
     def cluster_state(self):
+        self.prepare()
         deploy = self.cl.jget("-n", self.cl.ns, "get", "deploy", self.a.connect_deploy)
         hpa = [h["metadata"]["name"] for h in self.cl.jget("-n", self.cl.ns, "get", "hpa")["items"]
                if h["spec"]["scaleTargetRef"]["name"] == self.a.connect_deploy]
@@ -274,17 +282,20 @@ class Backend:
         db, rdb = f"drill_{stamp}", f"drill_{stamp}_r"
         where = f"WHERE {self.pred(frm, to)}"
         res = {}
+        # The rollup and sketch tables merge rows in the background: both the copy and the source checksum read them
+        # FINAL, so a merge between the two reads changes nothing. Raw does not merge rows.
+        final = lambda t: "" if t == "flows_local" else " FINAL"
         self.admin(pod, f"CREATE DATABASE IF NOT EXISTS {db}")
         cols = {}
         for t in TARGETS:
             cols[t] = self.columns(pod, t)
             self.admin(pod, f"CREATE TABLE {db}.{t} ENGINE = MergeTree ORDER BY tuple() AS "
-                            f"SELECT * FROM sanzu.{t} {where}")
+                            f"SELECT * FROM sanzu.{t}{final(t)} {where}")
         path = f"drill_{stamp}/shard{shard}/"
         self.admin(pod, f"BACKUP DATABASE {db} TO S3(sanzu_backup, '{path}')")
         self.admin(pod, f"RESTORE DATABASE {db} AS {rdb} FROM S3(sanzu_backup, '{path}')")
         for t in TARGETS:
-            res[(shard, t)] = {"src": self.checksum(pod, f"sanzu.{t}", cols[t], where),
+            res[(shard, t)] = {"src": self.checksum(pod, f"sanzu.{t}{final(t)}", cols[t], where),
                                "copy": self.checksum(pod, f"{db}.{t}", cols[t]),
                                "restored": self.checksum(pod, f"{rdb}.{t}", cols[t])}
         return res, f"sanzu_backup/{path}"
@@ -401,6 +412,22 @@ class Drill:
     def done(self, step):
         self.state["done"].append(step)
         self.state["left"] = [s for s in self.state["left"] if s != step]
+
+    def plan(self):
+        a = self.a
+        self.log("PLAN" + ("" if a.yes_delete_raw else " (dry run: only the gates below run, all read-only)"))
+        for step in [
+            f"gates 1-5 for {a.frm} .. {a.to} (exporters, Kafka offsets and retention, verify_rollups, cluster state, raise refused)",
+            f"backup: copy the hours of raw and the five targets into drill_{self.stamp} per shard, BACKUP to S3 "
+            f"sanzu_backup/drill_{self.stamp}/, RESTORE as drill_{self.stamp}_r, compare count and checksum",
+            f"scale deploy/{a.connect_deploy} to 0, wait for the pods, no sanzu_ingest INSERT",
+            "ALTER TABLE ... DELETE the hours from raw and the five targets (mutations_sync = 2), 0 rows left on every replica",
+            "raise_generation.sh --helm --reason (default wait), --check",
+            f"group reset by {a.reset_script or '--reset-script PATH'} (never forward of the committed offset)",
+            "scale Connect back, wait for lag 0",
+            "compare: (partition, offset) set, new generation, rows outside, no INSERT before usable_from, verify_rollups, provenance",
+        ]:
+            self.log("  " + step)
 
     # -- gates --------------------------------------------------------------------------------------
     def gates(self):
@@ -602,13 +629,13 @@ class Drill:
         """-> exit status."""
         a = self.a
         try:
+            self.plan()
             self.gates()
-            self.backup()
             if not a.yes_delete_raw:
-                self.log("dry run: gates and the backup proof passed; nothing was deleted. The real run needs "
-                         "--yes-delete-raw and --reset-script.")
-                self.b.drop_drill_databases(self.stamp)
+                self.log("dry run: the gates passed; nothing was written (no backup, no scale, no delete). The real run "
+                         "needs --yes-delete-raw and --reset-script, and does the backup proof first.")
                 return EXIT["ok"]
+            self.backup()
             self.run()
         except Stop as s:
             self.print_state(str(s))

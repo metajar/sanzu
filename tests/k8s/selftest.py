@@ -92,6 +92,7 @@ def ok(cond, msg=""):
 # ----------------------------------------------------------------------------------------------------------
 TOK = "flows-raw:3:d20261216:g2:u17:s1of2"
 UNIT = (2 << 32) | 18
+K1 = (1, 3, 20261216, UNIT)   # (shard from 1, partition, day, unit) of TOK
 # one loss: last good sample at 1000.0, first bad at 1000.4, first good again at 1046.0
 IV = [{"last_ok": 1000.0, "first_bad": 1000.4, "back": 1046.0}]
 
@@ -149,23 +150,48 @@ def class_b_by_part_log(env):
 @test
 def class_b_by_raw_unit_without_part(env):
     # error 319: no part_log row, but the commit reached Keeper: raw holds the rows of the token's unit
-    r = classify(env.kh, [ins("q1", 999.0, 1001.0, code=319)], units={(1, UNIT): 500})
+    r = classify(env.kh, [ins("q1", 999.0, 1001.0, code=319)], units={K1: 500})
     eq(env.kh.counts(r)["b"], 1)
     eq(r["b"][0]["proof"], "raw_unit")
-    ok("raw on shard 1: 500 rows" in env.kh.format_result(r, {(1, UNIT): 500}, True)[0])
+    ok("raw on shard 1: 500 rows" in env.kh.format_result(r, {K1: 500}, True)[0])
 
 
 @test
 def raw_unit_of_another_shard_is_no_proof(env):
-    r = classify(env.kh, [ins("q1", 999.0, 1001.0, code=319)], units={(2, UNIT): 500})
+    r = classify(env.kh, [ins("q1", 999.0, 1001.0, code=319)], units={(2, 3, 20261216, UNIT): 500})
     eq(env.kh.counts(r), {"a": 1, "b": 0, "c": 0, "d": 0, "unclear": 0})
+
+
+@test
+def raw_unit_of_another_partition_or_day_is_no_proof(env):
+    for other in [(1, 4, 20261216, UNIT), (1, 3, 20261215, UNIT)]:
+        r = classify(env.kh, [ins("q1", 999.0, 1001.0, code=319)], units={other: 500})
+        eq(env.kh.counts(r)["b"], 0, f"units are per cell: {other} is not the unit of {TOK}")
+        eq(env.kh.counts(r)["a"], 1)
+
+
+@test
+def raw_proof_counts_a_token_once(env):
+    # one stored unit cannot prove two failed sends of the same token: the first is the b, the second is an a
+    r = classify(env.kh, [ins("q1", 999.0, 1001.0, code=319), ins("q2", 999.5, 1001.5, code=319)], units={K1: 500})
+    eq(env.kh.counts(r), {"a": 1, "b": 1, "c": 0, "d": 0, "unclear": 0})
+    # a refused retry of it after first_bad is a d, not a second b
+    r = classify(env.kh, [ins("q1", 999.0, 1001.0, code=319), ins("q3", 1010.0, 1010.1, code=242)], units={K1: 500})
+    eq(env.kh.counts(r), {"a": 0, "b": 1, "c": 0, "d": 1, "unclear": 0})
+
+
+@test
+def own_part_log_row_proves_b_even_after_first_bad(env):
+    r = classify(env.kh, [ins("q1", 1010.0, 1012.0, code=999)], parts={"q1": 1})
+    eq(env.kh.counts(r)["b"], 1)
+    eq(env.kh.counts(r)["d"], 0)
 
 
 @test
 def successful_retry_voids_raw_unit_proof(env):
     # the sink retried the same token and that INSERT created a part: the rows in raw are the retry's, not proof
     r = classify(env.kh, [ins("q1", 999.0, 1001.0, code=319), ins("q2", 1050.0, 1050.5)],
-                 parts={"q2": 1}, units={(1, UNIT): 500})
+                 parts={"q2": 1}, units={K1: 500})
     eq(env.kh.counts(r)["b"], 0)
     eq(env.kh.counts(r)["a"], 1)
 
@@ -484,8 +510,9 @@ def d_dry_run_changes_nothing(env):
     rd, d, f, a = make_drill(env, real=False)
     eq(d.execute(), 0)
     n = f.names()
-    ok("delete" not in n and "reset" not in n and "scale" not in n, n)
+    ok("delete" not in n and "reset" not in n and "scale" not in n and "backup" not in n and "drop_dbs" not in n, n)
     ok(("raise", 0) not in f.calls, "no raise with Connect at 0")
+    ok(any(l.startswith("PLAN") or "PLAN" in l for l in d.log_lines), "the plan is printed")
     eq(f.connect, 2)
 
 
@@ -595,6 +622,30 @@ def d_compare_catches_a_changed_offset_set(env):
     f.sig_after = {"0-0": (100, 100, 555), "0-1": (100, 100, 556)}
     eq(d.execute(), 1)
     ok("drop_dbs" not in f.names())
+
+
+@test
+def d_real_backend_runs_the_preflight_and_builds_its_sql(env):
+    rd = env.mod("replay_drill")
+    chaos = rd.load_chaos()
+    a = drill_args(rd)
+    b = rd.Backend(a, chaos)
+    def pre():
+        b.lab.shards, b.lab.replicas = 1, 2
+    b.lab.preflight = pre
+    b.lab.ch_ready_pods = lambda: {(0, 0): "p0", (0, 1): "p1"}
+    sqls = []
+    answers = iter([[["0", "1000"], ["1", "2000"]], [["3"]], [["::ffff:192.168.1.219"]], [["100", "100", "55"]],
+                    [["100", "100", "55"]]])
+    b.cl.ch = lambda pod, sql, timeout=0: sqls.append(sql) or next(answers)
+    eq(b.min_offsets("2026-12-16 08:00", "2026-12-16 10:00"), {0: 1000, 1: 2000})
+    eq(b.rows_without_offset("2026-12-16 08:00", "2026-12-16 10:00"), 3)
+    eq(b.exporters("2026-12-16 08:00", "2026-12-16 10:00"), ["::ffff:192.168.1.219"])
+    eq(b.signature("2026-12-16 08:00", "2026-12-16 10:00"), {"0-0": (100, 100, 55), "0-1": (100, 100, 55)})
+    ok(all("time_received >= toDateTime('2026-12-16 08:00:00')" in q and "< toDateTime('2026-12-16 10:00:00')" in q
+           for q in sqls), sqls)
+    ok(not any("{" in q for q in sqls), "no unformatted placeholder in the SQL")
+    eq((b.lab.shards, b.lab.replicas), (1, 2), "the grid was read before pods() was used")
 
 
 @test
@@ -756,6 +807,8 @@ def h4_sink_checks_fail_on_each_defect(env):
     ok(rc == 1 and "not generation 0" in err, err)
     rc, err = run_sink_checks(env, GOOD, raise_rc=5)
     ok(rc == 1 and "--check failed" in err, err)
+    rc, err = run_sink_checks(env, GOOD, raise_rc=3)   # Connect is running: the table is printed, then exit 3
+    eq(rc, 0, "exit 3 (Connect running) after the table is not a failure: " + err)
     rc, err = run_sink_checks(env, GOOD, raise_out="raise_generation: 1 of 2 replica(s) answer\\nraise_generation: all replicas show generation 0;")
     ok(rc == 1 and "not all 2 replicas answered" in err, err)
 
@@ -776,8 +829,17 @@ mutant("a successful retry no longer voids the raw-unit proof", "keeper_hit",
        [('if tok and ins["token"] not in successful:', "if tok:")],
        ["successful_retry_voids_raw_unit_proof"])
 mutant("raw rows of another shard count as proof", "keeper_hit",
-       [("raw_units.get((tok[\"shard\"], unit), 0) > 0", "any(u == unit and n > 0 for (_, u), n in raw_units.items())")],
-       ["raw_unit_of_another_shard_is_no_proof"])
+       [("raw_units.get(raw_key(tok), 0) > 0", "any(k[3] == raw_key(tok)[3] and n > 0 for k, n in raw_units.items())")],
+       ["raw_unit_of_another_shard_is_no_proof", "raw_unit_of_another_partition_or_day_is_no_proof"])
+mutant("a unit of another partition or day counts as proof", "keeper_hit",
+       [("raw_units.get(raw_key(tok), 0) > 0",
+         "any(k[0] == tok[\"shard\"] and k[3] == raw_key(tok)[3] and n > 0 for k, n in raw_units.items())")],
+       ["raw_unit_of_another_partition_or_day_is_no_proof"])
+mutant("the raw proof counts one token twice", "keeper_hit",
+       [('allow_raw=ins.get("token") not in credited)', "allow_raw=True)")], ["raw_proof_counts_a_token_once"])
+mutant("a part_log row does not prove b after first_bad", "keeper_hit",
+       [("proof = stored_proof(ins, parts_by_qid, raw_units, successful, allow_raw=False)  # its own part_log row only",
+         "proof = None")], ["own_part_log_row_proves_b_even_after_first_bad"])
 mutant("class d counts as a hit", "keeper_hit",
        [('return bool(res["a"] or res["b"])', 'return bool(res["a"] or res["b"] or res["d"])')],
        ["only_d_is_a_miss_with_exit_3", "class_d_refused"])
@@ -838,8 +900,15 @@ mutant("sink checks: parts without prov_units pass", "storage_check.sh",
        [('[ "$got" = 0 ] || die "$p: $got active part(s)', 'true || die "$p: $got active part(s)'),
         ('wait_for "$p: every active part of flows_local has prov_units" 300 units_everywhere "$p"', "true")],
        ["h4_sink_checks_fail_on_each_defect"])
+mutant("sink checks: exit 3 of --check (Connect running) fails the upgrade", "storage_check.sh",
+       [('{ [ "$rc" = 0 ] || [ "$rc" = 3 ]; } ||', '[ "$rc" = 0 ] ||')], ["h4_sink_checks_pass_and_skip", "h4_sink_checks_fail_on_each_defect"])
 mutant("sink checks: generation is not checked", "storage_check.sh",
        [("grep -q 'all replicas show generation 0;'", "grep -q 'replicas show'")], ["h4_sink_checks_fail_on_each_defect"])
+
+
+mutant("the real backend never reads the ClickHouse grid", "replay_drill",
+       [("    def pods(self):\n        self.prepare()", "    def pods(self):\n        pass")],
+       ["d_real_backend_runs_the_preflight_and_builds_its_sql"])
 
 
 # ----------------------------------------------------------------------------------------------------------

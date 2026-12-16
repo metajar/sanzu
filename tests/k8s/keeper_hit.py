@@ -104,7 +104,13 @@ def clock_difference(survivor, others):
 # ----------------------------------------------------------------------------------------------------------
 # Classification
 # ----------------------------------------------------------------------------------------------------------
-def stored_proof(ins, parts_by_qid, raw_units, successful):
+def raw_key(tok, unit=None):
+    """Units are numbered per cell (Kafka partition, day, shard): the key of raw_units is (shard from 1, partition, day,
+    unit), so u17 of another partition or another day is not the same unit."""
+    return (tok["shard"], tok["partition"], tok["day"], unit if unit is not None else (tok["gen"] << 32) | (tok["n"] + 1))
+
+
+def stored_proof(ins, parts_by_qid, raw_units, successful, allow_raw=True):
     """Proof that this INSERT stored its rows although it ended with an exception.
     1. a NewPart row under its query id (or one of its query ids, for an INSERT forwarded by a Distributed table);
     2. raw holds the rows of the token's unit (on the token's shard), and no successful INSERT with that token created
@@ -115,9 +121,8 @@ def stored_proof(ins, parts_by_qid, raw_units, successful):
         if parts_by_qid.get(qid):
             return "part_log"
     tok = parse_token(ins.get("token"))
-    if tok and ins["token"] not in successful:
-        unit = (tok["gen"] << 32) | (tok["n"] + 1)
-        if raw_units.get((tok["shard"], unit), 0) > 0:
+    if allow_raw and tok and ins["token"] not in successful:
+        if raw_units.get(raw_key(tok), 0) > 0:
             return "raw_unit"
     return None
 
@@ -128,7 +133,8 @@ def classify(inserts, parts_by_qid, raw_units, intervals, skew=0.0):
     inserts   [{"qid", "query_ids"(optional), "start_us", "end_us", "code" (0 = no exception), "token"}], one per
               initial_query_id, rows of sanzu_ingest INSERTs from all replicas already merged by the caller.
     parts_by_qid  {query_id: number of NewPart rows}
-    raw_units {(shard_number_from_1, sanzu_unit): rows in raw on that shard}
+    raw_units {(shard from 1, kafka_partition, day YYYYMMDD, sanzu_unit): rows in raw on that shard} for the units of the
+              tokens of failed INSERTs
     intervals quorum_intervals() output ("back" may be None: treated as the end of the run)
     skew      widening of last_ok..first_bad, from clock_difference()
     -> {"a": [...], "b": [...], "c": [...], "d": [...], "unclear": [...], "other": [...]}, each entry a dict with
@@ -138,6 +144,7 @@ def classify(inserts, parts_by_qid, raw_units, intervals, skew=0.0):
     # tokens that a successful INSERT stored: rows of such a unit are not proof of a failed INSERT
     successful = {i["token"] for i in inserts
                   if not i["code"] and any(parts_by_qid.get(q) for q in (i.get("query_ids") or [i["qid"]]))}
+    credited = set()  # tokens whose rows are already counted as the proof of one b: the raw proof is per token
     for ins in sorted(inserts, key=lambda i: i["start_us"]):
         s, e = ins["start_us"] / 1e6, ins["end_us"] / 1e6
         failed = bool(ins["code"])
@@ -165,8 +172,11 @@ def classify(inserts, parts_by_qid, raw_units, intervals, skew=0.0):
                 elif e <= hi:
                     res["unclear"].append(dict(entry, why="ended with an exception inside the gap"))
                 else:
-                    proof = stored_proof(ins, parts_by_qid, raw_units, successful)
+                    proof = stored_proof(ins, parts_by_qid, raw_units, successful,
+                                         allow_raw=ins.get("token") not in credited)
                     if proof:
+                        if proof == "raw_unit":
+                            credited.add(ins.get("token"))
                         res["b"].append(dict(entry, proof=proof, why="exception, but its rows are stored"))
                     else:
                         res["a"].append(dict(entry, why="cut: started before last_ok, exception after first_bad"))
@@ -176,7 +186,10 @@ def classify(inserts, parts_by_qid, raw_units, intervals, skew=0.0):
                 res["unclear"].append(dict(entry, why="no exception, ended inside or near the outage"))
         else:  # s > hi
             if failed:
-                if s <= back + skew:
+                proof = stored_proof(ins, parts_by_qid, raw_units, successful, allow_raw=False)  # its own part_log row only
+                if proof:
+                    res["b"].append(dict(entry, proof=proof, why="exception, but its rows are stored"))
+                elif s <= back + skew:
                     res["d"].append(dict(entry, why="started after first_bad: refused"))
                 else:
                     res["other"].append(dict(entry, why="exception after the quorum was back"))
@@ -206,9 +219,9 @@ def where_rows_are(entry, raw_units):
     tok = parse_token(entry.get("token"))
     if not tok:
         return "token of another format"
-    unit = (tok["gen"] << 32) | (tok["n"] + 1)
-    n = raw_units.get((tok["shard"], unit), 0)
-    return f"raw on shard {tok['shard']}: {n} rows of unit {unit}" if n else f"not in raw (unit {unit})"
+    key = raw_key(tok)
+    n = raw_units.get(key, 0)
+    return f"raw on shard {tok['shard']}: {n} rows of unit {key[3]}" if n else f"not in raw (unit {key[3]})"
 
 
 def format_result(res, raw_units, checks_ok):

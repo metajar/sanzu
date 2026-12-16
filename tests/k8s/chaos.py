@@ -439,6 +439,9 @@ class Lab:
         self.gen = Generators(a.gen, a.gen_target, a.gen_run) if a.gen else None
         self.shards, self.replicas = None, None
         self.expected_pods = set()
+        self.abort_check = None   # keeper-insert: raises RunError when the Keeper memory guard trips
+        self.kmem = None
+        self.connect_saved = None
 
     def ch_pods(self):
         items = [p for p in self.cl.pods(self.a.ch_selector)]
@@ -518,6 +521,8 @@ class Lab:
         a, t0 = self.a, now()
         last_total, still_since, last = None, now(), None
         while now() - t0 < a.settle_timeout:
+            if self.abort_check:
+                self.abort_check()
             k = self.kafka.read()
             if k["total"] != last_total:
                 last_total, still_since = k["total"], now()
@@ -544,6 +549,8 @@ class Lab:
         t0 = now()
         last = None
         while now() - t0 < timeout:
+            if self.abort_check:
+                self.abort_check()
             pods = self.cl.pods()
             notready = sorted(self.expected_pods - {p["metadata"]["name"] for p in pods})  # not recreated yet
             for p in pods:
@@ -1002,7 +1009,8 @@ class KeeperMemory(threading.Thread):
 
     def stop(self):
         self.stop_ev.set()
-        self.join(timeout=35)
+        if self.is_alive():
+            self.join(timeout=35)
 
 
 def date_reading(cl, pod, container=None):
@@ -1085,10 +1093,15 @@ def keeper_round(lab, rnd, mem):
     log(f"round {rnd}: survivor {survivor} (never deleted), victims {victims}; clock difference to the ClickHouse pods "
         f"{skew:.3f}s {skew_detail}")
     sampler = QuorumSampler(cl, survivor)
-    time.sleep(2)  # the sampler must be printing before the fault
-    if not sampler.lines:
+    for _ in range(40):  # the sampler must have printed a good sample (state leader/follower) before the fault
+        if any(ok for _, ok in keeper_hit.parse_samples(list(sampler.lines))):
+            break
+        time.sleep(0.5)
+    else:
+        lines = list(sampler.lines)[:3]
         sampler.stop()
-        raise RunError(f"round {rnd}: the sampler in {survivor} printed nothing: stopping before the fault")
+        raise RunError(f"round {rnd}: the sampler in {survivor} printed no good sample in 20 s (first lines {lines}; needs "
+                       f"`nc`, `awk` and `date +%s.%N` in the Keeper image): stopping before the fault")
     info = {"round": rnd, "survivor": survivor, "victims": victims, "skew": skew, "skew_detail": skew_detail,
             "deletes": []}
     t_fault = now()
@@ -1099,9 +1112,7 @@ def keeper_round(lab, rnd, mem):
         log(f"FAULT keeper-insert round {rnd}: {out.strip().replace(chr(10), ' | ')}")
         old_uid = {v: ready[v] for v in victims}
         while now() - t_fault < a.quorum_down:
-            if mem.over:
-                raise RunError(f"Keeper {mem.over[0]} uses {mem.over[1]:.0f} MiB, above --keeper-max-mib {a.keeper_max_mib}: "
-                               f"stopping the fault")
+            keeper_abort(lab)
             cur = keeper_ready(cl, a.keeper_selector)
             again = [v for v in victims if v in cur and cur[v] != old_uid[v]]
             # never the surviving pod, whatever the list says
@@ -1128,47 +1139,53 @@ def keeper_round(lab, rnd, mem):
     return info
 
 
+def restore_connect(lab):
+    """Put Connect back to the count it had before --backlog-cmd scaled it to 0 (every exit path calls this)."""
+    cl, a = lab.cl, lab.a
+    saved = getattr(lab, "connect_saved", None)
+    if saved is None:
+        return
+    try:
+        connect_scale(cl, a, saved)
+        lab.connect_saved = None
+        log(f"backlog: Connect restored to {saved}")
+    except Exception as e:
+        print(f"RESTORE Connect to {saved} FAILED: {e}: run kubectl -n {cl.ns} scale deploy "
+              f"{a.connect_deploy} --replicas={saved}", file=sys.stderr)
+
+
+def keeper_abort(lab):
+    """Called by the waits: the Keeper memory guard stops the run (kubectl top, every 10 s, whole run)."""
+    mem = getattr(lab, "kmem", None)
+    if mem and mem.over:
+        raise RunError(f"Keeper {mem.over[0]} uses {mem.over[1]:.0f} MiB, above --keeper-max-mib {lab.a.keeper_max_mib}: "
+                       f"stopping the run")
+
+
 def fault_keeper_insert(lab, mon):
     cl, a = lab.cl, lab.a
     log("keeper-insert: one run covers an outage of --quorum-down seconds only, NOT an outage of more than 10 minutes "
         "(sink review finding B1)")
     info = {"rounds": [], "backlog": bool(a.backlog_cmd)}
-    mem = KeeperMemory(cl, a.keeper_selector, a.keeper_max_mib)
-    if a.backlog_cmd:
-        try:
-            mem.read()
-        except Exception as e:
-            raise RunError(f"--backlog-cmd needs the Keeper memory guard and `kubectl top` failed: {e}")
-    mem.start()
-    saved = None
+    mem = lab.kmem
     try:
         for rnd in range(1, a.rounds + 1):
             if a.backlog_cmd:
                 saved = connect_replicas(cl, a)
                 log(f"backlog: Connect {saved} -> 0")
+                lab.connect_saved = saved
                 connect_scale(cl, a, 0)
                 wait_connect_gone(cl, a)
                 log(f"backlog: running {a.backlog_cmd}")
                 run(shlex.split(a.backlog_cmd), timeout=a.recovery_timeout * 2)
                 log(f"backlog: Connect 0 -> {saved}")
                 connect_scale(cl, a, saved)
-                saved = None
+                lab.connect_saved = None
                 log("backlog: fault in 20 s")
                 time.sleep(20)
             info["rounds"].append(keeper_round(lab, rnd, mem))
     finally:
-        if saved is not None:  # every exit path puts Connect back to its count
-            try:
-                connect_scale(cl, a, saved)
-                log(f"backlog: Connect restored to {saved}")
-            except Exception as e:
-                print(f"RESTORE Connect to {saved} FAILED: {e}: run kubectl -n {cl.ns} scale deploy "
-                      f"{a.connect_deploy} --replicas={saved}", file=sys.stderr)
-        mem.stop()
-    info["keeper_memory_mib"] = [(ts(t), m) for t, m in mem.samples]
-    info["keeper_memory_peak_mib"] = max([v for _, m in mem.samples for v in m.values()] or [0])
-    info["keeper_memory_errors"] = mem.errors[:5]
-    log(f"Keeper memory peak {info['keeper_memory_peak_mib']:.0f} MiB (limit {a.keeper_max_mib})")
+        restore_connect(lab)
     info["fault_start"] = info["rounds"][0]["fault_start"]
     info["recovery_end"] = info["rounds"][-1]["recovered_at"]
     return info
@@ -1209,10 +1226,11 @@ def read_inserts(lab, t_from):
 def read_parts_and_units(lab, t_from, inserts):
     """({query_id: NewPart rows}, {(shard from 1, sanzu_unit): rows in raw}) from all replicas."""
     parts, units = {}, {}
-    wanted = {}
+    wanted = {}   # shard from 1 -> {(partition, day, unit)}: units are numbered per cell (partition, day, shard)
     for i in inserts:
-        if i["code"] and keeper_hit.token_unit(i.get("token")) is not None:
-            wanted.setdefault(keeper_hit.parse_token(i["token"])["shard"], set()).add(keeper_hit.token_unit(i["token"]))
+        tok = keeper_hit.parse_token(i.get("token"))
+        if i["code"] and tok:
+            wanted.setdefault(tok["shard"], set()).add((tok["partition"], tok["day"], keeper_hit.token_unit(i["token"])))
     done_shard = set()
     for (shard, rep), pod in sorted(lab.ch_ready_pods().items()):
         for qid, n in lab.cl.ch(pod, "SELECT query_id, count() FROM system.part_log WHERE event_type = 'NewPart' "
@@ -1221,10 +1239,12 @@ def read_parts_and_units(lab, t_from, inserts):
             parts[qid] = parts.get(qid, 0) + int(n)
         if shard not in done_shard and wanted.get(shard + 1):
             done_shard.add(shard)
-            lst = ",".join(str(u) for u in sorted(wanted[shard + 1]))
-            for u, n in lab.cl.ch(pod, f"SELECT sanzu_unit, count() FROM sanzu.flows_local "
-                                       f"WHERE sanzu_unit IN ({lst}) GROUP BY sanzu_unit", timeout=300):
-                units[(shard + 1, int(u))] = int(n)
+            lst = ",".join(str(u) for u in sorted({c[2] for c in wanted[shard + 1]}))
+            for p_, day, u, n in lab.cl.ch(pod, "SELECT kafka_partition, toYYYYMMDD(time_received), sanzu_unit, count() "
+                                                f"FROM sanzu.flows_local WHERE sanzu_unit IN ({lst}) "
+                                                "GROUP BY kafka_partition, toYYYYMMDD(time_received), sanzu_unit",
+                                           timeout=300):
+                units[(shard + 1, int(p_), int(day), int(u))] = int(n)
     return parts, units
 
 
@@ -1272,6 +1292,14 @@ def experiment(lab, name):
         log(f"  Connect pods {base['connect']}")
         kx = None
         if name == "keeper-insert":
+            lab.kmem = KeeperMemory(cl, a.keeper_selector, a.keeper_max_mib)
+            if a.backlog_cmd:
+                try:
+                    lab.kmem.read()
+                except Exception as e:
+                    raise RunError(f"--backlog-cmd needs the Keeper memory guard and `kubectl top` failed: {e}")
+            lab.kmem.start()
+            lab.abort_check = lambda: keeper_abort(lab)
             kx = {"goflow_na": bool(a.backlog_cmd), "unverified_before": unverified_total(lab)}
             log(f"  sanzu_sink_rollups_unverified_total {kx['unverified_before']}")
         mon = Monitor(cl, lab.kafka, base["goflow"])
@@ -1330,8 +1358,21 @@ def experiment(lab, name):
     finally:
         if lab.gen:
             lab.gen.resume()
+        lab.abort_check = None
+        if getattr(lab, "kmem", None):
+            lab.kmem.stop()
+        restore_connect(lab)
     hit_lines, lab.keeper_exit = [], None
     if kx:
+        mem = lab.kmem
+        peak = max([v for _, m in mem.samples for v in m.values()] or [0])
+        fault_info["keeper_memory_mib"] = [(ts(t), m) for t, m in mem.samples]
+        fault_info["keeper_memory_peak_mib"] = peak
+        fault_info["keeper_memory_errors"] = mem.errors[:5]
+        checks.append(("Keeper memory stayed below --keeper-max-mib for the whole run",
+                       bool(mem.samples) and peak <= a.keeper_max_mib,
+                       f"peak {peak:.0f} MiB of {a.keeper_max_mib}, {len(mem.samples)} samples (every 10 s)"
+                       + (f"; errors {mem.errors[:2]}" if mem.errors else "")))
         res, units, intervals, skew, n_ins = keeper_analysis(lab, base["time"] - 5, fault_info)
         checks_ok = all(ok for _, ok, _ in checks)
         lab.keeper_exit = keeper_hit.exit_status(res, checks_ok)
