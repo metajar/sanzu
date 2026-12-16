@@ -184,6 +184,21 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 		s.healCount(ci, HealNoLog, "no_log: "+incomplete, PartOrigin{Part: strings.Join(parts, ",")})
 	}
 	now := seenAt
+	// Whose rows are in the rollups: a part of the token alone does not say it.
+	var ask []string
+	for _, o := range origins {
+		if ct, ok := parseClaimToken(o.Token); ok && ct.units && ct.topic == s.cfg.Topic && ct.partition == ci.partition &&
+			now.Sub(o.At) <= s.cfg.IdenticalRetryTimeout && !done[o.Token] && !slices.Contains(ask, o.Token) {
+			ask = append(ask, o.Token)
+		}
+	}
+	var verdicts map[string]tokenVerdict
+	if len(ask) > 0 {
+		var err error
+		if verdicts, err = s.judgeTokens(ctx, ci, ask); err != nil {
+			return err
+		}
+	}
 	topoNow := s.topology()
 	var myHosts []string
 	if ci.shard < len(topoNow.Replicas) {
@@ -192,6 +207,19 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 	for _, o := range origins {
 		if len(myHosts) > 0 && o.Host != "" && !contains(myHosts, o.Host) {
 			continue // the same part name on another shard: not a part of this claim's shard
+		}
+		if v, ok := verdicts[o.Token]; ok && !done[o.Token] {
+			switch {
+			case len(v.other) > 0:
+				done[o.Token] = true
+				s.countOther(ci, o.Token, v)
+				continue
+			case len(v.missing) > 0 && v.contested && !o.MVOK:
+				// the re-send would be dropped where the other INSERT's rows are, and nobody would know
+				done[o.Token] = true
+				s.healCount(ci, HealNoLog, "INSERTs with different rows used the token, and no log says which of them made the part of "+strings.Join(v.missing, ","), o)
+				continue
+			}
 		}
 		if o.MVOK && !o.ViaMerge {
 			if now.Sub(o.At) <= s.cfg.IdenticalRetryTimeout && !done["mv:"+o.Part+o.Host] {

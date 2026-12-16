@@ -53,8 +53,12 @@ type HTTPBackend struct {
 	client  *http.Client
 	cur     atomic.Int32
 	cluster atomic.Pointer[string] // resolved cluster name
-	// replicas of each shard (system.clusters host_name) as Check or the last refresh read them (nil: not read)
+	// replicas of each shard (system.clusters host_name) as Check or the last refresh of the same layout read them
+	// (nil: not read)
 	replicas atomic.Pointer[[][]string]
+	// layout (layoutOf) of the last Check that succeeded: the claims are cut by it. While the cluster shows another
+	// one, replicas stays and the identity map numbers the shards as before (placeHost).
+	layout   atomic.Pointer[[]int]
 	ident    identityState // hostName() <-> system.clusters host_name (identity.go)
 	window   atomic.Int64  // replicated_deduplication_window of LocalTable as Check or the last refresh read it (0: unknown)
 	tmu      sync.Mutex
@@ -361,6 +365,21 @@ func (b *HTTPBackend) readTopology(ctx context.Context) (Topology, error) {
 	if err != nil {
 		return topo, err
 	}
+	topo = topologyOf(entries, weights)
+	// also with SkipChecks: no query that reports hostName() can be read without it
+	b.ident.resolveMu.Lock()
+	err = b.loadIdentity(ctx, cluster, entries, b.otherLayout(topo))
+	b.ident.resolveMu.Unlock()
+	if err != nil {
+		return topo, err
+	}
+	if !b.otherLayout(topo) {
+		b.replicas.Store(&topo.Replicas)
+	}
+	return topo, nil
+}
+
+func topologyOf(entries []clusterEntry, weights []int) (topo Topology) {
 	for i, e := range entries {
 		sh := e.shard
 		for len(topo.Replicas) < sh {
@@ -374,21 +393,47 @@ func (b *HTTPBackend) readTopology(ctx context.Context) (Topology, error) {
 			topo.Weights[sh-1] = w
 		}
 	}
-	// also with SkipChecks: no query that reports hostName() can be read without it
-	b.ident.resolveMu.Lock()
-	err = b.loadIdentity(ctx, cluster, entries)
-	b.ident.resolveMu.Unlock()
-	if err != nil {
-		return topo, err
-	}
 	topo.Shards = len(topo.Replicas)
-	b.replicas.Store(&topo.Replicas)
-	return topo, nil
+	return topo
+}
+
+// otherLayout: the cluster has another shard layout than the one Check returned.
+func (b *HTTPBackend) otherLayout(t Topology) bool {
+	l := b.layout.Load()
+	return l != nil && !slices.Equal(*l, layoutOf(t))
+}
+
+// placeHost: the shard number of a host while the cluster has another layout: the one it had, or -1 (none) for a host
+// that was not in the cluster. So no new host answers for a shard of the claims under way.
+func (b *HTTPBackend) placeHost(host string) int {
+	if reps := b.replicas.Load(); reps != nil {
+		for i, shard := range *reps {
+			if slices.Contains(shard, host) {
+				return i + 1
+			}
+		}
+	}
+	return -1
 }
 
 // Check runs the start-up checks (3.3-3.6) and returns the topology. Start-up only: the periodic refresh
-// reads Topology.
+// reads Topology. The claims are cut by the layout it returns.
 func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
+	old, reps := b.layout.Swap(nil), b.replicas.Load()
+	topo, err := b.check(ctx)
+	if err != nil {
+		if old != nil { // a Check that fails changes nothing
+			b.layout.Store(old)
+			b.replicas.Store(reps)
+		}
+		return topo, err
+	}
+	l := slices.Clone(layoutOf(topo))
+	b.layout.Store(&l)
+	return topo, nil
+}
+
+func (b *HTTPBackend) check(ctx context.Context) (Topology, error) {
 	topo, err := b.readTopology(ctx)
 	if err != nil {
 		return topo, err
@@ -1582,8 +1627,9 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 	// push is logged with 389 and does not say who created the part) under the INSERT's query id, or the id of any
 	// other query that carried the same insert_deduplication_token, also one that failed later (an identical retry
 	// of this process or another, a heal): the rollup block of the token is stored whichever query made it.
-	mvOK := map[string]bool{} // by leaf query id
-	if len(b.cfg.RollupTables) > 0 && len(leaves) > 0 {
+	mvOK := map[string]bool{}         // by leaf query id
+	rollups := b.dedupTables(ctx)[1:] // every view's target, also one that rollup_tables does not name
+	if len(rollups) > 0 && len(leaves) > 0 {
 		tokenOfLeaf := func(l leaf) string {
 			if t := tokOf[l.qid]; t != "" {
 				return t
@@ -1628,7 +1674,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 		}
 		sort.Strings(q)
 		var tl []string
-		for _, t := range b.cfg.RollupTables {
+		for _, t := range rollups {
 			tl = append(tl, sqlStr(t))
 		}
 		mrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT query_id, table FROM clusterAllReplicas(%s, view(`+
@@ -1657,7 +1703,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 				}
 			}
 			ok := true
-			for _, t := range b.cfg.RollupTables {
+			for _, t := range rollups {
 				if !tabs[t] {
 					ok = false
 				}

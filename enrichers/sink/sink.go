@@ -18,6 +18,9 @@ type Sink struct {
 	cfg Config
 	be  Backend
 
+	otherMu   sync.Mutex
+	otherSeen map[string]time.Time // tokens counted as other_insert (countOther), and when
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	// drainCtx is cancelled by Drain: the sink is being shut down gracefully and stops holding blocks

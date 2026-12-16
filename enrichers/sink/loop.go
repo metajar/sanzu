@@ -900,6 +900,12 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			}
 			continue
 		}
+		if why := s.layoutHold(); why != "" { // what is stored by now is done with; nothing new is sent (layout.go)
+			if err := hold(ReasonLayout, why, lk); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		// R2: the rows that were not found are not stored, and no unit is missing from the count
 		if !s.evidence(lk, needKeeper) {
 			if err := hold(ReasonVisibility, "a replica did not answer, or Keeper lists a committed part that no answering replica holds", lk); err != nil {
@@ -1113,6 +1119,12 @@ func (s *Sink) resolvePlain(ctx context.Context, ci claimInfo, rem []*item) ([]f
 	}
 	req := InsertRequest{Rows: rowsOf(rem), Token: s.tokenFor(ci, rem, gen, 0), Shard: ci.shard, Partition: ci.partition, Day: ci.day}
 	for {
+		for s.layoutHold() != "" { // nothing new is sent (layout.go)
+			s.setBlocked(ci.partition, ReasonLayout)
+			if err := s.sleep(ctx, s.cfg.BackoffMax); err != nil {
+				return nil, err
+			}
+		}
 		out, err := s.sendIdentical(ctx, ci, req, time.Time{}, nil)
 		switch out {
 		case sendOK:
