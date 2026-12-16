@@ -673,7 +673,7 @@ func (h *harness) check() []string {
 							h.classes = map[string]int{}
 						}
 						h.classes["dup_records_lost_without_raise_silent_part"]++ // documented: a restore from a snapshot needs a raise
-					case n > 1 && h.fake.dupRecordLostHealed(id):
+					case n > 1 && h.fake.dupRecordLostHealed(id) != "":
 						// documented: Keeper lost its records, and no raise yet. Counted below, once per row
 					case n > 1:
 						dups++
@@ -708,7 +708,7 @@ func (h *harness) check() []string {
 				if part == nil {
 					continue // reported above
 				}
-				if h.fake.dupHealed[id] {
+				if h.fake.dupHealed[id] != "" {
 					continue // dupRecordLostHealed has compared every rollup with raw
 				}
 				class, bad := h.fake.rollupVerdict(j+1, id, part, giveUps)
@@ -724,11 +724,12 @@ func (h *harness) check() []string {
 			}
 		}
 	}
-	if n := len(h.fake.dupHealed); n > 0 {
+	for _, class := range h.fake.dupHealed {
 		if h.classes == nil {
 			h.classes = map[string]int{}
 		}
-		h.classes["dup_record_lost_healed"], h.classes["seeds_of_dup_record_lost_healed"] = n, 1 // rows, and this seed
+		h.classes[class]++ // rows
+		h.classes["seeds_of_"+class] = 1
 	}
 	for _, lr := range h.fake.truth.lostRows {
 		if h.fake.rollup[lr.j-1][lr.id] == 1 {

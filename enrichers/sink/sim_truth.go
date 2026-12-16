@@ -307,10 +307,13 @@ type countLog struct {
 }
 
 func (c *countLog) Enabled(ctx context.Context, l slog.Level) bool {
-	return l >= slog.LevelWarn || c.next != nil && c.next.Enabled(ctx, l)
+	return l >= slog.LevelWarn || c.f != nil || c.next != nil && c.next.Enabled(ctx, l)
 }
 
 func (c *countLog) Handle(ctx context.Context, r slog.Record) error {
+	if c.f != nil {
+		c.f.sendLine(c.proc, r)
+	}
 	if strings.HasPrefix(r.Message, "rows found stored that this process did not send") {
 		h := countedHeal{}
 		r.Attrs(func(a slog.Attr) bool {
@@ -354,7 +357,7 @@ func (c *countLog) Handle(ctx context.Context, r slog.Record) error {
 			c.f.countLine(c.proc, strings.HasPrefix(r.Message, "rows found stored that this process did not send"), bkey{shard, day, token})
 		}
 	}
-	if c.next != nil {
+	if c.next != nil && c.next.Enabled(ctx, r.Level) {
 		return c.next.Handle(ctx, r)
 	}
 	return nil
