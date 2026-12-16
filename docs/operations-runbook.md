@@ -569,7 +569,7 @@ Every command is run from the repo root. Write `--docker` as shown (add `--proje
    clickhouse/replay_offsets.sh --docker --from '2026-12-16 12:00' --apply
    ```
 
-   **Never use `kafka-consumer-groups.sh --reset-offsets --to-datetime` for this.** It also moves a partition that lags *forward*, over records nobody has read, and they are lost without any alert. The script never moves a partition forward.
+   **Never use `kafka-consumer-groups.sh --reset-offsets --to-datetime` for this.** It also moves a partition that lags *forward*, over records nobody has read, and they are lost without any alert. The script never moves a partition forward. In our live test a reset by hand lost 20,010 records: 17,670 of the deleted hour and 2,340 of a partition that lagged.
 6. **Start Connect** (`docker compose ... start connect`, or `kubectl -n NS scale deploy/RELEASE-connect --replicas=N`). It holds for 15 minutes after the raise, then reads. If a replica was rebuilt or restored, run `clickhouse/raise_generation.sh --docker --check` **before** this step and start only if it passes ([why](#after-a-crash-a-power-failure-a-restore-or-a-replica-rebuild)).
 7. **Wait until the replay is through.** Repeat this until it says `PAST` (exit status 0); 1 means not yet. `--to` is the end of the last deleted hour.
 
@@ -578,7 +578,7 @@ Every command is run from the repo root. Write `--docker` as shown (add `--proje
    ```
 
    It is the test for "lag 0" that also works while new flows arrive. It can say `PAST` 30 minutes after the last hour ended at the earliest. Do not run step 8 before: an hour that is still empty on both sides looks equal.
-8. **Run both checks.** They answer different questions, and neither replaces the other.
+8. **Run both checks.** They answer different questions, and neither replaces the other. In the same test `verify_rollups.sh` reported no difference after that loss, because raw and the rollups were short alike; only the audit found it.
 
    *Raw against Kafka: is a record missing, or stored twice?* Start **one hour before** the first deleted hour: the audit cannot see what is missing before the first row of its window. Leave out `--to`.
 

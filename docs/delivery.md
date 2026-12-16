@@ -144,7 +144,7 @@ crash (verifier, 3b0a7da).
 
 The realistic case: bad data reached a recent day, you delete that day's raw rows and replay them from Kafka (a backfill). The sink never reuses a unit
 index it knows was used, so it does not depend on ClickHouse's deduplication records for this: every token and every row carries a **generation**, read from
-`sanzu.sink_generation` on every lookup, which an operator raises after any manual change to raw or a rollup. The steps are in the [runbook](operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill): they start with the plan of `clickhouse/replay_offsets.sh`, made BEFORE anything is deleted, and end with the audit and `clickhouse/verify_rollups.sh`. The scripts are not proven live yet (static tests with doubles only). If you forget the raise, the sink
+`sanzu.sink_generation` on every lookup, which an operator raises after any manual change to raw or a rollup. The steps are in the [runbook](operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill): they start with the plan of `clickhouse/replay_offsets.sh`, made BEFORE anything is deleted, and end with the audit and `clickhouse/verify_rollups.sh`. Run live once with the scripts (Docker, one shard with two replicas, 24 partitions, sink 59b71d6): 150,000 of 150,000 rows on both replicas, 0 missing, 0 duplicates, rollups equal to raw. Not run on Kubernetes. If you forget the raise, the sink
 usually holds (`unit_missing`) instead of storing anything; not always (see the residual "rows deleted without a raise" below). Do nothing to Keeper's records: the tables deduplicate each against their own records, so records cleared on
 some and not others can leave the rollups double-counted or short.
 
