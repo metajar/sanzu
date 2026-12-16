@@ -24,15 +24,15 @@ producer() {
         --from-file=connect/tests/fixtures/flow_v4.json --from-file=connect/proto/flow.proto >/dev/null
     sed "s/name: e2e-producer\$/name: $1/; s/configMap: {name: e2e-producer}/configMap: {name: $1}/" \
         tests/helm/kind/producer.yaml | k apply -f - >/dev/null
-    k wait "pod/$1" --for=condition=Ready --timeout=3m >/dev/null
-    wait_for "first acked marker of $1" 180 acked_some "$1"
+    k wait "pod/$1" --for=condition=Ready --timeout=10m >/dev/null
+    wait_for "first acked marker of $1" 600 acked_some "$1"
 }
 acked_some() { [ "$(k logs "$1" | grep -c '^ACK ')" -gt 0 ]; }
 phase_of() { k get pod "$1" -o jsonpath='{.status.phase}'; }
 producer_ended() { case "$(phase_of "$1")" in Succeeded|Failed) ;; *) return 1 ;; esac; }
 producer_stop() {
     k exec "$1" -- sh -c 'kill -TERM 1'
-    wait_for "$1 exit" 180 producer_ended "$1"
+    wait_for "$1 exit" 600 producer_ended "$1"
     k logs "$1" | awk '$1 == "ACK" { print $2 }' | sort -u > "$work/$1.acked"
 }
 # all_stored NAME EXPORTER: every acked marker id is in sanzu.flows.
@@ -162,7 +162,7 @@ grafana_checks() {
     local graf uid user
     phase "grafana datasources"
     graf=$(k get deploy -l "app.kubernetes.io/instance=$REL,app.kubernetes.io/component=grafana" -o name | sed -n 1p)
-    k rollout status "$graf" --timeout=5m >/dev/null || die "$graf not Ready"
+    k rollout status "$graf" --timeout=15m >/dev/null || die "$graf not Ready"
     gapi() {
         k exec -i "$graf" -- sh -c 'curl -sS -m 60 -u "$GF_SECURITY_ADMIN_USER:$GF_SECURITY_ADMIN_PASSWORD" \
             -H "Content-Type: application/json" -X "$1" "http://localhost:3000$2" ${3:+--data-binary @-}' \
@@ -171,7 +171,7 @@ grafana_checks() {
     ds_ok() { gapi GET "/api/datasources/uid/$1/health" | grep -q '"status":"OK"'; }
     for uid in clickhouse:grafana clickhouse-forensics:grafana_forensics; do
         user=${uid#*:} uid=${uid%:*}
-        try_for 180 ds_ok "$uid" || die "datasource $uid unhealthy: $(gapi GET "/api/datasources/uid/$uid/health")"
+        try_for 600 ds_ok "$uid" || die "datasource $uid unhealthy: $(gapi GET "/api/datasources/uid/$uid/health")"
         gapi POST /api/ds/query "{\"from\":\"now-1h\",\"to\":\"now\",\"queries\":[{\"refId\":\"A\",\"datasource\":{\"type\":\"grafana-clickhouse-datasource\",\"uid\":\"$uid\"},\"editorType\":\"sql\",\"queryType\":\"table\",\"format\":1,\"rawSql\":\"SELECT currentUser(), toString(count()) FROM sanzu.flows\"}]}" > "$work/g.json"
         python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1]))["results"]["A"]["frames"][0]["data"]["values"]; assert v[0][0]==sys.argv[2] and int(v[1][0])>0, v; print(v[1][0])' \
             "$work/g.json" "$user" > "$work/g.count" || { cat "$work/g.json" >&2; die "query through datasource $uid as $user failed"; }

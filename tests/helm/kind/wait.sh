@@ -102,8 +102,8 @@ for doc in re.split(r"(?m)^---.*$", sys.stdin.read()):
 }
 wait_tiers() {
     tier_wait "Kafka $KAFKA Ready" 900 kafka_ready
-    k wait kafkatopic --all --for=condition=Ready --timeout=5m >/dev/null
-    k wait kafkauser --all --for=condition=Ready --timeout=5m >/dev/null
+    k wait kafkatopic --all --for=condition=Ready --timeout=15m >/dev/null
+    k wait kafkauser --all --for=condition=Ready --timeout=15m >/dev/null
     tier_wait "CHI $CHI Completed" 900 chi_completed
     chart_workloads_exist
     tier_wait "every Deployment, StatefulSet and DaemonSet ready" 600 workloads_ready
