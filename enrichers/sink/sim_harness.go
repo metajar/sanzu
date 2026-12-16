@@ -22,6 +22,7 @@ import (
 )
 
 type countMetrics struct {
+	onStored                 func() // rows resolved as already stored: progress of the process for the unseen-hold watch
 	inserted, already, dlq   atomic.Int64
 	claimsLost, rollupsUnver atomic.Int64
 	errs                     [3]atomic.Int64
@@ -58,6 +59,9 @@ func (m *countMetrics) Rows(r string, n int) {
 		m.inserted.Add(int64(n))
 	case "already_stored":
 		m.already.Add(int64(n))
+		if n > 0 && m.onStored != nil {
+			m.onStored()
+		}
 	case "dlq":
 		m.dlq.Add(int64(n))
 	}
@@ -313,6 +317,7 @@ func newHarness(sc scenario) *harness {
 	}
 	for i := 0; i < sc.writers; i++ {
 		m := &countMetrics{}
+		m.onStored = func(id int) func() { return func() { h.fake.watchProc(id) } }(i)
 		cfg := Config{Topic: "flows-raw", MaxRows: sc.maxRows, ClaimConcurrency: 1, MinInsertInterval: time.Duration(h.rng.Intn(3)) * time.Second,
 			IdenticalRetryTimeout: 10 * time.Minute, VisibilityTimeout: visibility, MaxInFlight: 4,
 			BackoffInitial: time.Second, BackoffMax: 10 * time.Second, Now: h.clock.Now, Sleep: h.fake.watchSleep(i, h.clock.Sleep),

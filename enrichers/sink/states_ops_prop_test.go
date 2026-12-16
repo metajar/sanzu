@@ -1368,3 +1368,30 @@ func TestReuseAfterADiskLossIsStrict(t *testing.T) {
 		t.Errorf("a unit with another row: %v, want one failure", got)
 	}
 }
+
+// 14 claims one after the other, each waits 8 s for the log (healStored) and ends with its rows resolved as already
+// stored: progress, no report. The same waits with nothing resolved: UNSEEN HOLD.
+func TestWatchResolvedRowsAreProgress(t *testing.T) {
+	for _, resolved := range []bool{true, false} {
+		clock := newVClock()
+		f := newFake(clock, 1, 1, faultCfg{})
+		m := &countMetrics{}
+		m.onStored = func() { f.watchProc(1) }
+		end := f.watchBegin(1, 0, &stubBlocked{false})
+		sleep := f.watchSleep(1, func(context.Context, time.Duration) error { return nil })
+		for i := 0; i < 14; i++ {
+			for j := 0; j < 1; j++ {
+				clock.Add(8 * time.Second)
+				_ = sleep(context.Background(), 8*time.Second)
+				f.watchTick()
+			}
+			if resolved {
+				m.Rows("already_stored", 1)
+			}
+		}
+		end()
+		if got := len(f.watchViolations()) > 0; got == resolved {
+			t.Errorf("resolved %v: violation %v: %v", resolved, got, f.watchViolations())
+		}
+	}
+}
