@@ -9,7 +9,8 @@ KIND  live    a live stack under test (one at a time)
 
 The slot is free again when COMMAND ends, however it ends. Exit code: that of COMMAND, 75 if the slot stayed taken for --wait
 minutes (default 120). Nested calls: a slot that an enclosing call holds is not taken again, `heavy` inside `live` waits as
-usual, `live` or `timing` inside `heavy` is refused (it could block for ever). Locks are advisory: they only bind who uses this tool.
+usual, `live` or `timing` inside `heavy` is refused (it could block for ever). A waiting `timing` goes first: what
+starts after it waits until it has its slots; nested calls are let through. Locks are advisory: they only bind who uses this tool.
 """
 import argparse, fcntl, os, signal, subprocess, sys, time
 
@@ -53,17 +54,36 @@ def main():
         print(f"host-slot: {a.kind} inside heavy is not allowed, start it outside", file=sys.stderr)
         return 64
     end, held = time.monotonic() + a.wait * 60, []
+    # "next": a timing run holds it alone while it waits, everybody else needs it shared to take a slot.
+    gate = None if outer else open(os.path.join(d, "next"), "a+")
+    first = a.kind == "timing" and gate
+    if first:
+        while True:
+            try:
+                fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    print("host-slot: another timing run waits, command not started", file=sys.stderr)
+                    return 75
+                time.sleep(0.2)
     for k in need:
         f = open(os.path.join(d, k), "a+")
         told = False
         while True:
             try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if gate and not first:
+                    fcntl.flock(gate, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    if gate and not first:
+                        fcntl.flock(gate, fcntl.LOCK_UN)
                 break
             except BlockingIOError:
                 if not told:
                     f.seek(0)
-                    print(f"host-slot: waiting for {k}, held by {f.read().strip()}", file=sys.stderr, flush=True)
+                    print(f"host-slot: waiting for {k} (a timing run goes first), last holder {f.read().strip()}", file=sys.stderr, flush=True)
                     told = True
                 if time.monotonic() >= end:
                     print(f"host-slot: {k} still taken, command not started", file=sys.stderr)
@@ -74,6 +94,8 @@ def main():
         f.flush()
         held.append(f)
     # Python closes the lock files in the child (no inheritance), so a daemon it leaves behind cannot keep the slot.
+    if first:
+        fcntl.flock(gate, fcntl.LOCK_UN)
     env = dict(os.environ, **{HELD: ",".join(outer + need)})
     p = subprocess.Popen(cmd, env=env, preexec_fn=(lambda: os.nice(19)) if a.kind == "heavy" else None)
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
