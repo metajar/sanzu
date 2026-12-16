@@ -1493,7 +1493,9 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 		}
 	}
 	var recent recentCommits // see provablyOld
-	const maxUnlogged = 8    // each costs the caller a read of raw
+	// Each costs the caller a read of raw. Those above the limit make the history incomplete, which is counted as no_log
+	// per claim, as is a part without an event that stands for several INSERTs.
+	const maxUnlogged = 8
 	var unlogged []PartOrigin
 	// One query for the window a retry could be about: every part event of the day partition younger than
 	// that (plus a margin), on the claim's shard. The chain of merges is hundreds of levels deep under
