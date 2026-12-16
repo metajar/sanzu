@@ -27,6 +27,8 @@ check() { # image, program in the image, licence texts of the base image
   cid=""
   [ -s "$d/licenses/README.txt" ] || fail "$1: no /licenses/README.txt"
   for t in $3; do
+    [ ! -f "$root/enrichers/licences/base/$t" ] || cmp -s "$root/enrichers/licences/base/$t" "$d/licenses/base/$t" ||
+      fail "$1: /licenses/base/$t is not enrichers/licences/base/$t"
     [ -s "$d/licenses/base/$t" ] || fail "$1: no /licenses/base/$t"
     grep -q "^Licence texts in base/:.* $t\( \|$\)" "$d/licenses/README.txt" || fail "$1: README.txt does not name base/$t"
   done
@@ -51,5 +53,5 @@ if [ -z "${GOFLOW2_IMAGE:-}" ]; then
   GOFLOW2_IMAGE=sanzu-goflow2:$tag
   build --build-context "licences=$root/enrichers/licences" -t "$GOFLOW2_IMAGE" "$root/goflow2/build"
 fi
-check "$CONNECT_IMAGE" /redpanda-connect "GPL-2 LGPL-2.1"
-check "$GOFLOW2_IMAGE" /goflow2 GPL-2
+check "$CONNECT_IMAGE" /redpanda-connect "GPL-2 LGPL-2.1 $(cd "$root/enrichers/licences/base" && echo glibc-*)"
+check "$GOFLOW2_IMAGE" /goflow2 "GPL-2 Apache-2.0 MPL-2.0 $(cd "$root/enrichers/licences/base" && echo musl-*)"

@@ -68,6 +68,11 @@ EOF
         print "    https://git.alpinelinux.org/aports/tree/main/" o "?id=" c
         p = ""
       }' /lib/apk/db/installed
+    # Their notices (MIT, BSD) go with a binary copy; licences/base/ holds them for exactly these versions.
+    musl=$(awk -F: '$1 == "P" { p = $2 } $1 == "V" && p == "musl" { print $2 }' /lib/apk/db/installed)
+    for f in "musl-$musl.COPYRIGHT" "musl-utils-$musl.txt"; do
+      [ -f "/licenses/base/$f" ] || fail "no /licenses/base/$f: the base image has another musl, add its notices to enrichers/licences/base"
+    done
     printf '\nThe address of a package is its build recipe in Alpine, which names the upstream source\narchive; Alpine keeps these archives at https://distfiles.alpinelinux.org/distfiles/.\n'
   else
     bb=$(busybox 2>&1 | sed -n '1s/^BusyBox v\([0-9][0-9.]*\).*/\1/p')
@@ -75,11 +80,13 @@ EOF
     libc=$(/lib/libc.so.6 | sed -n '1p')
     deb=$(echo "$libc" | sed -n 's/.*(Debian GLIBC \([^)]*\)).*/\1/p')
     [ -n "$deb" ] || fail "no Debian version of glibc in: $libc"
+    [ -f "/licenses/base/glibc-$deb.copyright" ] ||
+      fail "no /licenses/base/glibc-$deb.copyright: the base image has another glibc, add its copyright file to enrichers/licences/base"
     cat <<EOF
   busybox $bb: GPL-2.0-only
     https://busybox.net/downloads/busybox-$bb.tar.bz2
     build configuration: https://github.com/docker-library/busybox
-  glibc $deb (Debian's build): LGPL-2.1-or-later
+  glibc $deb (Debian's build): LGPL-2.1-or-later, parts under other licences, all in base/glibc-$deb.copyright
     https://snapshot.debian.org/package/glibc/$deb/
 EOF
   fi

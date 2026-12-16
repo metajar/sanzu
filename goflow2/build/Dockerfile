@@ -39,7 +39,8 @@ RUN cd /licences-tool && go build -o /usr/local/bin/licences . \
  && NAME=sanzu-goflow2 RELEASE="${SANZU_RELEASE}" SOURCE="directory goflow2/build (the upstream tag and patches/)" \
     UPSTREAM="This image is goflow2 ${GOFLOW2_TAG} (https://github.com/netsampler/goflow2, commit ${GOFLOW2_COMMIT})." \
     sh /licences-tool/readme.sh head /licenses/INDEX.tsv /patches >/licenses/README.txt \
- && mkdir /licenses/base && cp /usr/share/common-licenses/GPL-2 /licenses/base/ \
+ && mkdir /licenses/base && cp /licences-tool/base/musl-* /usr/share/common-licenses/GPL-2 \
+      /usr/share/common-licenses/Apache-2.0 /usr/share/common-licenses/MPL-2.0 /licenses/base/ \
  && chmod -R a-w,a+rX /licenses
 
 # Same user as upstream's image: `adduser -S -D -H -h / flow` = uid 100, gid 65533 (podSecurity.goflow2 in the chart).
