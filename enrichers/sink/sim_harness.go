@@ -832,7 +832,7 @@ func RunSeeds(n, workers int, budget, hang time.Duration, run func(seed int64) [
 					r.Ran++
 					if len(v) > 0 {
 						r.Failed++
-						if len(r.First) < 3 {
+						if len(r.First) < 3 || os.Getenv("SANZU_PROP_ALL") != "" { // every failing seed with SANZU_PROP_ALL=1
 							r.First = append(r.First, fmt.Sprintf("seed %d: %v", seed, v))
 						}
 					}
