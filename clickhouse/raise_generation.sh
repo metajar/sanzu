@@ -44,8 +44,8 @@
 #                         crash, a power failure or a restore
 #   -h, --help
 #
-# It refuses to raise unless Connect and the DLQ replay are stopped, every replica answers and none runs an
-# INSERT by sanzu_ingest. The new generation is the highest of: the unix time, the table's highest + 1, the highest in the
+# It refuses to raise unless Connect and the DLQ replay are stopped, every replica answers, none has one of the seven
+# replicated tables (six flow tables, sink_generation) read-only and none runs an INSERT by sanzu_ingest. The new generation is the highest of: the unix time, the table's highest + 1, the highest in the
 # raw flows + 1 (if raw cannot be read within 60 s it warns and raises without it). On success the only line on stdout is the new generation; messages go to stderr.
 # --check prints nothing on stdout.
 #
@@ -59,7 +59,8 @@
 #   2  usage, or a needed tool is missing
 #   3  Connect or a DLQ replay is not at 0: nothing raised
 #   4  an INSERT by sanzu_ingest is running: nothing raised
-#   5  a check could not be made (a replica down or read-only, no migration 0217, no access): nothing raised.
+#   5  a check could not be made (a replica down, no migration 0217, no access), or one of the seven replicated
+#      tables is read-only on a server; the message names both: nothing raised.
 #      With --dropped-replica also: a condition of that flag does not hold
 #      also: the servers' clocks differ by more than 60 s (over 5 s is a warning). --check says so before 3
 #      --check only, and before 3: replicas show different generations, or raw flows hold units of a higher
@@ -180,6 +181,19 @@ connect_at_zero
 [ "$check" = 1 ] || replicas_wanted
 
 # ------------------------------------------------------------------ checks in ClickHouse, on every replica
+# A raise while a flow table is still read-only looks like the end of the repair and is not. One line per server, also
+# from one without a read-only table.
+ro=$(ch "SELECT rep, ro FROM clusterAllReplicas('{cluster}', view(
+           SELECT getMacro('replica') AS rep, (SELECT arrayStringConcat(arraySort(groupArray(table)), ' ') FROM system.replicas
+                  WHERE database = 'sanzu' AND is_readonly AND table IN ($_seven)) AS ro))
+         WHERE $NOT_LOST ORDER BY rep $ALL FORMAT TSV") && [ "$(printf '%s\n' "$ro" | grep -c .)" = "$want" ] ||
+    die 5 "cannot read system.replicas on all $want replicas (one down?). Nothing raised. $([ -n "$lost" ] || echo "$LOST_HINT")"
+ro=$(printf '%s\n' "$ro" | awk -F'\t' '$2 != "" {print "  " $1 ": " $2}')
+[ -z "$ro" ] || die 5 "replicated tables are read-only (server: tables):
+$ro
+Either the server has no Keeper session (wait, or repair Keeper), or Keeper lost what it knew about the table (SYSTEM RESTORE REPLICA).
+See SanzuClickHouseReplicaReadonly in docs/operations-runbook.md BEFORE you restore. When no table is read-only, run this again. Nothing raised."
+
 state=$(ch "SELECT count(), uniqExact(zookeeper_path), countIf(is_readonly)
             FROM clusterAllReplicas('{cluster}', view(SELECT getMacro('replica') AS rep, zookeeper_path, is_readonly
                  FROM system.replicas WHERE database = 'sanzu' AND table = 'sink_generation'))

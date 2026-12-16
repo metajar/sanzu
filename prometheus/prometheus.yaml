@@ -130,9 +130,13 @@ scrape_configs:
   #   sanzu_provenance_duplicate_rows{replica}  rows beyond the first of one Kafka (partition, offset)
   #     in flows_local, over the closed hours of the last 3 days, from each hour's newest check. 0
   #     when exactly-once delivery holds. Always present.
-  #   sanzu_provenance_check_age_seconds{replica}  seconds since the newest check (a very large
-  #     value when there is none yet).
-  # Reads only the small result table, as sanzu_metrics (SELECT on sanzu.provenance_check).
+  #   sanzu_provenance_cross_shard_copies{replica}  copies of records that are on more than one shard,
+  #     same hours (sanzu.provenance_cross_shard, migration 0220). Only from replicas that compared the
+  #     shards: those of shard 1 (the others have no series: not compared is not 0), and 0 with one
+  #     shard. A metric of its own, because it is a number of the cluster, not of the replica's table.
+  #   sanzu_provenance_check_age_seconds{replica}  seconds since the newest check, of the two views the
+  #     one that is further behind (a very large value when there is none yet).
+  # Reads only the small result tables, as sanzu_metrics (SELECT on both).
   - job_name: clickhouse-provenance
     scrape_interval: 60s
     scrape_timeout: 30s
@@ -153,12 +157,25 @@ scrape_configs:
           FROM sanzu.provenance_check WHERE hour >= now() - INTERVAL 3 DAY GROUP BY hour
           )
           UNION ALL
-          SELECT 'sanzu_provenance_check_age_seconds' AS name,
-          toFloat64(toUnixTimestamp(now()) - toUnixTimestamp(max(check_time))) AS value,
+          SELECT 'sanzu_provenance_cross_shard_copies' AS name, toFloat64(sumIf(c, h > toDateTime(0))) AS value,
           map('replica', hostName()) AS labels,
-          'Seconds since the newest provenance duplicate check on this replica' AS help,
+          'Copies of records stored on more than one shard, closed hours of the last 3 days (only from replicas that compared the shards)' AS help,
           'gauge' AS type
-          FROM sanzu.provenance_check
+          FROM (
+          SELECT hour AS h, argMax(stored - distinct_offsets, check_time) AS c, argMax(shards, check_time) AS s
+          FROM sanzu.provenance_cross_shard WHERE hour >= now() - INTERVAL 3 DAY OR hour = toDateTime(0) GROUP BY hour
+          ) HAVING countIf(h > toDateTime(0) OR s = 1) > 0
+          UNION ALL
+          SELECT 'sanzu_provenance_check_age_seconds' AS name,
+          toFloat64(toUnixTimestamp(now()) - toUnixTimestamp(min(newest))) AS value,
+          map('replica', hostName()) AS labels,
+          'Seconds since the newest provenance duplicate check on this replica, of the two checks the one further behind' AS help,
+          'gauge' AS type
+          FROM (
+          SELECT max(check_time) AS newest FROM sanzu.provenance_check
+          UNION ALL
+          SELECT max(check_time) AS newest FROM sanzu.provenance_cross_shard
+          )
           ) ORDER BY name FORMAT Prometheus
     static_configs:
       - targets: ["clickhouse-01:8123", "clickhouse-02:8123"]

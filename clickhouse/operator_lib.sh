@@ -188,6 +188,8 @@ t() { _x=\$1; shift; /opt/kafka/bin/\$_x --bootstrap-server $_bs --command-confi
 #   $NOT_LOST belongs in the WHERE over a view with getMacro('replica') AS rep: the query fails if $lost answers.
 # The caller sets $nothing, the end of a refusal ("Nothing raised.").
 LOST_HINT="Is a server lost for good, or back with an empty disk? --dropped-replica HOST, see \"A ClickHouse server is lost for good\" in docs/operations-runbook.md."
+# the replicated tables that hold the sink's rows and its generation
+_seven="'flows_local', 'flows_1m_local', 'flows_5m_local', 'flows_1h_local', 'flows_distinct_5m_local', 'flows_distinct_1h_local', 'sink_generation'"
 check_lost_name() { case $lost in *[!A-Za-z0-9._-]*) die 2 "--dropped-replica must be a host name as system.clusters lists it" ;; esac; }
 replicas_wanted() {
     ALL="SETTINGS skip_unavailable_shards = 0"
@@ -209,7 +211,6 @@ lost_is_gone() {
     # always be a slow one. A server that is there and misses it counts as silent: a refusal
     ALL="SETTINGS skip_unavailable_shards = 1, connections_with_failover_max_tries = 1, connect_timeout_with_failover_ms = 500, connect_timeout_with_failover_secure_ms = 500"
     printf '%s\n' "$listed" | grep -Fqx -e "$lost" || die 5 "$lost is not in system.clusters, which lists: $(echo $listed). If it was removed, --dropped-replica is not needed. $nothing"
-    _seven="'flows_local', 'flows_1m_local', 'flows_5m_local', 'flows_1h_local', 'flows_distinct_5m_local', 'flows_distinct_1h_local', 'sink_generation'"
     # per server that answers: {replica}, its own entry in system.clusters, {shard}, how many of the seven tables, is it in the shard of $lost
     _up=$(ch "SELECT rep, me, shard, n, near FROM clusterAllReplicas('{cluster}', view(
                 SELECT getMacro('replica') AS rep, getMacro('shard') AS shard,
