@@ -243,7 +243,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 					done[o.Token] = true
 					continue
 				}
-			case v.logged && len(v.missing) == 0:
+			case v.logged && v.required > 0 && len(v.missing) == 0:
 				o.MVOK = true // every table has the part, also one that no log names the creator of
 			}
 		}
@@ -487,7 +487,7 @@ func (s *Sink) judgeUnlogged(ctx context.Context, ci claimInfo, o PartOrigin) (e
 			l.Raw = []string{q}
 		}
 	}
-	v := l.judge(logs.Tables, s.allAnswered(ci, logs.Whole))
+	v := l.judge(logs, s.allAnswered(ci, logs.Whole))
 	switch {
 	case v.raw == "":
 		return open(token, "no logged INSERT of its token had its rows", logs.Tables)

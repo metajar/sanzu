@@ -53,6 +53,7 @@ type partLogCH struct {
 	unlogged []string // the last run: young parts of one INSERT without a creating event
 
 	rollups []string            // RollupTables
+	targets []string            // view targets, as system.tables shows them (db.table)
 	pushes  []viewPush          // part_log of the rollup tables
 	tokenQ  map[string][]tokenQ // per token: the INSERTs that carried it, by query_log
 }
@@ -82,6 +83,10 @@ func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
 			w.Write(append(b, '\n'))
 		}
 		switch {
+		case strings.Contains(q, "create_table_query"):
+			for _, t := range f.targets {
+				write(map[string]any{"target": t})
+			}
 		case strings.Contains(q, "system.part_log") && !strings.Contains(q, "merged_from"):
 			for _, p := range f.pushes {
 				if shows(q, p.error) && strings.Contains(q, "'"+p.qid+"'") {

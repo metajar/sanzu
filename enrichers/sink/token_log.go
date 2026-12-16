@@ -25,7 +25,8 @@ type TokenLog struct {
 // TokenLogs is the answer of Backend.TokenLogs.
 type TokenLogs struct {
 	Tokens   map[string]TokenLog
-	Tables   []string // the rollup tables: every table a view on raw writes to
+	Tables   []string // the rollup tables that get a part from every INSERT
+	Optional []string // other tables that a view on raw writes to: a part may be missing there, its rows are compared
 	Answered []string // the replicas whose logs were read
 	Whole    []string // those of them whose logs cover the whole period: no restart in it, and older rows in both logs
 }
@@ -59,13 +60,15 @@ func processOf(id string) string {
 
 // tokenVerdict is the comparison of raw with each rollup table, every table on its own.
 type tokenVerdict struct {
-	logged  bool     // some INSERT with the token is in the logs: without one nothing is known
-	oneSet  bool     // every INSERT of the token is known, and all had the same rows
-	raw     string   // the INSERT that created raw's part ("": no log says it, or INSERTs with different rows each created one)
-	other   []string // tables with a part from an INSERT with other rows than raw's
-	by      []string // those INSERTs
-	unknown []string // tables whose rows cannot be told: the part exists, no log names its creator (or raw's), and the INSERTs of the token had different rows or are not all known
-	missing []string // tables for which no log has the part, neither created nor dropped as a duplicate
+	logged   bool     // some INSERT with the token is in the logs: without one nothing is known
+	oneSet   bool     // every INSERT of the token is known, and all had the same rows
+	raw      string   // the INSERT that created raw's part ("": no log says it, or INSERTs with different rows each created one)
+	other    []string // tables with a part from an INSERT with other rows than raw's
+	by       []string // those INSERTs
+	unknown  []string // tables whose rows cannot be told: the part exists, no log names its creator (or raw's), and the INSERTs of the token had different rows or are not all known
+	required int      // how many tables must have a part of every INSERT
+	absent   []string // optional tables for which no log has the part
+	missing  []string // required tables for which no log has the part, neither created nor dropped as a duplicate
 }
 
 // judge: a part can exist although no log names its creator. An INSERT that hits its time limit between the commit and
@@ -73,7 +76,8 @@ type tokenVerdict struct {
 // and that shows the part. If every INSERT of the token had the same rows, it does not matter whose it is. That can only
 // be said if every one of them is known: whole (the logs of every replica of the shard cover the time since the token's
 // first use), and each with a readable fingerprint. A gap in the logs never makes a part right.
-func (t TokenLog) judge(tables []string, whole bool) (v tokenVerdict) {
+func (t TokenLog) judge(logs TokenLogs, whole bool) (v tokenVerdict) {
+	v.required = len(logs.Tables)
 	v.logged = len(t.Inserts) > 0
 	v.oneSet = whole && v.logged
 	for _, q := range t.Inserts {
@@ -85,11 +89,15 @@ func (t TokenLog) judge(tables []string, whole bool) (v tokenVerdict) {
 	if len(t.Raw) > 0 && !slices.ContainsFunc(t.Raw, func(q string) bool { return !sameRows(q, t.Raw[0]) }) {
 		v.raw = t.Raw[0]
 	}
-	for _, tab := range tables {
+	for _, tab := range slices.Concat(logs.Tables, logs.Optional) {
 		made := t.Rollups[tab]
 		switch {
 		case len(made) == 0 && !slices.Contains(t.Dropped, tab):
-			v.missing = append(v.missing, tab)
+			if slices.Contains(logs.Tables, tab) {
+				v.missing = append(v.missing, tab)
+			} else {
+				v.absent = append(v.absent, tab)
+			}
 		case !v.oneSet && (len(made) == 0 || v.raw == ""):
 			v.unknown = append(v.unknown, tab)
 		}
@@ -147,6 +155,22 @@ func (s *Sink) firstTime(key string) bool {
 	return true
 }
 
+// warnOptional says once per process and table that a view target is not checked for completeness.
+func (s *Sink) warnOptional(tables []string) {
+	for _, t := range tables {
+		s.otherMu.Lock()
+		seen := s.optionalSeen[t]
+		if s.optionalSeen == nil {
+			s.optionalSeen = map[string]bool{}
+		}
+		s.optionalSeen[t] = true
+		s.otherMu.Unlock()
+		if !seen {
+			s.cfg.Log.Warn("a table that a materialized view on raw writes to has no part of an INSERT: its completeness is not checked, because the view may filter rows; if the view has no filter, name the table in rollup_tables to have it checked", "table", t)
+		}
+	}
+}
+
 // forget: key counts as not seen, what it stood for was not done.
 func (s *Sink) forget(key string) {
 	s.otherMu.Lock()
@@ -175,12 +199,16 @@ func (s *Sink) judgeTokens(ctx context.Context, ci claimInfo, tokens []string) (
 		logs, e = s.be.TokenLogs(ctx, tokens, 2*s.cfg.IdenticalRetryTimeout+time.Hour)
 		return e
 	})
-	if err != nil || !denied && len(logs.Tables) == 0 {
+	if err != nil || !denied && len(logs.Tables)+len(logs.Optional) == 0 {
 		return nil, err
 	}
 	out := map[string]tokenVerdict{}
 	for _, t := range tokens {
-		out[t] = logs.Tokens[t].judge(logs.Tables, s.allAnswered(ci, logs.Whole))
+		v := logs.Tokens[t].judge(logs, s.allAnswered(ci, logs.Whole))
+		if v.logged && s.allAnswered(ci, logs.Answered) {
+			s.warnOptional(v.absent)
+		}
+		out[t] = v
 	}
 	return out, nil
 }

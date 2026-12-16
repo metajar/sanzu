@@ -61,7 +61,7 @@ func TestTokenVerdict(t *testing.T) {
 		"older sink, its own retry":                  {log(l{old1, old2}, l{old1}, l{old2}, l{old1}), "", "", ""},
 		"older sink, a second writer":                {log(l{old1, b}, l{b}, l{old1}, l{b}), "r1", "", ""},
 	} {
-		v := c.log.judge(tables, !strings.HasSuffix(name, "a gap"))
+		v := c.log.judge(TokenLogs{Tables: tables}, !strings.HasSuffix(name, "a gap"))
 		if strings.Join(v.other, ",") != c.other || strings.Join(v.unknown, ",") != c.unknown || strings.Join(v.missing, ",") != c.missing || v.logged != (name != "nothing logged") {
 			t.Errorf("%s: %+v, want other %q unknown %q missing %q", name, v, c.other, c.unknown, c.missing)
 		}
@@ -258,7 +258,7 @@ func TestTokenLogs(t *testing.T) {
 	if got, want := fmt.Sprint(l.Tables, l.Answered, l.Whole), "[r1 r2] [ch-01] [ch-01]"; got != want {
 		t.Errorf("tables and answered %s, want %s", got, want)
 	}
-	v := l.Tokens["tok"].judge(l.Tables, true)
+	v := l.Tokens["tok"].judge(l, true)
 	if len(l.Tokens["tok"].Inserts) != 2 || v.raw != a || strings.Join(v.other, ",") != "r2" || strings.Join(v.by, ",") != b || fmt.Sprint(l.Tokens["tok"].Dropped) != "[r2]" {
 		t.Errorf("%+v, verdict %+v", l.Tokens["tok"], v)
 	}

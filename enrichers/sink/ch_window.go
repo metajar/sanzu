@@ -3,6 +3,7 @@ package sink
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -77,6 +78,23 @@ func (b *HTTPBackend) dedupTables(ctx context.Context) []string {
 		}
 	}
 	return out
+}
+
+// sketchTables: the shipped view targets that rollup_tables does not name by default.
+var sketchTables = []string{"flows_distinct_5m_local", "flows_distinct_1h_local"}
+
+// judgedTables: the view targets whose parts are compared with raw's. required: rollup_tables and the shipped sketches;
+// each gets a part from every INSERT, so a missing one means something. optional: the target of a view of the
+// operator's own; its WHERE may let no row of an INSERT through, so a missing part there means nothing.
+func (b *HTTPBackend) judgedTables(ctx context.Context) (required, optional []string) {
+	for _, t := range b.dedupTables(ctx)[1:] {
+		if slices.Contains(b.cfg.RollupTables, t) || slices.Contains(sketchTables, t) {
+			required = append(required, t)
+		} else {
+			optional = append(optional, t)
+		}
+	}
+	return required, optional
 }
 
 // countWindow: replicated_deduplication_window as Check read it; unknown: the server default (the smallest

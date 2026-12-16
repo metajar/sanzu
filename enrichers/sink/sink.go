@@ -18,9 +18,10 @@ type Sink struct {
 	cfg Config
 	be  Backend
 
-	own       ownChecks // own_check.go
-	otherMu   sync.Mutex
-	otherSeen map[string]time.Time // tokens whose rollups were counted, and when (firstTime)
+	own          ownChecks // own_check.go
+	otherMu      sync.Mutex
+	optionalSeen map[string]bool      // token_log.go: view targets already warned about
+	otherSeen    map[string]time.Time // tokens whose rollups were counted, and when (firstTime)
 
 	ctx    context.Context
 	cancel context.CancelFunc

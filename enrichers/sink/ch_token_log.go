@@ -15,8 +15,10 @@ import (
 // back. A forwarded INSERT runs under a generated id whose initial_query_id is the sink's; that holds because Insert sends
 // async_insert = 0 (an INSERT from the server's own queue names no sender). Only columns that sanzu-users.xml grants. Each query returns a row per server, so a silent one is known; Answered are those that answered every query.
 func (b *HTTPBackend) TokenLogs(ctx context.Context, tokens []string, since time.Duration) (TokenLogs, error) {
-	out := TokenLogs{Tokens: map[string]TokenLog{}, Tables: b.dedupTables(ctx)[1:]}
-	if len(tokens) == 0 || len(out.Tables) == 0 {
+	out := TokenLogs{Tokens: map[string]TokenLog{}}
+	out.Tables, out.Optional = b.judgedTables(ctx)
+	all := slices.Concat(out.Tables, out.Optional)
+	if len(tokens) == 0 || len(all) == 0 {
 		return out, nil
 	}
 	cluster, err := b.clusterName(ctx)
@@ -99,7 +101,7 @@ func (b *HTTPBackend) TokenLogs(ctx context.Context, tokens []string, since time
 	}
 	if err := read(fmt.Sprintf(`query_id AS a, table AS b, toString(error) AS c FROM system.part_log `+
 		`WHERE %s AND database = %s AND table IN (%s) AND event_type = 'NewPart' AND error IN (0, 389) AND query_id IN (%s)`,
-		when, sqlStr(b.cfg.Database), list(append([]string{b.cfg.LocalTable}, out.Tables...)), list(ids())), func(q, table, code string) {
+		when, sqlStr(b.cfg.Database), list(append([]string{b.cfg.LocalTable}, all...)), list(ids())), func(q, table, code string) {
 		t, id := out.Tokens[tokOf[q]], idOf[q]
 		if code != "0" {
 			if table != b.cfg.LocalTable && !slices.Contains(t.Dropped, table) {

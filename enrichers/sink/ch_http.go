@@ -1634,8 +1634,8 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 	// push is logged with 389 and does not say who created the part) under the INSERT's query id, or the id of any
 	// other query that carried the same insert_deduplication_token, also one that failed later (an identical retry
 	// of this process or another, a heal): the rollup block of the token is stored whichever query made it.
-	mvOK := map[string]bool{}         // by leaf query id
-	rollups := b.dedupTables(ctx)[1:] // every view's target, also one that rollup_tables does not name
+	mvOK := map[string]bool{} // by leaf query id
+	rollups, _ := b.judgedTables(ctx)
 	if len(rollups) > 0 && len(leaves) > 0 {
 		tokenOfLeaf := func(l leaf) string {
 			if t := tokOf[l.qid]; t != "" {
