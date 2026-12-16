@@ -226,7 +226,7 @@
   <tbody>
     <tr><td><code>clickhouse.name</code></td><td><code>""</code></td><td>ClickHouseInstallation name. Empty: <code>&lt;release&gt;</code>.</td></tr>
     <tr><td><code>clickhouse.cluster</code></td><td><code>sanzu</code></td><td>Cluster name: lower-case letters, digits and <code>-</code> (not at the ends), at most 15, as it is part of the ClickHouse pod names; the chart refuses others. The migrations use the operator's <a href="../learn/glossary.html#cluster-macro"><code>{cluster}</code> macro</a>, so any valid name works on a new install. Renaming an existing one is not supported.</td></tr>
-    <tr><td><code>clickhouse.shardsCount</code></td><td><code>1</code></td><td>Number of shards (slices of the data).</td></tr>
+    <tr><td><code>clickhouse.shardsCount</code></td><td><code>1</code></td><td>Number of shards (slices of the data). Never lower it: the rows of a removed shard are gone from all queries. To raise it, follow the operations runbook, “Changing the shard layout”.</td></tr>
     <tr><td><code>clickhouse.replicasCount</code></td><td><code>2</code></td><td>Copies of each shard.</td></tr>
     <tr><td><code>clickhouse.storage.size</code></td><td><code>500Gi</code></td><td>Volume size per ClickHouse pod.</td></tr>
     <tr><td><code>clickhouse.storage.storageClass</code></td><td><code>""</code></td><td>Storage class. Empty by default.</td></tr>

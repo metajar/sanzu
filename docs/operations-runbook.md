@@ -922,21 +922,24 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
 - **A rolling restart across the change is not supported.**
 - **Step 6 matters:** an INSERT that was cut off at the stop can have its raw rows without all its rollup rows. Connect repairs that within 10 minutes under the same layout only. After a layout change it does not repair it, and when more than 10 minutes have passed it does not count it either.
 
-**Helm.** Set `NS`, `REL` (release), `CHI` (the ClickHouseInstallation name, by default the release name) and `CLUSTER` (`clickhouse.cluster`, default `sanzu`). `values.yaml` is your values file. The commands use the names the chart creates; the whole procedure is from the code, not run on a cluster yet (the kind run is the first test). **If `connect.autoscaling.enabled` is true, the chart writes no replica number and ignores `connect.replicas`, so `connect.replicas: 0` does nothing: set `connect.autoscaling.enabled: false` together with `connect.replicas: 0` in steps 1 to 4, and both back in step 5.**
+**Helm.** Set `NS`, `REL` (release), `CHI` (the ClickHouseInstallation name, by default the release name) and `CLUSTER` (`clickhouse.cluster`, default `sanzu`). `values.yaml` is your values file. The commands use the names the chart creates; the whole procedure is from the code, not run on a cluster yet (the kind run is the first test). **Two cases, the same steps otherwise. CASE 1, `connect.autoscaling.enabled: false` (the default): Connect is stopped and started through `connect.replicas` in `values.yaml`; do not scale by hand, because the next upgrade would start Connect again. CASE 2, `connect.autoscaling.enabled: true`: leave autoscaling and `connect.replicas` in `values.yaml` as they are; the chart then writes no replica number, so a Connect scaled to 0 by hand stays at 0 through every `helm upgrade`, and the autoscaler does nothing at 0. Do not switch autoscaling on or off during the procedure.**
 
-1. **Finish any DLQ replay** (delete its Job: `kubectl -n $NS delete job/$REL-dlq-replay configmap/$REL-dlq-replay`), then **stop Connect through the values** (run these upgrades with the chart version that is running now: with a newer checkout the first `helm upgrade` would be the version upgrade as well, with its migrations while Connect still writes) and check that no INSERT by `sanzu_ingest` runs. Note the time.
+1. **Finish any DLQ replay** (delete its Job: `kubectl -n $NS delete job/$REL-dlq-replay configmap/$REL-dlq-replay`), then **stop Connect** (case 1: through the values; case 2: by hand, below) (run these upgrades with the chart version that is running now: with a newer checkout the first `helm upgrade` would be the version upgrade as well, with its migrations while Connect still writes) and check that no INSERT by `sanzu_ingest` runs. Note the time.
 
    ```sh
    date -u +%Y-%m-%dT%H:%M:%SZ     # write it down: the hour before it is the start of step 6
-   # in values.yaml: connect.replicas: 0 (and connect.autoscaling.enabled: false if it was true)
+   # case 1: in values.yaml set connect.replicas: 0, then
    helm upgrade $REL deploy/helm/sanzu -n $NS -f values.yaml --timeout 20m
+   # case 2: instead of the two lines above
+   kubectl -n $NS scale deploy/$REL-connect --replicas=0
    kubectl -n $NS wait --for=delete pod -l app.kubernetes.io/instance=$REL,app.kubernetes.io/component=connect --timeout=180s
+   kubectl -n $NS get deploy/$REL-connect -o jsonpath='{.spec.replicas}'      # must print 0
    kubectl -n $NS exec chi-$CHI-$CLUSTER-0-0-0 -c clickhouse -- clickhouse-client --user sanzu_admin --password "$PW" \
      -q "SELECT hostName(), query_id FROM clusterAllReplicas('$CLUSTER', system.processes) WHERE initial_user = 'sanzu_ingest' AND query_kind = 'Insert'"   # must print nothing
    ```
 
    (`PW` is the admin password: `PW=$(kubectl -n $NS get secret $REL-clickhouse-users -o jsonpath='{.data.admin-password}' | base64 -d)`, or your own Secret.)
-2. **Change the layout, Connect still at 0:** in `values.yaml` set the new `clickhouse.shardsCount` (keep `connect.replicas: 0`) and run the same `helm upgrade`. The number of ClickHouse servers must become N = `clickhouse.shardsCount` x `clickhouse.replicasCount`. **Do not trust `Completed` alone:** right after the upgrade the installation still says `Completed` from before the change. So first wait until the cluster lists N servers (with a time limit), then wait for `Completed`, then count the tables:
+2. **Change the layout, Connect still at 0:** in `values.yaml` set the new `clickhouse.shardsCount` (case 1: keep `connect.replicas: 0`) and run the same `helm upgrade`. **Case 2: after EVERY `helm upgrade` of steps 1 to 4** run `kubectl -n $NS get deploy/$REL-connect -o jsonpath='{.spec.replicas}'`. It must print 0. If not, scale to 0 again and wait until the Connect pods are gone before the next step. The number of ClickHouse servers must become N = `clickhouse.shardsCount` x `clickhouse.replicasCount`. **Do not trust `Completed` alone:** right after the upgrade the installation still says `Completed` from before the change. So first wait until the cluster lists N servers (with a time limit), then wait for `Completed`, then count the tables:
 
    ```sh
    N=4        # shardsCount x replicasCount of the NEW values
@@ -950,7 +953,7 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
 
    The last query must print exactly N lines, all with the same count. Right after `Completed` the operator may still be creating tables (not known; the kind run shows it): repeat the query for up to 5 minutes before you conclude that a server has none. **A server without any table has no line there, so count the lines.** If a new server still has no tables after that, create them: for the FIRST server of each new shard run `clickhouse/rebuild_tables.sh --helm --namespace $NS --release $REL --server NEW --definitions-from OLD`, where NEW is the new server and OLD any server of an old shard, both as `system.clusters` names them. It checks every server and every definition first and creates nothing if the new server could join the replication of an old shard. For the other servers of the same new shard run it without `--definitions-from`. Then repeat the count. Go on only when there are N lines with the same count. On Docker use `--docker` instead of `--helm ...`. Static tests only, not run on a cluster.
 
-3. **The same `helm upgrade` again, Connect still at 0.** The migration Job runs before a new shard exists, so only this second run gives the new shard its records and checks the schema.
+3. **The same `helm upgrade` again, Connect still at 0** (case 2: the same check of the replica number afterwards). The migration Job runs before a new shard exists, so only this second run gives the new shard its records and checks the schema.
 
    ```sh
    helm upgrade $REL deploy/helm/sanzu -n $NS -f values.yaml --timeout 20m
@@ -963,7 +966,7 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
    clickhouse/raise_generation.sh --helm --namespace $NS --release $REL --check      # every server of every shard shows the generation
    ```
 
-5. **Start Connect:** put `connect.replicas` (and `connect.autoscaling.enabled`) back in `values.yaml` and run (the new generation is usable 15 minutes after the raise, `--wait-minutes`, default 15: Connect started earlier runs but stores nothing until then, hold reason `generation`; that is right, do not intervene. It goes on when the rows in `sanzu.flows` grow again, or when the gauge for reason `generation` ends)
+5. **Start Connect:** case 1: put `connect.replicas` back in `values.yaml` and run the `helm upgrade` below; case 2: run `kubectl -n $NS scale deploy/$REL-connect --replicas=MIN` instead (MIN = `connect.autoscaling.minReplicas`; the autoscaler takes over from there). (the new generation is usable 15 minutes after the raise, `--wait-minutes`, default 15: Connect started earlier runs but stores nothing until then, hold reason `generation`; that is right, do not intervene. It goes on when the rows in `sanzu.flows` grow again, or when the gauge for reason `generation` ends)
 
    ```sh
    helm upgrade $REL deploy/helm/sanzu -n $NS -f values.yaml --timeout 20m

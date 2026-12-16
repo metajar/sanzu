@@ -87,6 +87,8 @@ clickhouse:
   # the chart refuses others). The migrations use the operator's {cluster} macro, so any valid
   # name works on a new install. Renaming an existing one is not supported.
   cluster: sanzu
+  # Never lower it: the rows of a removed shard are gone from all queries, and nothing moves them.
+  # To raise it, follow docs/operations-runbook.md, "Changing the shard layout" (Connect to 0 first).
   shardsCount: 1
   replicasCount: 2
   # Data volume of each replica: everything but the raw flows older than 3 days (see coldStorage).

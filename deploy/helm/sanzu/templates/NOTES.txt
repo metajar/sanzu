@@ -16,11 +16,12 @@ mode in either direction (including the first switch to exactly-once):
 Old and new pods reading the same partitions during a rolling update can store
 rows twice (the sink fences zombie writers only against pods of its own kind).
 Rollback: connect.delivery=at-least-once, with the same scale-to-0 first.
-Before a change of the shard count or of a shard weight: set connect.replicas: 0 in the values
-(and connect.autoscaling.enabled: false if the autoscaler is on; it ignores connect.replicas),
-helm upgrade with the new layout, helm upgrade again, run clickhouse/raise_generation.sh, then
-put the normal replicas back. Lag is no condition. Every command: docs/operations-runbook.md,
-"Changing the shard layout".
+Before a change of the shard count (more shards only) or of a shard weight: stop Connect
+(autoscaling off: connect.replicas: 0 in the values; autoscaling on: kubectl scale ... --replicas=0
+and check after every upgrade that it is still 0), helm upgrade with the new layout, helm upgrade
+again, run clickhouse/raise_generation.sh, then start Connect (the normal replicas, or
+kubectl scale to connect.autoscaling.minReplicas). Lag is no condition. Every command:
+docs/operations-runbook.md, "Changing the shard layout".
 Watch: alerts SanzuSinkPartitionBlocked, SanzuSinkUnverified, SanzuSinkConfigError
 and SanzuProvenanceDuplicates; sanzu_sink_rows_total{result="already_stored"}
 counts the duplicates the sink prevented.
