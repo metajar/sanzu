@@ -233,6 +233,16 @@ func (f *fakeCH) deleteWhere(rollups bool, match func(p *fpart, r frow) bool) ma
 
 // rowsGone: the rows are gone from raw; the operator deletes them from the rollups too or not.
 func (f *fakeCH) rowsGone(gone map[identity]bool, rollups bool) {
+	// A row that a remaining committed part still holds (a second copy: an uncommitted part's twin, or a copy under
+	// another claim) is not gone: it stays in the rollups and out of the caller's list.
+	for _, p := range f.parts {
+		if !p.inKeeper {
+			continue
+		}
+		for _, r := range p.rows {
+			delete(gone, identity{r.p, r.o, r.t})
+		}
+	}
 	for id := range gone {
 		f.truth.deleted(id, rollups)
 		if rollups {
@@ -311,6 +321,7 @@ func (f *fakeCH) dropReplica(r string) map[identity]bool {
 	f.dropped[r] = true
 	now := f.clock.Now()
 	gone := map[identity]bool{}
+	lostCells := map[identity]cellGen{}
 	kept := f.parts[:0:0]
 	for _, p := range f.parts {
 		if !f.lostWithDropped(p, now) {
@@ -320,16 +331,17 @@ func (f *fakeCH) dropReplica(r string) map[identity]bool {
 		for _, x := range p.rows {
 			gone[identity{x.p, x.o, x.t}] = true
 			if p.inKeeper {
-				f.truth.replicaLost[cellGen{x.p, p.day, p.shard, p.gen}] = now
+				lostCells[identity{x.p, x.o, x.t}] = cellGen{x.p, p.day, p.shard, p.gen}
 			}
-			if f.truth.replicaGone == nil {
-				f.truth.replicaGone = map[identity]replicaGoneRow{}
-			}
-			f.truth.replicaGone[identity{x.p, x.o, x.t}] = replicaGoneRow{bkey{p.shard, p.day, p.token}, now}
 		}
 	}
 	f.parts = kept
 	f.rowsGone(gone, true)
+	for id, c := range lostCells {
+		if gone[id] { // a row that a kept committed part still holds is not lost: nothing to excuse for its cell
+			f.truth.replicaLost[c] = now
+		}
+	}
 	f.note("DROP REPLICA %s: %d rows lost: %v", r, len(gone), sortedIDs(gone))
 	return gone
 }
