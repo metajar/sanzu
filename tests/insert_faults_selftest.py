@@ -237,6 +237,9 @@ for short, starved, want in (([], {c3}, 0), ([("t", 1, 500, 400)], {c3}, 0), ([(
 looks = iter([[("t", 1, 50, 40), ("t", 2, 9, 5)], [("t", 2, 9, 5)], [("t", 2, 9, 5), ("t", 1, 60, 50)], [("t", 2, 9, 5)]])
 check(f.lasting(lambda: next(looks), every=0) == [("t", 2, 9, 5)], "lasting: only what every look shows")
 check(f.lasting(lambda: [], every=0) == [], "lasting: nothing")
+check(f.rollups_at_the_end({"a": {"rollup_findings": []}}, []) == "every rollup equals raw"
+      and "40 flows in one hour (b)" in f.rollups_at_the_end({"a": {}, "b": {"rollups_short": [("flows_1m", 1, 90, 50)]}}, [])
+      and "7 flows in one hour (a)" in f.rollups_at_the_end({"a": {"rollup_findings": [{"raw_flows": 9, "rollup_flows": 2}]}}, ["t"]), "rollups_at_the_end")
 check([f.way(dict(code=c, unknown_status_logged=u))[:3] for c, u in ((319, True), (159, False), (None, False), (210, False))]
       == ["319", "159", "the", "ano"], "way")
 

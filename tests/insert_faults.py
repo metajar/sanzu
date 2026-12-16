@@ -4943,10 +4943,26 @@ def main(definitions):
         raise Fail("\n  " + "\n  ".join(map(with_logs, problems)) + "\n  Connect logs: %s" % LOG_DIR)
     diverged = sorted({d["table"] for f in report["faults"].values()
                        for d in f["note"].get("reconcile", {}).get("divergence", ())})
-    log("OK (%s, %d shard(s)): no acknowledged ID missing, " % (MODE, SHARDS) + (
-        "every rollup equals raw" if not diverged else
-        "rollups equal raw except %s after ch-kill, reported by the reconciliation" % ", ".join(diverged))
+    log("OK (%s, %d shard(s)): no acknowledged ID missing, " % (MODE, SHARDS)
+        + rollups_at_the_end({k: f["note"] for k, f in report["faults"].items()}, diverged)
         + "".join("; NOT RUN: %s (%s)" % kv for kv in report["skipped"].items()) + "; logs in %s" % LOG_DIR)
+
+
+def rollups_at_the_end(notes, diverged):
+    """What the last line says of the rollups. notes: {fault: its note}. A shortfall that the fault allows, because the sink
+    counted it, is named even though the harness has rebuilt the hour since."""
+    short = {}
+    for fault, n in notes.items():
+        rowsets = [[r["raw_flows"], r["rollup_flows"]] for r in n.get("rollup_findings") or ()] + [
+            x[2:] for x in n.get("rollups_short") or ()]
+        worst = max([a - b for a, b in rowsets] or [0])
+        if worst > 0:
+            short[fault] = worst
+    if short:
+        return "ROLLUPS WERE SHORT by up to %s; all counted by the sink, rebuilt by the harness" % ", ".join(
+            "%d flows in one hour (%s)" % (n, fault) for fault, n in sorted(short.items()))
+    return "every rollup equals raw" if not diverged else (
+        "rollups equal raw except %s after ch-kill, reported by the reconciliation" % ", ".join(diverged))
 
 
 def on_signal(*_):

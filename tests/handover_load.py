@@ -12,8 +12,11 @@ Until it ends, in turn:
   kill       it joins again and leaves with SIGKILL
   stall      both ClickHouse servers are paused under a running INSERT, it joins, they go on: INSERTs of the old owner
              are still open when the new one starts; it then leaves with docker stop
-  keeper     it joins, then Keeper is paused under a running INSERT and it leaves within KEEPER_LEAVE_S, its INSERTs
-             unfinished; the next owner takes over, and its INSERTs meet the old ones at their commits once Keeper goes on
+  keeper     Keeper is paused under a running INSERT while it joins, until its first INSERT runs, KEEPER_PAUSE_S at most: the
+             old owner stays alive with its INSERTs waiting at their commits, loses the partitions after the
+             rebalance_timeout, and the new owner's INSERTs meet them there. It then leaves with docker stop. (A leave
+             with Keeper paused met 0 times on 2026-12-16: the leaving Connect could not finish its INSERTs, was
+             killed, and the group gave its partitions away 70 s later)
 Records wait in Kafka during each change, so the next owner starts with a lag (logged at every event).
 
 Afterwards: the stack drains (more than DRAIN_MAX_S fails, the time is reported); every offset of flows-raw is stored once or
@@ -39,8 +42,8 @@ RATE = int(os.environ.get("HANDOVER_RATE", "8000"))
 SECONDS = int(os.environ.get("HANDOVER_S", "1500"))
 HOLD_S = int(os.environ.get("HANDOVER_HOLD_S", "15"))  # both Connects insert for this long before the next change
 KINDS = os.environ.get("HANDOVER_KINDS", "keeper graceful kill stall").split()
-KEEPER_LEAVE_S, KEEPER_AFTER_S = 8, 6  # docker stop's patience; how long Keeper stays paused after the leave. Together well
-# below the 30 s after which ClickHouse ends an INSERT
+KEEPER_PAUSE_S = 22  # below the 30 s after which ClickHouse ends an INSERT
+SINK_READY = "Output type sanzu_clickhouse is now active"  # the second Connect has made its start-up checks, which need Keeper
 MIN_CHANGES = int(os.environ.get("HANDOVER_MIN_CHANGES", "6"))  # joins and leaves that worked; each moves about 12 partitions. Below it the run says nothing
 MIN_HANDOVERS = int(os.environ.get("HANDOVER_MIN_HANDOVERS", "50"))  # partitions that changed their owner while they had a backlog of at least one second of their load
 DRAIN_LOOK_S = 3600  # how long to go on after DRAIN_MAX_S, which has failed the run by then, only for the figure
@@ -94,30 +97,48 @@ def join(meter):
     return name
 
 
-def leave(meter, name, kill=False, patience=60):
+def leave(meter, name, kill=False):
     meter.scrape()
-    begins.append((time.time(), "kill" if kill else "leave" if patience == 60 else "leave at Keeper"))
+    begins.append((time.time(), "kill" if kill else "leave"))
     if kill:
         f.run(["docker", "kill", "--signal", "KILL", name])
     else:
-        f.run(["docker", "stop", "-t", str(patience), name], timeout=90)
+        f.run(["docker", "stop", "-t", "60", name], timeout=90)
     f.save_log(name, "fsync%s.%d.join.log" % (FSYNC, len(events)))
     meter.drop_source(name)
     f.CONNECT_WATCH.remove(name)
     f.CLONES.pop(name, None)
 
 
-def leave_at_keeper(meter, name):
-    """The clone leaves while its INSERTs wait for Keeper."""
+def inserts_from(ip):
+    """INSERTs of the Connect with this address that run now, on every replica."""
+    return sum(int(f.rows("SELECT count() FROM remote('%s', system.processes) WHERE query_kind = 'Insert' AND user = 'sanzu_ingest' "
+                          "AND endsWith(toString(address), ':%s')" % (r, ip))[0][0]) for r in f.REPLICAS)
+
+
+def join_at_keeper(meter):
+    """(name, what happened during the pause). Whether the new owner sends while Keeper is paused is part of the result."""
     keeper = f.container("clickhouse-keeper")
+    begins.append((time.time(), "join at Keeper"))
+    name, url = f.start_clone(meter, "join")
+    ip = f.container_ip(name)
+    f.wait("the second Connect's sink did not start", lambda: SINK_READY in subprocess.run(
+        ["docker", "logs", name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20).stdout, 60, every=0.2)
     f.wait_insert_running()
+    sent, t0 = None, time.time()
     try:
         f.run(["docker", "pause", keeper])
-        leave(meter, name, patience=KEEPER_LEAVE_S)
-        time.sleep(KEEPER_AFTER_S)
+        while sent is None and time.time() - t0 < KEEPER_PAUSE_S:
+            if inserts_from(ip):
+                sent = round(time.time() - t0, 1)
+                time.sleep(1)  # a few more of them
+            time.sleep(0.2)
     finally:
         if f.state(keeper)[0] == "paused":
             f.run(["docker", "unpause", keeper])
+    paused = round(time.time() - t0, 1)
+    f.wait_clone_consuming(url)
+    return name, {"keeper_paused_s": paused, "new_owner_sent_after_s": sent}
 
 
 def so_far(since):
@@ -152,15 +173,16 @@ def change(meter, how):
     """One join and one leave. A step that does not work is recorded; the next change starts from one Connect again."""
     try:
         f.wait_group_stable(1, 180)
-        name = stalled_join(meter) if how == "stall" else join(meter)
-        event("stalled join" if how == "stall" else "join")
+        more = {}
+        if how == "keeper":
+            name, more = join_at_keeper(meter)
+        else:
+            name = stalled_join(meter) if how == "stall" else join(meter)
+        event({"stall": "stalled join", "keeper": "join at Keeper"}.get(how, "join"), **more)
         f.wait_group_stable(2, 180)
         time.sleep(HOLD_S)
-        if how == "keeper":
-            leave_at_keeper(meter, name)
-        else:
-            leave(meter, name, how == "kill")
-        event("left: " + (how if how in ("kill", "keeper") else "graceful"))
+        leave(meter, name, how == "kill")
+        event("left: " + ("kill" if how == "kill" else "graceful"))
         time.sleep(HOLD_S)
     except (f.Fail, OSError, subprocess.SubprocessError) as e:
         event("FAILED", step=how, why=str(e)[:300])
@@ -281,7 +303,7 @@ def main():
         if report["drain_s"] > f.DRAIN_MAX_S:
             bad.append("drained in %d s, more than DRAIN_MAX_S (%d)" % (report["drain_s"], f.DRAIN_MAX_S))
         f.settle()
-        report["changes"] = sum(e["kind"].endswith("join") or e["kind"].startswith("left") for e in events)
+        report["changes"] = sum("join" in e["kind"] or e["kind"].startswith("left") for e in events)
         if report["changes"] < MIN_CHANGES:
             bad.append("only %d joins and leaves, want at least %d" % (report["changes"], MIN_CHANGES))
         found, report["rollups_differ"] = compare()
