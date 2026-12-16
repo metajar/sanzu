@@ -246,6 +246,8 @@ type statesSim struct {
 	avail    []int64 // per partition: the log's end so far (h.mu)
 	rewinds  int     // committed offsets set back (a rewind, a replay): h.mu
 	server   inflight
+	lateRNG  *rand.Rand // lateSender
+	lateTok  map[string]bool
 	loops    sync.WaitGroup
 	draining atomic.Bool // the last event is over: every shard takes INSERTs
 	ended    chan struct{}
@@ -268,6 +270,7 @@ type proc struct {
 	mu      sync.Mutex
 	rng     *rand.Rand
 	trouble time.Time // INSERTs of this process do not reach the server until then
+	refused time.Time // its INSERTs alone are refused until then, lookups answer (lateSender)
 }
 
 func newStatesSim(sc statesScenario, rc *reach) *statesSim {
@@ -593,7 +596,12 @@ func (p *proc) Insert(ctx context.Context, req InsertRequest) (err error) {
 		}
 	}
 	cut := time.Now().Before(p.trouble)
+	refused := time.Now().Before(p.refused)
 	p.mu.Unlock()
+	if refused {
+		return errTrouble
+	}
+	drop := s.lateSender(p, req)
 	if mid && s.slotOf(p.w.id) >= 0 {
 		s.reach.add("handoff_mid_claim", 1)
 		s.handoff(req.Partition, s.slotOf(p.w.id))
@@ -605,18 +613,22 @@ func (p *proc) Insert(ctx context.Context, req InsertRequest) (err error) {
 		return errTrouble
 	}
 	done := make(chan error, 1)
+	sent := time.Now()
 	s.server.Add(1)
 	go func() {
 		defer s.server.Done()
 		time.Sleep(before)
 		req := req
-		req.dropMV = s.st.mvFaults && p.killed.Load() // the pushes die with the query
+		req.dropMV = drop || s.st.mvFaults && p.killed.Load() // the pushes die with the query
 		err := p.fakeCH.Insert(context.Background(), req)
 		time.Sleep(after)
 		done <- err
 	}()
 	select {
 	case err := <-done:
+		if drop {
+			s.lateLanded(p, req.Partition, sent)
+		}
 		return err
 	case <-ctx.Done():
 		return ctx.Err()
@@ -770,7 +782,10 @@ func (s *statesSim) operate(lost string) {
 
 // lose: deduplication records are gone, from some tables or the same ones from all.
 func (s *statesSim) lose(raised bool) {
-	if s.st.mvFaults && !raised {
+	s.mu.Lock()
+	lateHit := len(s.lateTok) > 0 // lateSender dropped pushes
+	s.mu.Unlock()
+	if (s.st.mvFaults || lateHit) && !raised {
 		// a part whose pushes failed is healed by an identical re-send for 10 min: raw's record is needed (after a raise it is not healed)
 		time.Sleep(11 * time.Minute)
 	}

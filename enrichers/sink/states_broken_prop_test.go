@@ -44,7 +44,8 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 		{"a row in an uncommitted part only counts as not stored", Variant{OpenIsAbsent: true}, false, false, 3},
 		{"a hold that does not mark its partition blocked (the unseen-hold watch)", Variant{SilentHold: true}, false, false, 3},
 		{"R4 without the QueryFinish filter", Variant{}, true, false, 3},
-		{"hour rebuild without the 60 minutes of quiet", Variant{}, false, true, 3},
+		// The hour rebuild without the 60 minutes of quiet is not in this list: random events do not put a late push behind
+		// it. TestHourRebuildBeforeTheLateSender shows it, with a late identical retry and with a late heal.
 	}
 	for _, bv := range variants {
 		t.Run(bv.name, func(t *testing.T) {

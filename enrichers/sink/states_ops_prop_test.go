@@ -1865,3 +1865,49 @@ func (s *statesSim) deleteUnit(top bool, pick int) {
 		s.handoff(int32(p), -1)
 	}
 }
+
+// lateSender: a sender still at its identical re-send while its partition is already another process's, in the seeds
+// with the hour rebuild, the same in the intact sink and every variant (own random source). This INSERT's raw part
+// commits and its pushes die; its sender's further attempts are refused for a while, within identical_retry_timeout; the
+// query_log rows of that moment are lost and its partition moves on. The other process usually heals the rows (the
+// fake's part origins do not come from the logs): TestHourRebuildBeforeTheLateSender has the case where it cannot.
+func (s *statesSim) lateSender(p *proc, req InsertRequest) bool {
+	if !s.st.rebuild || req.Unit == 0 || p.killed.Load() {
+		return false
+	}
+	slot := s.slotOf(p.w.id)
+	s.mu.Lock()
+	if s.lateRNG == nil {
+		s.lateRNG = rand.New(rand.NewSource(s.st.seed*8647 + 13))
+	}
+	wait := 5*time.Minute + time.Duration(s.lateRNG.Int63n(int64(4*time.Minute+30*time.Second)))
+	// a rebuild can only come in between for rows of an hour that ends before the sender's last attempt
+	ends := time.Unix((req.Rows[0].Time/3600+1)*3600, 0)
+	if s.lateTok == nil {
+		s.lateTok = map[string]bool{}
+	}
+	hit := !s.lateTok[req.Token] && time.Until(ends) < wait-2*time.Minute && s.lateRNG.Float64() < 0.5
+	if hit {
+		s.lateTok[req.Token] = true // once: the sender's later attempts push as usual
+	}
+	s.mu.Unlock()
+	if !hit || slot < 0 {
+		return false
+	}
+	p.mu.Lock()
+	p.refused = time.Now().Add(wait)
+	p.mu.Unlock()
+	s.reach.add("late_sender", 1)
+	s.note("LATE SENDER W%d p%d tok=%s refused for %v", p.w.id, req.Partition, req.Token, wait.Round(time.Second))
+	return true
+}
+
+// lateLanded: the dropped INSERT's raw part is there; its query_log rows are lost and its partition moves on.
+func (s *statesSim) lateLanded(p *proc, part int32, sent time.Time) {
+	for _, rep := range s.fake.allReplicas() {
+		s.fake.loseLogs(rep, sent, time.Now().Add(time.Second))
+	}
+	if slot := s.slotOf(p.w.id); slot >= 0 {
+		s.handoff(part, slot)
+	}
+}
