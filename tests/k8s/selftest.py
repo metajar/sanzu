@@ -409,6 +409,25 @@ def keeper_memory_limit(env):
 
 
 @test
+def keeper_insert_refuses_without_sanzu_unit(env):
+    ch = env.mod("chaos")
+    src = ch.__source__
+    lab = types.SimpleNamespace(ch_ready_pods=lambda: {(0, 0): "p0", (0, 1): "p1"},
+                                cl=types.SimpleNamespace(ch=lambda pod, sql: [["1" if pod == "p0" else "0"]]))
+    try:
+        ch.require_sanzu_unit(lab)
+    except ch.RunError as e:
+        ok("p1" in str(e) and "not starting" in str(e), str(e))
+    else:
+        raise AssertionError("started without sanzu_unit")
+    lab.cl.ch = lambda pod, sql: [["1"]]
+    ch.require_sanzu_unit(lab)
+    # it runs before the fault: the call stands before the Keeper memory guard and the fault in experiment()
+    i = src.index("require_sanzu_unit(lab)\n            lab.kmem")
+    ok(i < src.index("fault_info = FAULTS[name](lab, mon)"), "checked before the fault")
+
+
+@test
 def chaos_log_time_and_parser(env):
     import importlib.util
     spec = importlib.util.spec_from_file_location("chaos_selftest", os.path.join(HERE, "chaos.py"))
@@ -1286,6 +1305,13 @@ mutant("hold_connect is set only in the raise step", "restore_drill",
        ["r_failure_after_truncate_keeps_connect_at_0"])
 mutant("restore_drill ignores SIGTERM", "restore_drill",
        [("        raise KeyboardInterrupt()\n    signal.signal", "        return\n    signal.signal")], ["r_sigterm_is_handled_like_ctrl_c"])
+
+
+mutant("keeper-insert starts without sanzu_unit", "chaos",
+       [('"AND name = \'sanzu_unit\'")[0][0] == "0"]', '"AND name = \'sanzu_unit\'")[0][0] == "-1"]')],
+       ["keeper_insert_refuses_without_sanzu_unit"])
+mutant("the sanzu_unit check is not called", "chaos",
+       [("            require_sanzu_unit(lab)\n            lab.kmem", "            lab.kmem")], ["keeper_insert_refuses_without_sanzu_unit"])
 
 
 # ----------------------------------------------------------------------------------------------------------

@@ -769,6 +769,9 @@ def evaluate(lab, base, end, mon, started, ended, logs, fault_info, prov, glogs,
     reasons = {p: {"restarts": v["restarts"], "last_terminated": v["last_terminated"]} for p, v in inplace.items()}
     add("no Connect container restarted", not inplace, f"restarted containers: {reasons or 'none'}")
 
+    # keeper-insert: SanzuClickHouseInsertsRejected is NOT excused. Its rule reads ClickHouseProfileEvents_RejectedInserts,
+    # which counts only "too many parts"; an INSERT that fails because Keeper is gone does not raise it (rule and runbook,
+    # not seen on a server). If it fires in this test, that is a finding.
     firing = {n: e for n, e in mon.alerts.items() if e["firing"]}
     integrity = sorted(n for n in firing if n in INTEGRITY_ALERTS)
     add("no integrity alert fired", not integrity,
@@ -1214,6 +1217,17 @@ def fault_keeper_insert(lab, mon):
     return info
 
 
+def require_sanzu_unit(lab):
+    """keeper-insert runs only on the merged tree: the raw-unit proof reads sanzu.flows_local.sanzu_unit. Checked on every
+    ready replica before the fault, not in the analysis after it."""
+    missing = [pod for pod in lab.ch_ready_pods().values()
+               if lab.cl.ch(pod, "SELECT count() FROM system.columns WHERE database = 'sanzu' AND table = 'flows_local' "
+                                 "AND name = 'sanzu_unit'")[0][0] == "0"]
+    if missing:
+        raise RunError(f"keeper-insert needs the column sanzu.flows_local.sanzu_unit (migration 0215, the merged tree); "
+                       f"missing on {missing}: not starting")
+
+
 def unverified_total(lab, window=None):
     """sum of sanzu_sink_rollups_unverified_total over the Connect pods; with window (s) the sum of each pod's maximum
     over that window (a counter born at 1 is seen). None when Prometheus has no such series."""
@@ -1316,6 +1330,7 @@ def experiment(lab, name):
         log(f"  Connect pods {base['connect']}")
         kx = None
         if name == "keeper-insert":
+            require_sanzu_unit(lab)
             lab.kmem = KeeperMemory(cl, a.keeper_selector, a.keeper_max_mib)
             if a.backlog_cmd:
                 try:
