@@ -386,7 +386,7 @@ def context_refusal(wanted, current):
     -> message or None."""
     if wanted and wanted != current:
         return (f"--context {wanted} is not kubectl's current context ({current or 'none'}), and the sink's scripts "
-                f"(raise_generation.sh, verify_rollups.sh) use the current one: run `kubectl config use-context {wanted}` "
+                f"(raise_generation.sh, verify_rollups.sh, replay_offsets.sh) use the current one: run `kubectl config use-context {wanted}` "
                 f"or drop --context")
     return None
 
