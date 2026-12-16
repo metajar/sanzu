@@ -19,8 +19,9 @@ separately; an existing release needs its goflow2 Service deleted first,
 
 ## Before you start
 
-- [ ] **No DLQ replay is running.** Finish it, or stop it and run it to its end, and delete its Job or container. Start the next one only after
-      the upgrade. A replay whose INSERT had an unknown outcome can store that row a second time after the upgrade, and no check shows it.
+- [ ] **First, also when you come from 0.1.1: finish (or stop and complete) any [DLQ replay](dlq-replay.md)** and delete its Job or
+      container, before Connect goes to 0 and before any version changes. Start the next one only after the upgrade. A replay row whose
+      INSERT had an unknown outcome gets a new token after the upgrade and can be stored twice, and no check shows it.
 - [ ] You have read these **one-way changes**:
   - After migration `0213`, never `helm rollback` to a chart revision without tiered raw storage (and do not go back to the
     0.1.1 Docker files): ClickHouse cannot load `sanzu.flows_local` without the `sanzu_tiered` storage policy.
