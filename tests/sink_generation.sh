@@ -11,7 +11,8 @@
 #           stopped and started again; the generations raised stay (usable at once at the end).
 #           DESTROY_REPLICA=1 adds a last step: the last server is removed WITH ITS VOLUMES (a stack for tests only);
 #           --dropped-replica is refused until the printed SYSTEM DROP REPLICA commands have run, then the raise and
-#           verify_rollups.sh go on without it; the server is rebuilt empty and --check passes again.
+#           verify_rollups.sh go on without it; the server is rebuilt empty, clickhouse/rebuild_tables.sh
+#           creates its tables and --check passes again.
 # Env overrides: ENV_FILE (./.env), COMPOSE_FILES (extra -f files, e.g. deploy/docker/compose.2shard.yaml).
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -283,18 +284,9 @@ lose_a_server() {
     _i=0; until chx "$LOST" -q "SELECT 1" >/dev/null 2>&1; do _i=$((_i + 1)); [ $_i -lt 90 ] || fail "$LOST does not start"; sleep 1; done
     # shellcheck disable=SC2086
     run 5 "$LOST without tables" $R --check
-    peer=clickhouse-0$((N - 1))
-    # the eighth replicated table, migrate.sh's own: the raise does not need it, but its CREATE fails while Keeper lists
-    # the old replica
-    chx "$peer" -q "SYSTEM DROP REPLICA '$LOST' FROM TABLE sanzu.schema_migrations"
-    chx "$LOST" -q "CREATE DATABASE IF NOT EXISTS sanzu"
-    for _try in 1 2 3; do : >"$tmp/ins"   # what depends on another object succeeds in a later round
-        chx "$peer" -q "SELECT name FROM system.tables WHERE database = 'sanzu' ORDER BY engine LIKE '%View%', engine = 'Distributed', name" >"$tmp/names"
-        while read -r _t; do
-            [ "$(chx "$LOST" -q "EXISTS sanzu.\`$_t\`")" = 1 ] ||
-                chx "$LOST" -q "$(chx "$peer" -q "SELECT create_table_query FROM system.tables WHERE database = 'sanzu' AND name = '$_t' FORMAT TSVRaw")" >/dev/null 2>>"$tmp/ins" || true
-        done <"$tmp/names"
-    done
+    # the operator's script, which also removes the old replica of the eighth replicated table, migrate.sh's own
+    "$ROOT/clickhouse/rebuild_tables.sh" --docker --project "$PROJECT" --server "$LOST" 2>"$tmp/ins" ||
+        fail "rebuild_tables.sh: status $?: $(cat "$tmp/ins")"
     got=$(chx "$LOST" -q "SELECT count() FROM system.tables WHERE database = 'sanzu'")
     [ "$got" = "$tables" ] || fail "$LOST has $got tables after the rebuild, had $tables: $(cat "$tmp/ins")"
     wait_up

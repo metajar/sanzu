@@ -90,7 +90,13 @@ func statesRequired() []string {
 		"old_generation_commit", "old_generation_shown", "raise_running", "raise_stopped", "records_expired", "records_lost_all",
 		"records_lost_some", "records_lost_snapshot", "replica_down", "shard_down", "down_across_midnight",
 		"lookup_whole_shard_silent", "shards_unequal_units",
-		"disk_only_copy_log_kept", "disk_only_copy_log_lost", "disk_record_expired", "disk_refetched", "rollup_rebuild"}
+		"rollup_rebuild"}
+	if !noDiskLoss { // with SANZU_NO_DISK_LOSS=1 a crash takes nothing: these states cannot be reached
+		req = append(req, "disk_record_expired", "disk_refetched")
+		if !rawSafe { // with SANZU_DISK_LOSS=rollups raw parts survive: no raw part is ever the only copy lost
+			req = append(req, "disk_only_copy_log_kept", "disk_only_copy_log_lost")
+		}
+	}
 	for _, d := range []string{"cell", "top", "middle", "part", "range", "drop_partition", "drop_replica"} {
 		for _, raw := range []string{"", "_raw_only"} {
 			for _, r := range []string{"raise", "no_raise"} {
@@ -100,6 +106,9 @@ func statesRequired() []string {
 				req = append(req, "del_"+d+raw+"_"+r)
 			}
 		}
+	}
+	if !statesMixOld && !noRebuild {
+		req = append(req, "rollup_rebuild_hour") // an hour rebuilt from raw without a raise, Connect running
 	}
 	return req
 }
@@ -137,6 +146,11 @@ type statesScenario struct {
 	events                                int
 	faultDelay                            time.Duration
 	begin                                 time.Duration // the scenario starts this long after noon of the log's first day
+	// rebuild: the operator rebuilds an hour of the rollups from raw without a raise, Connect running (rebuildLoop). The
+	// rows then carry times of the scenario's own span (time_received is about the time the row is written), so that
+	// hours end while the log is still written. earlyRebuild: the broken variant, without the 60 minutes of quiet.
+	rebuild, earlyRebuild bool
+	rawSafe               bool // this run only: raw parts survive a crash (as SANZU_DISK_LOSS=rollups)
 }
 
 // statesMixOld (SANZU_MIX=old) selects the event mix and draws of the sweep before d806630: 2-5 events per seed, the
@@ -144,6 +158,9 @@ type statesScenario struct {
 // delay, 25% of the seeds with rollup push faults at 0.1/0.01. Default: the new mix (3-7 events, drawn from 12:
 // 4 operator, 1 lost replica, 3 raises while writers run, 3 outages, 1 restart; late commits in half of the seeds;
 // 50% push faults at 0.3/0.03).
+// forceRebuild (SANZU_FORCE_REBUILD=1): every new-mix seed has the hour rebuild step.
+var forceRebuild = os.Getenv("SANZU_FORCE_REBUILD") != ""
+
 // statesSeedBase (SANZU_SEED_BASE=n): the seeds run are n+1 .. n+SANZU_PROP_ITER (fresh seed numbers).
 var statesSeedBase, _ = strconv.ParseInt(os.Getenv("SANZU_SEED_BASE"), 10, 64)
 
@@ -198,6 +215,18 @@ func randStates(seed int64) statesScenario {
 	if !statesMixOld && r.Intn(3) == 0 {
 		sc.faults.pDetailMiss = r.Float64() * 0.1
 	}
+	if or := rand.New(rand.NewSource(sc.seed * 86028121)); !statesMixOld && !noOutage && or.Intn(3) == 0 {
+		sc.faults.pOutage = 0.01 + or.Float64()*0.03 // Keeper away at an INSERT's commit (own source: no other draw moves)
+	}
+	if lr := rand.New(rand.NewSource(sc.seed * 6151)); !statesMixOld && !noLogLost && lr.Intn(3) == 0 {
+		sc.faults.pLogLost = 0.005 + lr.Float64()*0.02 // a rollup push commits, its part_log row is lost (own source)
+	}
+	if overtake {
+		sc.faults.pOvertake = 1
+	}
+	if rr := rand.New(rand.NewSource(sc.seed*71 + 5)); !statesMixOld && !noRebuild && (rr.Intn(3) == 0 || forceRebuild) {
+		sc.rebuild = true
+	}
 	return sc
 }
 
@@ -239,6 +268,7 @@ func newStatesSim(sc statesScenario, rc *reach) *statesSim {
 	h.fake = newFakeR(clock, sc.seed*31+1, sc.shards, sc.reps, sc.faults)
 	h.fake.useStates(sc.seed*131+7, sc.window, time.Hour, sc.pPartial)
 	h.fake.logs.countFailed = sc.countFailed
+	h.fake.rawSafe = sc.rawSafe
 	// other INSERTs: the two days of the log, and late data of an older day
 	h.fake.states.days = []int{20260101, 20260102, 20260102, 20251231}
 	s := &statesSim{harness: h, st: sc, slots: make([]*proc, sc.procs), live: make([]bool, sc.procs), avail: make([]int64, sc.partitions),
@@ -251,8 +281,15 @@ func newStatesSim(sc statesScenario, rc *reach) *statesSim {
 		if h.rng.Intn(3) == 0 {
 			base = midnight - int64(h.rng.Intn(sc.rows))
 		}
+		if sc.rebuild {
+			base = time.Now().Unix() // time_received about the time of writing: the rows' times run over 80% of the span
+		}
 		for o := int64(0); o < kp.end; o++ {
-			kp.rows = append(kp.rows, Row{Partition: int32(p), Offset: o, Time: base + o, Body: []byte(fmt.Sprintf(`{"p":%d,"o":%d}`, p, o))})
+			rt := base + o
+			if sc.rebuild {
+				rt = base + int64(float64(o)*sc.span.Seconds()*0.8/float64(sc.rows))
+			}
+			kp.rows = append(kp.rows, Row{Partition: int32(p), Offset: o, Time: rt, Body: []byte(fmt.Sprintf(`{"p":%d,"o":%d}`, p, o))})
 		}
 		h.kparts = append(h.kparts, kp)
 	}
@@ -306,12 +343,12 @@ func (s *statesSim) start(slot int) {
 	p := &proc{fakeCH: s.fake, sim: s, ctx: ctx, die: die, rng: rand.New(rand.NewSource(s.st.seed*977 + int64(id)))}
 	m := &countMetrics{}
 	cfg := Config{Topic: "flows-raw", MaxRows: s.st.maxRows, MinInsertInterval: time.Duration(p.rng.Intn(3)) * time.Second, CloseGrace: 15 * time.Second,
-		Now: s.clock.Now, Sleep: s.clock.Sleep, Metrics: m, ReportInterval: -1, Variant: s.st.variant, NoHeal: s.st.variant.NoHeal}
+		Now: s.clock.Now, Sleep: s.fake.watchSleep(id, s.clock.Sleep), Metrics: m, ReportInterval: -1, Variant: s.st.variant, NoHeal: s.st.variant.NoHeal}
 	var dump slog.Handler
 	if s.fake.logOn {
 		dump = &evHandler{f: s.fake, id: id}
 	}
-	cfg.Log = slog.New(&countLog{t: s.fake.truth, next: dump})
+	cfg.Log = slog.New(&countLog{t: s.fake.truth, f: s.fake, proc: id, next: dump})
 	sk := New(cfg, p)
 	for sk.Start(ctx) != nil {
 		time.Sleep(time.Second)
@@ -418,12 +455,14 @@ func (s *statesSim) poll(p *proc, part int32, gen int, pos int64) {
 		n := min(int64(1+r.Intn(s.st.maxBlock)), avail-pos)
 		rows := make([]Row, n)
 		copy(rows, kp.rows[pos:pos+n])
+		// A read alone changes nothing: a zombie may read a row after a crash, wait for depth or a hold and be killed
+		// without ever acknowledging it. Only an ACKNOWLEDGED block that was read takes back the excuses of a row
+		// that is gone from raw (s.gone, truth.delivered), below, next to s.fake.ack.
+		readAt := s.clock.Now()
 		s.mu.Lock()
-		for _, r := range rows {
-			delete(s.gone, identity{r.Partition, r.Offset, r.Time})
-		}
+		owner, committed := kp.owner, kp.committed
 		s.mu.Unlock()
-		s.fake.delivered(rows)
+		s.note("READ p%d [%d..%d] by W%d (assignment %d, owner W%d, committed %d)", part, pos, pos+n-1, p.w.id, gen, owner, committed)
 		start, end := pos, pos+n
 		pos = end
 		select {
@@ -435,13 +474,19 @@ func (s *statesSim) poll(p *proc, part int32, gen int, pos int64) {
 		s.loops.Add(1)
 		go func() {
 			defer s.loops.Done()
+			endWatch := s.fake.watchBegin(p.w.id, blk.Partition, p.w.sink)
 			res, err := p.w.sink.Write(context.Background(), blk)
+			endWatch()
 			<-depth
 			if err != nil {
 				return
 			}
 			s.fake.ack(p.w.id, blk.Rows)
+			s.fake.delivered(blk.Rows, readAt)
 			s.mu.Lock()
+			for _, r := range blk.Rows {
+				delete(s.gone, identity{r.Partition, r.Offset, r.Time})
+			}
 			for _, f := range res.Failures {
 				s.failed[identity{part, blk.Rows[f.Index].Offset, 0}] = true
 			}
@@ -842,6 +887,10 @@ func (s *statesSim) run() []string {
 			}
 		}
 	}()
+	if s.st.rebuild {
+		s.loops.Add(1)
+		go s.rebuildLoop()
+	}
 	s.loops.Add(1)
 	go s.onCall()
 	// events at random times
@@ -930,11 +979,15 @@ func (s *statesSim) run() []string {
 	v = append(v, s.check()...)
 	for _, w := range s.writers {
 		s.reach.add("rollup_inserts_counted", int(w.metrics.rollupsUnver.Load()))
+		if m := s.fake.countsWithoutLine(w.id, w.metrics.rollupsUnver.Load()); m != "" && !noCountLineCheck {
+			v = append(v, m)
+		}
 	}
 	for c, n := range s.classes {
 		s.reach.add(c, n)
 	}
 	s.reach.add("lookup_whole_shard_silent", s.fake.silentLookups)
+	s.reach.add("rollup_part_log_row_lost", s.fake.logLostPushes)
 	s.reach.add("shards_unequal_units", s.fake.unequalShards())
 	s.reach.add("disk_only_copy_log_kept", s.fake.disk.logKept)
 	s.reach.add("disk_only_copy_log_lost", s.fake.disk.logLost)
@@ -968,8 +1021,26 @@ func runStates(t *testing.T, seed int64, rc *reach) (v []string) {
 }
 
 func runStatesWith(t *testing.T, seed int64, rc *reach, variant Variant, countFailed bool) (v []string) {
+	return runStatesOpt(t, seed, rc, variant, countFailed, false)
+}
+
+// runStatesOpt: earlyRebuild is the broken variant of the hour rebuild (without the 60 minutes of quiet).
+func runStatesOpt(t *testing.T, seed int64, rc *reach, variant Variant, countFailed, earlyRebuild bool) (v []string) {
+	return runStatesFull(t, seed, rc, variant, countFailed, earlyRebuild, earlyRebuild, false)
+}
+
+// runStatesFull: forceRebuild makes the seed one with the hour rebuild (the baseline of the early variant), rawSafe
+// keeps the raw parts through every crash for this run (the power-cut class passes with it).
+func runStatesFull(t *testing.T, seed int64, rc *reach, variant Variant, countFailed, forceRebuild, earlyRebuild, rawSafe bool) (v []string) {
 	synctest.Test(t, func(*testing.T) {
 		sc := randStates(seed)
+		sc.rawSafe = rawSafe
+		if forceRebuild {
+			sc.rebuild = true
+		}
+		if earlyRebuild {
+			sc.rebuild, sc.earlyRebuild = true, true
+		}
 		sc.variant, sc.countFailed = variant, countFailed
 		time.Sleep(time.Until(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC).Add(sc.begin)))
 		s := newStatesSim(sc, rc)
@@ -1044,10 +1115,18 @@ func TestPropertyStates(t *testing.T) {
 	})
 	t.Logf("%d seeds in %s, %d failed", ran.Load(), time.Since(start).Round(time.Millisecond), failures)
 	t.Logf("states reached: %s", rc.String())
+	t.Logf("writes past %s without progress: %d, with their partition marked blocked: %d", unseenAfter, SimWatchedPast.Load(), SimWatchedBlocked.Load())
+	t.Logf("old unlisted parts shown to a claim (Keeper outage): %d", SimOldUnlistedSeen.Load())
+	t.Logf("INSERTs whose rollup pushes a Keeper outage cut off (must be above 0): %d", SimOutageCutPushes.Load())
+	t.Logf("holds of more than 2 min that were marked blocked all the way: %d", SimMarkedLong.Load())
+	t.Logf("rollup pushes whose part_log row was lost: %d", SimPartLogLost.Load())
 	if ran.Load() < int64(min(n, 40)) {
 		t.Errorf("only %d seeds ran within the budget", ran.Load())
 	}
-	if one == 0 && os.Getenv("SANZU_PROP_ITER") == "" && !testing.Short() && ran.Load() >= statesFullRun {
+	if one == 0 && !testing.Short() && ran.Load() < statesFullRun {
+		t.Logf("WARNING: THE CHECK THAT EVERY REQUIRED STATE WAS REACHED DID NOT RUN: only %d seeds ran (it needs %d)", ran.Load(), statesFullRun)
+	}
+	if one == 0 && !testing.Short() && ran.Load() >= statesFullRun {
 		for _, k := range statesRequired() {
 			if rc.get(k) == 0 {
 				t.Errorf("the state %q was never reached in %d seeds", k, ran.Load())
