@@ -178,6 +178,9 @@ func (f *fakeCH) outcome(proc int, req InsertRequest, err error) {
 	f.truth.sent[k][proc] = err != nil
 	f.sendReturns(proc, k, err)
 	if err == nil {
+		f.gotOK(proc, req)
+	}
+	if err == nil {
 		defer f.watchProc(proc)
 	}
 	if err != nil {

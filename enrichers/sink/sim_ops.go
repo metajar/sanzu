@@ -136,6 +136,12 @@ func (f *fakeCH) sending(proc int, req InsertRequest) {
 		if saw, ok := f.sawHigh[lookKey{proc, req.Partition, req.Rows[0].Offset}]; ok {
 			f.claimSaw[req.QueryID] = saw
 		}
+		if high := f.ownAbove(proc, req, t); high > 0 {
+			if f.claimOwn == nil {
+				f.claimOwn = map[string]uint32{}
+			}
+			f.claimOwn[req.QueryID] = high
+		}
 	}
 }
 
@@ -213,10 +219,13 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32, queryID stri
 		}
 		f.truth.holeFiled[would]++
 	}
-	evidence = evidence || hole > unit
+	own := f.claimOwn[queryID] // R5: the process had OK for this unit or a higher one before its lookup
+	evidence = evidence || hole > unit || own >= unit && own > 0
 	f.truth.reused[k] = f.truth.reused[k] || evidence
 	rule := ""
-	if hole > unit {
+	if own >= unit && own > 0 {
+		f.truth.shown = append(f.truth.shown, fmt.Sprintf("R5: %s used again although this process had OK for unit %d", k.token, own))
+	} else if hole > unit {
 		f.truth.shown = append(f.truth.shown, fmt.Sprintf("R3: %s used again although raw showed unit %d above it", k.token, hole))
 	} else if evidence {
 		f.truth.shown = append(f.truth.shown, fmt.Sprintf("R4: %s used again although the INSERT log showed it used and its rows are gone", k.token))

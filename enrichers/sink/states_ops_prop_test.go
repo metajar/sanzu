@@ -1714,3 +1714,38 @@ func TestRebuildBeforeTheRepairIsReported(t *testing.T) {
 		}
 	}
 }
+
+// R5 as evidence: a process that takes a unit at or below one it got OK for is in violation, whatever the log says and
+// whatever became of the rows; a new process, or one that never got the OK, is judged by the log.
+func TestReuseBelowOwnOKIsAViolation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		proc int
+		err  error
+		unit uint32
+		want bool
+	}{
+		{"own OK for u2, u1 taken", 1, nil, 1, true},
+		{"own OK for u2, u2 taken again with other rows", 1, nil, 2, true},
+		{"a new process", 2, nil, 1, false},
+		{"the outcome was unknown", 1, context.DeadlineExceeded, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+			f.useStates(1, 1000, time.Hour, 0)
+			f.truth.commit(bkey{0, 20260101, "t1"}, 0, 5, 1)
+			f.truth.commit(bkey{0, 20260101, "t2"}, 0, 5, 2) // both units used, rows and log lost
+			f.outcome(1, InsertRequest{Partition: 0, Day: 20260101, Token: "t2", Gen: 5, Unit: 2, Rows: []*Row{{Partition: 0, Offset: 3}}}, tc.err)
+			clock.Add(time.Minute)
+			q := LookupQuery{Day: 20260101, Partition: 0, Offsets: []int64{7}}
+			f.looking(tc.proc, q)
+			k := bkey{0, 20260101, fmt.Sprintf("t%d", tc.unit)}
+			f.sending(tc.proc, InsertRequest{Partition: 0, Day: 20260101, Token: k.token, Gen: 5, Unit: tc.unit, QueryID: "q", Rows: []*Row{{Partition: 0, Offset: 7}}})
+			f.noteUse(k, 0, 5, tc.unit, "q")
+			if got := len(f.truth.shown) > 0; got != tc.want {
+				t.Errorf("violation=%v, want %v (shown %v, rules %v)", got, tc.want, f.truth.shown, f.truth.rules)
+			}
+		})
+	}
+}

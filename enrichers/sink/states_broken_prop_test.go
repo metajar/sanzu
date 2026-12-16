@@ -33,6 +33,8 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 		{"R4 no high-water mark", Variant{NoHighWater: true}, false, false, 3},
 		{"R1 heal of older generations", Variant{HealOldGen: true}, false, false, 3},
 		{"R2 a silent shard holds nothing", Variant{SilentIsEmpty: true}, false, false, 3},
+		{"R5 the own units alone", Variant{NoOwnUnits: true}, false, false, 3},
+		{"R4 the INSERT history alone", Variant{NoUnitHistory: true}, false, false, 3},
 		{"R3 smallest unused index", Variant{SmallestUnused: true}, false, false, 3},
 		{"age is evidence again (Keeper outage)", Variant{AgeIsEvidence: true}, false, false, 3},
 		{"a row in an uncommitted part only counts as not stored", Variant{OpenIsAbsent: true}, false, false, 3},

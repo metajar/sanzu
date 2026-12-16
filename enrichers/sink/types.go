@@ -61,6 +61,8 @@ type Variant struct {
 	SilentIsEmpty    bool // R2: a shard none of whose replicas answers holds nothing
 	SmallestUnused   bool // R3: fill a hole in the units
 	NoHighWater      bool // R4: ignore the units that INSERTs used
+	NoOwnUnits       bool // R5 alone: forget the units this process got OK for
+	NoUnitHistory    bool // R4 alone: ignore the units that the INSERT history shows
 	HealOldGen       bool // R1: heal INSERTs of older generations
 	NoHeal           bool // never heal (or count) the rollups of stored parts this process did not send
 	AgeIsEvidence    bool // a part older than ConfirmAge counts as committed (before 5f59b28)
