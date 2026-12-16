@@ -31,7 +31,9 @@ the table name and `toStartOfMinute` -> `toStartOfFiveMinute` / `toStartOfHour`;
 4. Close the gap: buckets newer than the backup are missing (or partial) in the restored rollups. Rebuild whole hours, from the hour of
    the backup up to the hour of now, of `flows_5m` and `flows_1h` from raw, on one replica per shard after `SYSTEM SYNC REPLICA sanzu.flows_local`
    (the documented block: it deletes the range first, so it cannot double count).
-5. Scale Connect back up, wait for the backlog (lag <= `--lag-ok`), then audit.
+5. Raise the generation (`clickhouse/raise_generation.sh --helm`, then `--check`), with Connect still at 0. If either fails, or anything after
+   the TRUNCATE did, Connect stays at 0 and the drill says what is missing. Added after the run below: **no run has done this step yet**.
+6. Scale Connect back up. It inserts nothing until 15 minutes after the raise. Wait for the backlog (lag <= `--lag-ok`), then audit.
 
 The audit (also what the dry-run runs on the live system): rollups = raw for every complete bucket of both rollups on every replica
 (cells compared are printed); after a drill also "buckets complete at the backup hold what they held before the TRUNCATE";
@@ -97,10 +99,11 @@ consumer group is left alone. Scaling Connect to 0 first is needed for the rebui
   A lookup against an *empty* raw table has no hits at all and inserts the rows plainly.
 
 **Whole-cluster rebuild (raw lost).** Then Connect's committed offsets are *ahead* of the stored data: Kafka offsets up to the committed one are acknowledged but no longer in ClickHouse.
-Connect will not re-read them by itself. The consumer group must be reset to an offset (or time) inside `flows-raw`'s retention (here
-`retention.ms` 172800000 = 48 h, `kubectl -n sanzu get kafkatopic flows-raw`), with every Connect pod stopped
-(`kafka-consumer-groups.sh --reset-offsets ... --execute` refuses an active group). On replay the sink's lookup finds no stored rows for those offsets, so each is inserted once,
-under the same dedup tokens as before. What the retention no longer holds cannot be replayed: for such an interval only the rollups from the backup exist. Two cautions,
+Connect will not re-read them by itself. With every Connect pod stopped: raise the generation (`clickhouse/raise_generation.sh`), then set the consumer
+group back with `clickhouse/replay_offsets.sh --from '<first lost hour>'`: first without `--apply` to see the plan, then with it. It reaches back as far as
+`flows-raw`'s retention (48 h by default). Do not reset by hand with `kafka-consumer-groups.sh --reset-offsets --to-datetime`: that also moves a partition that
+lags forward, over records nobody has read. The steps are in the [runbook](../operations-runbook.md), "Deleting raw rows and replaying them". On replay the sink's
+lookup finds no stored rows for those offsets, so each is inserted once, under new dedup tokens (they carry the generation). What the retention no longer holds cannot be replayed: for such an interval only the rollups from the backup exist. Two cautions,
 reasoned from the documents and **not tested here**:
 
 - Rollup double count: a replay re-inserts raw, and the materialized views push the rows into the rollups again. Rollups restored from a backup that already contain those
