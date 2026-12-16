@@ -18,6 +18,7 @@ COUNTER = "sanzu_sink_rollups_unverified_total"
 COUNTERS = (COUNTER, "sanzu_sink_rollups_unchecked_total")  # the second from the sink that checks its own parts on
 UNCHECKED = "the server logs do not say whether the rollup tables hold the same rows as raw"
 NOT_READ = "reason not read"
+TOO_MANY = "the rollups of own INSERTs were not compared with raw"  # one line for many INSERTs, without tokens or hours
 MARGIN_S = 10  # for a scrape or an evaluation that runs late
 
 
@@ -77,7 +78,7 @@ def counter_of(line):
     line that counts, whatever the message says."""
     if "rollups may be short" in line or " verify_rollups=--from" in line:
         return COUNTER
-    return COUNTERS[1] if UNCHECKED in line or " compare=--from" in line else None
+    return COUNTERS[1] if UNCHECKED in line or " compare=--from" in line or TOO_MANY in line else None
 
 
 def counted(texts, increases, source="connect"):
@@ -90,6 +91,10 @@ def counted(texts, increases, source="connect"):
             t = c and stamp(l)
             if t and (by, l) not in seen:
                 seen.add((by, l))
+                if TOO_MANY in l:
+                    out += [{"at": t, "by": by, "counter": c, "n": 1, "token": None, "reason": "too many wait for the server logs"}
+                            for _ in range(int(field(l, "inserts") or 1))]
+                    continue
                 out.append({"at": t, "by": by, "counter": c, "n": 1, "token": field(l, "token"),
                             "reason": field(l, "reason" if c == COUNTER else "why") or NOT_READ})
     free = list(out)

@@ -53,6 +53,10 @@ each record's partition and offset, and compared with the stored IDs, ID by ID. 
                 INSERTs wait in their Keeper commit (failpoint rmt_delay_commit_part). Such an INSERT leaves an Active
                 part on one replica that Keeper does not list; ClickHouse detaches it after Keeper is back. Its rows must be
                 stored again, not acknowledged on the strength of that part. Only when FAULTS names it
+  empty-server  (one shard) clickhouse-02 is killed and comes back with empty volumes while Keeper still lists it. The
+                operator's way out with the shipped scripts: raise_generation.sh --dropped-replica must refuse (5) and print one
+                SYSTEM DROP REPLICA per missing table; those are run, then rebuild_tables.sh and a raise without the flag.
+                Everything was on both servers before the kill, so nothing may be lost. Only when FAULTS names it
   shard-down    (SANZU_SHARDS=2 only, else skipped) both replicas of shard 2 stopped for SHARD_DOWN_S while records
                 for both shards are produced: shard 2's records hold with no timeout, shard 1 goes on
 
@@ -142,9 +146,9 @@ EO_FAULTS = ["lost-reply", "keeper-unknown", "mv-fail-transient", "mv-fail-data"
              "zombie-late", "replica-down-wait", "replica-down-timeout", "group-reset", "replay-late",
              "data-error-bisect", "dlq-replay-twice",
              # new ones at the end: a fault's position is in its exporters' addresses
-             "raise-forgotten", "delete-and-replay", "shard-down", "mv-fail-handover", "keeper-outage"]
+             "raise-forgotten", "delete-and-replay", "shard-down", "mv-fail-handover", "keeper-outage", "empty-server"]
 ALL_FAULTS = T2_FAULTS + EO_FAULTS
-ON_REQUEST = ("keeper-outage",)  # run only when FAULTS names them: about 25 minutes each
+ON_REQUEST = ("keeper-outage", "empty-server")  # run only when FAULTS names them; the second destroys the volumes of a server
 # at-least-once is the control: accuracy-guard's faults only
 FAULTS = os.environ.get("FAULTS", " ".join(T2_FAULTS if MODE == "at-least-once" else [f for f in ALL_FAULTS if f not in ON_REQUEST])).split()
 DIRECT = ("retry-block", "retry-block-restart")  # INSERTs sent by the test, not through Connect
@@ -2664,6 +2668,114 @@ def verify_rollups(hour, start=None):
     return out, ["delete-and-replay: verify_rollups.sh exit %d (%s): %s" % (p.returncode, what, out)]
 
 
+EMPTY_SERVER = "clickhouse-02"
+REBUILD = os.path.join(ROOT, "clickhouse", "rebuild_tables.sh")
+SEVEN = tuple("%s_local" % t for t in DEDUP_TABLES) + ("sink_generation",)  # the replicated tables the scripts speak of
+
+
+def drop_commands(text):
+    """[(server to run it on, replica name, table)] of the SYSTEM DROP REPLICA lines that raise_generation.sh prints."""
+    return re.findall(r"^\s*on (\S+): SYSTEM DROP REPLICA '([^']+)' FROM TABLE sanzu\.(\w+)\s*$", text, re.M)
+
+
+def judge_drop_commands(got, shard):
+    """Problems: exactly one command per table of SEVEN, under the name the table has in Keeper, not on the empty server."""
+    want = {t: "%s-%s" % (shard, EMPTY_SERVER) if t == "sink_generation" else EMPTY_SERVER for t in SEVEN}
+    bad = ["%d commands for %s, want 1" % (n, t) for t in sorted(set(want) | {t for _, _, t in got})
+           for n in [sum(x[2] == t for x in got)] if n != (t in want)]
+    return bad + ["wrong command: on %s, '%s', %s" % x for x in got if x[0] == EMPTY_SERVER or want.get(x[2], x[1]) != x[1]]
+
+
+def fault_empty_server(ds, info):
+    """clickhouse-02 comes back EMPTY while Keeper still lists it. The generators rest and both servers are in step when it is
+    killed, so no row was only there: every later loss is the procedure's or the sink's. (The loss of an only copy is
+    another case and not tested here.) It is started empty BEFORE any DROP REPLICA."""
+    if SHARDS != 1:
+        raise Fail("empty-server is written for one shard")
+    bad = info.setdefault("violations", [])
+    note = info["window"] = {}
+    third = [range(k * ds.n // 3, (k + 1) * ds.n // 3) for k in range(3)]
+
+    def script(want, *args):
+        p = operator_call([args[0], "--docker", "--project", prefix()] + list(args[1:]), 600)
+        said = (p.stdout + p.stderr).strip()
+        log("empty-server: %s: exit %d" % (" ".join((os.path.basename(args[0]),) + args[1:]), p.returncode))
+        if p.returncode != want:
+            raise Fail("empty-server: %s: exit %d, want %d: %s" % (" ".join(args), p.returncode, want, said[-900:]))
+        return said
+
+    def tables():
+        return {x[0] for x in rows("SELECT name FROM remote('%s', system.tables) WHERE database = 'sanzu'" % EMPTY_SERVER)}
+    stopped = stop_generators()
+    try:
+        wait_lag_low(1)
+        start_backlog(ds, produce=lambda: ds.produce(third[0]))
+        drain(ds)
+        settle()
+        sync_replicas()
+        info["stored_at_fault"] = ds.stored()
+        shard = ch("SELECT getMacro('shard')").strip()
+        before = int(ch("SELECT count() FROM sanzu.flows_local"))
+        cid = container(EMPTY_SERVER)
+        run(["docker", "kill", cid])
+        run(["docker", "rm", "-f", cid])
+        run(["docker", "volume", "rm"] + ["%s_%s-%s" % (prefix(), EMPTY_SERVER, v) for v in ("data", "cold")])
+        run(COMPOSE + ["up", "-d", "--no-deps", "--no-build", EMPTY_SERVER], timeout=180)
+        wait_healthy(EMPTY_SERVER)
+        left = sorted(tables() & set(SEVEN))
+        if left:
+            raise Fail("empty-server: %s is not empty: %s" % (EMPTY_SERVER, left))
+        # what the sink does meanwhile is recorded, not judged: the rows are judged at the end
+        if stopped:
+            run(["docker", "start"] + stopped)
+        ds.produce(third[1])
+        seen, t0 = {}, time.time()
+        while time.time() - t0 < 60:
+            for _, (reason, sec) in (blocked_now() or {}).items():
+                seen[reason] = max(sec, seen.get(reason, 0))
+            time.sleep(5)
+        note.update(blocked_max_s_by_reason=seen, stored_while_it_was_empty=ds.stored() - info["stored_at_fault"])
+        stop_connect()
+        wait("INSERTs by sanzu_ingest still running", lambda: not ingest_inserts(), 120, every=2)
+
+        flag = ("--check", "--dropped-replica", EMPTY_SERVER)
+        script(5, RAISE, "--check")  # without the flag: a server lacks the table
+        got = drop_commands(script(5, RAISE, *flag))
+        note["drop_commands"] = ["on %s: '%s' %s" % x for x in got]
+        wrong = judge_drop_commands(got, shard)
+        if wrong:
+            raise Fail("empty-server: raise_generation.sh printed other commands than one per missing table: %s; it printed %s" % (
+                wrong, note["drop_commands"]))
+        for server, name, table in got:
+            system_on(server, "SYSTEM DROP REPLICA '%s' FROM TABLE sanzu.%s" % (name, table))
+        said = script(5, RAISE, *flag)  # still refused: the server answers and lacks the tables
+        if drop_commands(said) or "no longer lists it" not in said:
+            bad.append("empty-server: after the commands raise_generation.sh does not say that Keeper no longer lists it: %s" % said[-600:])
+        script(0, REBUILD, "--server", EMPTY_SERVER)
+        missing = sorted(set(SEVEN) - tables())
+        if missing:
+            raise Fail("empty-server: rebuild_tables.sh ended with 0, but %s lacks %s" % (EMPTY_SERVER, missing))
+        sync_replicas()
+        here, there = (int(rows("SELECT count() FROM remote('%s', sanzu.flows_local)" % r)[0][0]) for r in REPLICAS)
+        note.update(raw_rows_before=before, raw_rows_after_the_rebuild=there)
+        if here != there or here < before:
+            bad.append("empty-server: raw rows: %d before the kill, after the rebuild %d on %s and %d on %s" % (
+                before, here, REPLICAS[0], there, REPLICAS[1]))
+        note["raised_to"] = raise_generation("insert_faults empty-server: %s rebuilt" % EMPTY_SERVER)
+        script(0, RAISE, "--check")
+        ds.produce(third[2])
+        ensure_connect_default()
+    finally:
+        if stopped:
+            run(["docker", "start"] + stopped)
+
+    def compared():
+        said, problems = verify_rollups(HOUR)
+        note["verify_rollups"] = said
+        return [x.replace("delete-and-replay: ", "empty-server: ") for x in problems]
+    info["after_drain"] = compared
+
+
 REPLAY = os.path.join(ROOT, "clickhouse", "replay_offsets.sh")  # sets the group back for a replay
 LAGGING = 5  # delete-and-replay: the partition of flows-raw that lags
 
@@ -3549,6 +3661,9 @@ def hit_line(fault, ds, info, note):
             "partition)" % (len(w.get("replayed_from") or ()), w.get("lagging_partition"), get("unread_in_it"),
                             json.dumps(w.get("blocked_max_s_by_reason")), control.get("lost"),
                             control.get("lost_of_the_deleted_hour"), control.get("lost_of_the_lagging_partition"))
+    if fault == "empty-server":
+        return len(w.get("drop_commands") or ()) > 0, "%s came back empty, %d tables still listed by Keeper, %s rows fetched again" % (
+            EMPTY_SERVER, len(w.get("drop_commands") or ()), w.get("raw_rows_after_the_rebuild"))
     if fault == "shard-down":
         return get("partitions_with_shard_2_records") > 0, "%d partitions had records for the stopped shard, %s at the " \
             "stop, down %d s, held: %s" % (get("partitions_with_shard_2_records"), at, get("down_for_s"),
@@ -3747,7 +3862,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
     t0 = time.time()
     since_ch_crash = round(t0 - CH_CRASHED_AT) if CH_CRASHED_AT else None
     n = (int(os.environ.get("CATCHUP_RECORDS", "900000")) if fault == "catch-up"
-         else 24000 if fault in ("raise-forgotten", "shard-down")
+         else 24000 if fault in ("raise-forgotten", "shard-down", "empty-server")
          else 20000 if fault in RB else 10000 if fault in BAD_FAULTS else 200 if fault == "midnight-alt"
          # exactly-once drains ~10k rows/s: a kill at 15 % stored needs a backlog long enough to hit an INSERT; ch-kill's
          # three kills did not fit into 600k (the first or second one missed in 3 of 7 attempts up to 2026-12-15)
@@ -3816,7 +3931,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
                  "dlq-replay-twice": lambda: fault_dlq_replay_twice(ds, info),
                  "raise-forgotten": lambda: fault_raise_forgotten(ds, info),
                  "delete-and-replay": lambda: fault_delete_and_replay(ds, info),
-                 "shard-down": lambda: fault_shard_down(ds, info)}[fault]()
+                 "shard-down": lambda: fault_shard_down(ds, info),
+                 "empty-server": lambda: fault_empty_server(ds, info)}[fault]()
         except Miss as e:  # judged as usual (drain, count); re-armed by main
             missed, miss_load = str(e), host_load()
         except (Fail, OSError, subprocess.TimeoutExpired) as e:
@@ -4703,6 +4819,7 @@ def attribute(ds, stored, info):
     return out
 
 
+OFFSETS_MUST_BE_READ = ("keeper-outage", "empty-server", "shard-down")
 COMMITTED_BUT_ABSENT = """
 SELECT kafka_partition, sum(n), groupArray((a, n)) FROM
 (SELECT kafka_partition, lagInFrame(o, 1, f - 1) OVER (PARTITION BY kafka_partition ORDER BY o ROWS BETWEEN UNBOUNDED PRECEDING
@@ -4750,8 +4867,8 @@ def judge_committed(fault, before, dead):
     if why:
         note["not_decidable"] = why
         log("%s: committed offsets against raw: NOT DECIDABLE: %s" % (fault, why))
-        # this fault exists for this check, so it does not pass without it
-        return note, ["%s: committed offsets against raw: not decidable: %s" % (fault, why)] if fault == "keeper-outage" else []
+        # these faults exist for this check, so they do not pass without it
+        return note, ["%s: committed offsets against raw: not decidable: %s" % (fault, why)] if fault in OFFSETS_MUST_BE_READ else []
     n = sum(v[0] for v in note["absent"].values())
     note["checked"] = sum(max(0, after[p] - before[p]) for p in after)
     said = "%d of %d rows committed to Kafka during the fault are not in raw, %d were dead-lettered" % (n, note["checked"], dead)

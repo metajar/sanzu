@@ -211,6 +211,16 @@ for w, want in (({"raw_parts_not_in_keeper": 0, "rollup_parts_not_in_keeper": 3,
     got = f.hit_line("keeper-outage", ds1, {"window": w, "stored_at_fault": 600}, {})
     check(got[0] is want, "hit_line keeper-outage %r: %r" % (w, got))
 
+# empty-server: the commands that raise_generation.sh prints (the format of clickhouse/operator_lib.sh)
+said = "raise_generation: ERROR: clickhouse-02 answers, but lacks these tables:\n" + "\n".join(
+    "  on clickhouse-01: SYSTEM DROP REPLICA '%s' FROM TABLE sanzu.%s" % ("01-clickhouse-02" if t == "sink_generation" else "clickhouse-02", t)
+    for t in f.SEVEN) + "\nRun each command on the server named"
+got = f.drop_commands(said)
+check(len(got) == 7 and f.judge_drop_commands(got, "01") == [], "drop_commands: %r" % got)
+for wrong in (got[:-1], got + got[:1], got + [("clickhouse-01", "clickhouse-02", "schema_migrations")], [("clickhouse-02",) + got[0][1:]] + got[1:],
+              got[:-1] + [("clickhouse-01", "clickhouse-02", "sink_generation")]):
+    check(len(f.judge_drop_commands(wrong, "01")) == 1, "judge_drop_commands accepts %r" % (wrong,))
+check("empty-server" not in f.FAULTS and "empty-server" in f.ALL_FAULTS, "empty-server is not in the default matrix")
 check("keeper-outage" not in f.FAULTS and "keeper-outage" in f.ALL_FAULTS, "keeper-outage is not in the default matrix")
 line = ('level=warning msg="rows found stored that this process did not send; their rollups may be short and could not be healed" '
         'reason=window_short detail="x=1 rows=9" partition=%d day=20261216 part=p rows=%d token="flows-raw:3:d20261216:g0:u7:s1of1"')

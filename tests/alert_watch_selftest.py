@@ -56,6 +56,9 @@ t = got[4]["at"]
 check(t, 1797415205.5, "stamp")
 check([c["token"] for c in a.counted([("connect", lines[4])], [(t + 1, "connect", a.COUNTER, 2.0)])][1:], [None], "a count that no line explains")
 check(a.unchecked_reasons(a.counted([], [(t, "connect", a.COUNTERS[1], 3.0)])), {a.NOT_READ: 3}, "unchecked without a line")
+many = a.counted([("connect", W % (5, a.TOO_MANY + ": too many wait for the server logs inserts=3"))], [(t, "connect", a.COUNTERS[1], 3.0)])
+check(a.unchecked_reasons(many), {"too many wait for the server logs": 3}, "one line for many INSERTs")
+check(a.counted([("connect", W % (5, "stopping: the rollups of the newest own INSERTs were not compared with raw inserts=3"))], []), [], "a stop does not count")
 check(a.summary([{"alerts": [], "counts": [count(1, "j")]}])[:2], [a.ALERT + " not seen live",
       "rollups_unverified: 1 (1 of them by a second Connect, which Prometheus does not scrape here)"], "summary")
 
