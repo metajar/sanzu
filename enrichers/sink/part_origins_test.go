@@ -1,6 +1,7 @@
 package sink
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -42,13 +43,14 @@ type partLogCH struct {
 	hosts     []string // nil: PartOrigins gets no shard hosts
 	queries   []string
 
-	since        time.Duration    // elapsed since the sink first saw the parts, as the heal passes it
-	youngAge     map[string]int64 // when set: young = the records younger (seconds) than the period the query asks for
-	eventAge     map[string]int64 // part name -> age of its part_log events (s); older than the query's window: not returned
-	blocksOldest int64            // age of the oldest legacy /blocks record; the query must not let it vouch for coverage
-	edgeAge      int64            // age (s) of the count window's oldest kept record (0: fewer records than the window: -1)
-	why          string           // the last run's incomplete reason
-	noToken      map[string]bool  // query ids query_log has no row for
+	since        time.Duration     // elapsed since the sink first saw the parts, as the heal passes it
+	youngAge     map[string]int64  // when set: young = the records younger (seconds) than the period the query asks for
+	eventAge     map[string]int64  // part name -> age of its part_log events (s); older than the query's window: not returned
+	blocksOldest int64             // age of the oldest legacy /blocks record; the query must not let it vouch for coverage
+	edgeAge      int64             // age (s) of the count window's oldest kept record (0: fewer records than the window: -1)
+	why          string            // the last run's incomplete reason
+	noToken      map[string]bool   // query ids query_log has no row for
+	tokenOf      map[string]string // the token of a query id (default: one made of the id)
 
 	unlogged []string // the last run: young parts of one INSERT without a creating event
 
@@ -72,7 +74,8 @@ func shows(q string, err any) bool {
 	return n == 0 || !strings.Contains(q, "error = 0")
 }
 
-func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
+// ask: the answer of the real PartOrigins.
+func (f *partLogCH) ask(t *testing.T, names []string) ([]PartOrigin, string) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -144,7 +147,7 @@ func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
 		case strings.Contains(q, "system.query_log") && strings.Contains(q, "initial_query_id"):
 			for _, e := range f.events {
 				if id, _ := e["query_id"].(string); id != "" && e["event_type"] == "NewPart" && !f.noToken[id] {
-					write(map[string]string{"query_id": id, "initial_query_id": id, "tok": "flows-raw:3:" + id + ":1:s1"})
+					write(map[string]string{"query_id": id, "initial_query_id": id, "tok": cmp.Or(f.tokenOf[id], "flows-raw:3:"+id+":1:s1")})
 				}
 			}
 		}
@@ -155,6 +158,15 @@ func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
 		t.Fatal(err)
 	}
 	o, why, err := b.PartOrigins(context.Background(), 20261210, names, f.hosts, f.since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o, why
+}
+
+func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
+	t.Helper()
+	o, why := f.ask(t, names)
 	f.why = why
 	complete := why == ""
 	f.unlogged = nil
@@ -166,9 +178,6 @@ func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
 		}
 		return x.Unlogged != ""
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	return o, complete
 }
 
