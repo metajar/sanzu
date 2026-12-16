@@ -604,6 +604,74 @@ def d_lock_refuses_second_run(env):
 
 
 # ----------------------------------------------------------------------------------------------------------
+# restore_drill.py: the raise before Connect starts. These tests never call main(): no cluster is contacted.
+# ----------------------------------------------------------------------------------------------------------
+class Done:
+    def __init__(self, rc, out="", err=""):
+        self.returncode, self.stdout, self.stderr = rc, out, err
+
+
+def restore_drill_obj(env):
+    rdl = env.mod("restore_drill")
+    a = rdl.chaos.build_parser(positional=False).parse_args([])
+    for k, v in dict(release="sanzu", chi="", secret="", scripts_dir="/x", dry_run=False, connect_deploy="sanzu-connect").items():
+        setattr(a, k, v)
+    d = rdl.Drill(a)
+    calls = []
+    d.cl.k = lambda *args, **kw: calls.append(args) or ""
+    d.connect_replicas, d.scaled_down, d.hold_connect = 2, True, False
+    return rdl, d, calls
+
+
+@test
+def r_failed_raise_keeps_connect_at_0(env):
+    rdl, d, calls = restore_drill_obj(env)
+    try:
+        d.raise_generation(run=lambda *a, **k: Done(6, "", "a replica does not show it"))
+    except rdl.RunError:
+        pass
+    else:
+        raise AssertionError("a failed raise did not stop the drill")
+    d.resume_connect()          # what main()'s finally does on every path
+    ok(not any("scale" in c for c in calls), f"Connect was started: {calls}")
+    ok(d.scaled_down, "still scaled down")
+
+
+@test
+def r_failed_check_keeps_connect_at_0(env):
+    rdl, d, calls = restore_drill_obj(env)
+    seq = [Done(0, "1797380000\n"), Done(5, "", "replicas differ")]
+    try:
+        d.raise_generation(run=lambda *a, **k: seq.pop(0))
+    except rdl.RunError:
+        pass
+    d.resume_connect()
+    ok(not any("scale" in c for c in calls), calls)
+
+
+@test
+def r_raise_then_connect_starts(env):
+    rdl, d, calls = restore_drill_obj(env)
+    seq = [Done(0, "1797380000\n"), Done(0)]
+    argv = []
+    d.raise_generation(run=lambda *a, **k: argv.append(a[0]) or seq.pop(0))
+    eq(d.info["raised_generation"], 1797380000)
+    ok("--reason" in argv[0] and "rollup restore drill" in argv[0] and "--wait-minutes" not in argv[0],
+       f"default wait, reason given: {argv[0]}")
+    ok("--check" in argv[1])
+    d.resume_connect()
+    ok(any("scale" in c for c in calls) and not d.scaled_down, calls)
+
+
+@test
+def r_real_drill_refuses_without_the_script(env):
+    rdl, d, calls = restore_drill_obj(env)
+    ok(rdl.refusal(d.a, "/nonexistent/raise_generation.sh"), "the real drill must refuse")
+    d.a.dry_run = True
+    eq(rdl.refusal(d.a, "/nonexistent/raise_generation.sh"), None, "the dry run goes on")
+
+
+# ----------------------------------------------------------------------------------------------------------
 # rule removed -> test fails
 
 # ----------------------------------------------------------------------------------------------------------
@@ -663,6 +731,14 @@ mutant("the reset may move a partition forward", "replay_drill",
 mutant("the replay drill ignores the lock", "replay_drill",
        [("        lock.acquire()\n    except (keeper_hit.LockBusy, chaos.RunError) as e:", "        pass\n    except (keeper_hit.LockBusy, chaos.RunError) as e:")],
        ["d_lock_refuses_second_run"])
+
+
+mutant("Connect starts after a failed raise", "restore_drill",
+       [("self.hold_connect = True\n        t = now()", "self.hold_connect = False\n        t = now()")],
+       ["r_failed_raise_keeps_connect_at_0", "r_failed_check_keeps_connect_at_0"])
+mutant("the real restore drill starts without raise_generation.sh", "restore_drill",
+       [("if not a.dry_run and not os.access(script, os.X_OK):", "if False:")],
+       ["r_real_drill_refuses_without_the_script"])
 
 
 # ----------------------------------------------------------------------------------------------------------
