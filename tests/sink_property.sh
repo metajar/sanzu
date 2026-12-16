@@ -2,21 +2,22 @@
 # The exactly-once sink's property tests at full size, without the 4 min budget that keeps
 # make test-enrichers inside go test's default timeout: the core simulation (enrichers/sink) and
 # both engine adapters (build/connect, build/bento), under -race, in the pinned Go image.
-# SINK_SEEDS overrides every test's seed count; SINK_STATES_SEEDS (default 3000) the states sweep's. The states sweep
+# SINK_CPUS limits the cores. SINK_SEEDS overrides the sweeps' seed count; SINK_STATES_SEEDS (default 3000) the states sweep's. The states sweep
 # runs under -race at that size, its required-states check applies to every run of 150 seeds or more, and its broken
 # variants (TestStatesBrokenVariantsFail) run too. Takes ~30-60 min.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 img=$(sed -n 's/^FROM \(golang:[^ ]*\) AS deps$/\1/p' "$root/enrichers/build/Dockerfile")
 [ -n "$img" ] || { echo "sink_property: FAIL: no Go image in enrichers/build/Dockerfile" >&2; exit 1; }
-docker run --rm -v "$root:/repo:ro" -v sanzu-go-cache:/cache \
+docker run --rm ${SINK_CPUS:+--cpus="$SINK_CPUS" -e GOMAXPROCS="$SINK_CPUS"} -v "$root:/repo:ro" -v sanzu-go-cache:/cache \
   -e GOMODCACHE=/cache/mod -e GOCACHE=/cache/build -e GOTOOLCHAIN=local -e GOFLAGS=-buildvcs=false \
   -e SINK_BUDGET=0 -e SINK_SEEDS="${SINK_SEEDS:-}" -e SANZU_PROP_ITER="${SINK_STATES_SEEDS:-3000}" -e SINK_FULL_UNDER_RACE=1 \
   "$img" sh -euc '
     # The broken variants first: a sweep that does not see a broken sink proves nothing with 0 failures.
     cd /repo/enrichers/sink
     rc=0
-    SANZU_MEASURE_VARIANTS=1 go test -race -count=1 -timeout 180m -v -run "BrokenVariantsFail" . > /tmp/outv 2>&1 || rc=$?
+    # without -race and at their own seed counts: this step counts catches, the sweeps below look for races
+    SINK_SEEDS= SANZU_MEASURE_VARIANTS=1 go test -count=1 -timeout 180m -v -run "BrokenVariantsFail" . > /tmp/outv 2>&1 || rc=$?
     grep -E "^(--- |ok|FAIL|PASS|panic)|caught by|seeds sent" /tmp/outv || true
     [ "$rc" -eq 0 ] && grep -q "^--- PASS: TestStatesBrokenVariantsFail" /tmp/outv || { tail -40 /tmp/outv; echo "sink_property: FAIL: a broken variant is not caught often enough; no sweep was run" >&2; exit 1; }
     for m in sink build/connect build/bento; do
