@@ -250,11 +250,15 @@ func (s *Sink) addProven(ci claimInfo, parts []string) {
 }
 
 // unitOK records that an INSERT of this process at index i of generation gen returned OK: the index is used.
+// It never goes back: a late OK of an older generation (a heal that overlaps a raise) says nothing about the newer one.
 func (s *Sink) unitOK(ci claimInfo, gen uint32, i int) {
 	cs := s.cell(cellKey{ci.partition, ci.day, ci.shard})
 	s.cmu.Lock()
 	defer s.cmu.Unlock()
-	if cs.okGen != gen {
+	if gen < cs.okGen {
+		return
+	}
+	if gen > cs.okGen {
 		cs.okGen, cs.okNext = gen, 0
 	}
 	cs.okNext = max(cs.okNext, i+1)

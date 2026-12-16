@@ -555,6 +555,9 @@ func (s *Sink) sendIdentical(ctx context.Context, ci claimInfo, req InsertReques
 		s.cfg.Metrics.InsertRows(len(req.Rows))
 		if err == nil {
 			s.noteOwn(ci, req, start)
+			if req.Unit > 0 {
+				s.unitOK(ci, req.Gen, int(req.Unit)-1) // R5: here, so that no send path, a heal's either, can forget it
+			}
 			return sendOK, nil // an OK is no progress either (it may have been deduplicated): see withRetry
 		}
 		if ctx.Err() != nil {
@@ -1030,9 +1033,6 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		}
 		switch out {
 		case sendOK:
-			if unit {
-				s.unitOK(ci, gen, idx)
-			}
 			ok.n, ok.gen = len(rem), gen
 			needKeeper = false
 			holdSince, holdB = time.Time{}, s.cfg.BackoffInitial
