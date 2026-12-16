@@ -205,9 +205,8 @@ records, which are re-produced with new offsets and so stored again.
 1. **Blocks.** The Kafka input cuts each partition into blocks of consecutive records (`blocks.count`, default 1000, or `blocks.period`,
    default 5 s) and the `sanzu_block` processor stamps each block with a per-partition sequence number. The output writes a partition's blocks
    strictly in order: block *n* starts only after block *n-1* resolved.
-2. **Claims.** A block is cut into claims: runs of consecutive rows of one day, at most `sink.maxRows` (50,000). One claim is one INSERT is
-   one part. (Records of different days interleaved in one partition cost one INSERT per run; production traffic interleaves days only
-   around midnight and collector clock skew.)
+2. **Claims.** A block is cut into claims: the rows of one partition and one day (not necessarily consecutive), at most `sink.maxRows` (50,000). One claim is one INSERT is
+   one part. (Records of different days interleaved in one partition, around midnight and with collector clock skew, make one claim per day and shard, not one per run of a day: a unit token names the claim's index in its cell, not a first offset, so the rows need not be consecutive. Read in `enrichers/sink/claims.go` (`cutClaims`) since commit d254994; the burst of INSERTs the earlier sink made there is gone. Not measured since: no INSERT count for the current code.)
 3. **Look up, then insert.** Before inserting, the sink asks ClickHouse which of the claim's (partition, offset) pairs are already stored, and
    which units its cell holds, through the `prov_units` projection (a bitmap of stored offsets per day, partition, 1024-offset bucket and
    `sanzu_unit`; [schema](schema.md)). It sends only the rest, with
