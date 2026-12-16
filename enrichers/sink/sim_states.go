@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"slices"
+	"sync/atomic"
 	"time"
 )
 
@@ -156,6 +157,8 @@ func (f *fakeCH) newLife(k bkey) {
 	if !committed {
 		return
 	}
+	f.recordGoneResends++
+	SimRecordGoneResend.Add(1)
 	for j := 1; j <= f.cfg.rollups; j++ {
 		delete(f.states.pushed, pushKey{j, k})
 	}
@@ -297,3 +300,7 @@ func (f *fakeCH) noteLostRaw(before []bkey, shard int) {
 		f.truth.silentLostAt[c] = now
 	}
 }
+
+// SimRecordGoneResend counts the INSERTs that arrive under a token whose raw record is gone while a committed part holds
+// it: a re-send that a deduplication record no longer covers (the count window, a lost record). A sweep must reach it.
+var SimRecordGoneResend atomic.Int64

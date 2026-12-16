@@ -250,11 +250,15 @@ func (s *Sink) addProven(ci claimInfo, parts []string) {
 }
 
 // unitOK records that an INSERT of this process at index i of generation gen returned OK: the index is used.
+// It never goes back: a late OK of an older generation (a heal that overlaps a raise) says nothing about the newer one.
 func (s *Sink) unitOK(ci claimInfo, gen uint32, i int) {
 	cs := s.cell(cellKey{ci.partition, ci.day, ci.shard})
 	s.cmu.Lock()
 	defer s.cmu.Unlock()
-	if cs.okGen != gen {
+	if gen < cs.okGen {
+		return
+	}
+	if gen > cs.okGen {
 		cs.okGen, cs.okNext = gen, 0
 	}
 	cs.okNext = max(cs.okNext, i+1)
@@ -297,7 +301,8 @@ func (v createdVerdict) String() string {
 }
 
 // insertCreated asks the server logs whether one of the INSERT attempts created a raw part: once, and
-// again after HealLogWait if the logs have no entry yet.
+// again after HealLogWait if the logs have no entry yet. One case is left in which "not created" is wrong: the attempt
+// that created the part left no part_log row (a time limit after the commit) and another one is logged with 389.
 func (s *Sink) insertCreated(ctx context.Context, ci claimInfo, qids []string) (createdVerdict, error) {
 	if len(qids) == 0 {
 		return createdUnknown, nil

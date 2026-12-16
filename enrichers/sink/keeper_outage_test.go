@@ -2,6 +2,7 @@ package sink
 
 import (
 	"context"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -168,13 +169,15 @@ func TestOldUnlistedPartHoldsItsCell(t *testing.T) {
 // The outage cuts an INSERT off between raw, which committed, and its rollups, and its sender stops. The claim's new
 // owner sees the part at once, but can judge it only when Keeper is back, more than 10 minutes later. The part was
 // young when the process first saw it: its rollups are healed while raw surely holds the deduplication record, and
-// counted as unverified after that. They are never short in silence.
+// counted as unverified after that. They are never short in silence. If the creating INSERT's query id does not say
+// which rows it had, the re-send goes out all the same, but its result is "not checked" and not "healed".
 func TestRollupsCutOffByAKeeperOutageAreHealedOrCounted(t *testing.T) {
 	for _, tc := range []struct {
-		outage time.Duration
-		healed bool
-	}{{5 * time.Minute, true}, {20 * time.Minute, true}, {2 * time.Hour, false}} {
-		t.Run(tc.outage.String(), func(t *testing.T) {
+		outage     time.Duration
+		healed     bool
+		unreadable bool // the query id does not carry the rows' fingerprint
+	}{{5 * time.Minute, true, false}, {20 * time.Minute, true, false}, {2 * time.Hour, false, false}, {5 * time.Minute, true, true}} {
+		t.Run(fmt.Sprintf("%v unreadable=%v", tc.outage, tc.unreadable), func(t *testing.T) {
 			e := newHandoffEnv()
 			k := &keeperOutage{fakeCH: e.f}
 			r := InsertRequest{Unit: 1, Day: Day(t0, time.UTC), Token: ceToken(0), QueryID: "old-owner-1"}
@@ -182,12 +185,17 @@ func TestRollupsCutOffByAKeeperOutageAreHealedOrCounted(t *testing.T) {
 			for i := range blk.Rows {
 				r.Rows = append(r.Rows, &blk.Rows[i])
 			}
+			if !tc.unreadable {
+				r.QueryID = QueryID{Process: "aa", Seq: 1, Weights: []int{1}, Rows: rowSetOf(r.Rows)}.String()
+			}
 			k.dropMV = func(InsertRequest) bool { k.dropMV = nil; return true }
 			if err := k.fakeCH.Insert(context.Background(), r); err == nil {
 				t.Fatal("want the cancelled INSERT")
 			}
 			k.back.Store(e.clock.Now().Add(tc.outage).UnixNano())
-			s, m := k.writer(t)
+			s, _ := k.writer(t)
+			m := &uncheckedCount{}
+			s.cfg.Metrics = m
 			if failed, err := writeSpans(s, 1, span{0, 9}); err != nil || len(failed) > 0 {
 				t.Fatalf("err %v, failures %v", err, failed)
 			}
@@ -195,8 +203,12 @@ func TestRollupsCutOffByAKeeperOutageAreHealedOrCounted(t *testing.T) {
 			n := len(e.f.rollup[0])
 			e.f.mu.Unlock()
 			healed, counted := m.healCount(HealOK), m.rollupsUnver.Load()
-			if want := map[bool][3]int64{true: {10, 1, 0}, false: {0, 0, 1}}[tc.healed]; [3]int64{int64(n), int64(healed), counted} != want {
-				t.Errorf("rollup rows %d, healed %d, counted %d; want %v", n, healed, counted, want)
+			want := map[bool][4]int64{true: {10, 1, 0, 0}, false: {0, 0, 1, 0}}[tc.healed]
+			if tc.unreadable {
+				want = [4]int64{10, 0, 0, 1}
+			}
+			if got := [4]int64{int64(n), int64(healed), counted, int64(m.unchecked)}; got != want {
+				t.Errorf("rollup rows, healed, counted, unchecked: %v, want %v", got, want)
 			}
 			raw := e.f.rawCount("ch-1-1")
 			for o := int64(0); o <= 9; o++ {

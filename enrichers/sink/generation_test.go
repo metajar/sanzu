@@ -44,9 +44,11 @@ type logRow struct {
 	ok      bool
 }
 
-func (g *genCH) genOfPart(name string) uint32 {
+// genOfPart: the generation of the part with this name on a shard that one of the replicas belongs to. The name alone
+// is not enough: part names repeat across shards.
+func (g *genCH) genOfPart(name string, replicas ...string) uint32 {
 	for _, p := range g.parts {
-		if g.partName(p) == name {
+		if g.partName(p) == name && slices.ContainsFunc(replicas, func(r string) bool { return slices.Contains(g.reps[p.shard], r) }) {
 			ct, _ := parseClaimToken(p.token)
 			return ct.gen
 		}
@@ -58,7 +60,7 @@ func (g *genCH) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error)
 	res, err := g.fakeCH.Lookup(ctx, q)
 	g.mu.Lock()
 	for i := range res.Units {
-		res.Units[i].Gen = g.genOfPart(res.Units[i].Part)
+		res.Units[i].Gen = g.genOfPart(res.Units[i].Part, res.Units[i].Replica)
 	}
 	g.mu.Unlock()
 	g.gmu.Lock()
@@ -106,7 +108,7 @@ func (g *genCH) PartRows(ctx context.Context, day int, p int32, block int64, rep
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for i := range rows {
-		rows[i].Gen = g.genOfPart(fmt.Sprintf("p%d", block))
+		rows[i].Gen = g.genOfPart(fmt.Sprintf("p%d", block), replicas...)
 	}
 	return rows, ans, err
 }
@@ -150,8 +152,12 @@ func (g *genCH) FinishedUnits(ctx context.Context, q FinishedQuery) ([]FinishedU
 	g.mu.Unlock()
 	var out []FinishedUnit
 	for _, l := range g.log {
-		if (l.ok || g.failed) && !down[l.replica] && l.ct.shard == q.Shard+1 && l.ct.shards == q.Shards && !l.at.Before(q.Since) && l.at.Before(q.Until) {
-			out = append(out, FinishedUnit{Day: l.ct.day, Partition: l.ct.partition, Gen: l.ct.gen, Index: l.ct.n})
+		if !down[l.replica] && l.ct.shard == q.Shard+1 && l.ct.shards == q.Shards && !l.at.Before(q.Since) && l.at.Before(q.Until) {
+			u := FinishedUnit{Day: l.ct.day, Partition: l.ct.partition, Gen: l.ct.gen, Index: -1, Lowest: l.ct.n}
+			if l.ok || g.failed {
+				u.Index = l.ct.n
+			}
+			out = append(out, u)
 		}
 	}
 	return out, silent, nil

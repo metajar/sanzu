@@ -187,7 +187,7 @@ t() { _x=\$1; shift; /opt/kafka/bin/\$_x --bootstrap-server $_bs --command-confi
 #   the caller compares the number of answers with $want in EVERY query, and
 #   $NOT_LOST belongs in the WHERE over a view with getMacro('replica') AS rep: the query fails if $lost answers.
 # The caller sets $nothing, the end of a refusal ("Nothing raised.").
-LOST_HINT="Is a server lost for good? --dropped-replica HOST, see \"A ClickHouse server is lost for good\" in docs/operations-runbook.md."
+LOST_HINT="Is a server lost for good, or back with an empty disk? --dropped-replica HOST, see \"A ClickHouse server is lost for good\" in docs/operations-runbook.md."
 check_lost_name() { case $lost in *[!A-Za-z0-9._-]*) die 2 "--dropped-replica must be a host name as system.clusters lists it" ;; esac; }
 replicas_wanted() {
     ALL="SETTINGS skip_unavailable_shards = 0"
@@ -201,6 +201,9 @@ replicas_wanted() {
 # more for any of the seven replicated tables. Then $want is one less. Names: {replica} is the Keeper name in six
 # tables, '{shard}-{replica}' in sink_generation. That {replica} is also system.clusters.host_name is not assumed:
 # every server that answers must say so, and a name in Keeper that belongs to no such server is a refusal.
+# If $lost answers but lacks some of the seven tables (back with an empty disk), that is a refusal (5) too, but with
+# the same commands, for the tables it lacks. A table that it has is in use there, even without a row. None are
+# printed if it has any row: then its disk is not empty.
 lost_is_gone() {
     # one quick try to connect: the default waits 3 s for the lost server in every query, and the clock check would
     # always be a slow one. A server that is there and misses it counts as silent: a refusal
@@ -218,13 +221,26 @@ lost_is_gone() {
     [ -n "$_up" ] || die 5 "cannot ask the servers who they are. $nothing"
     _bad=$(echo "$_up" | awk -F'\t' '$1 != $2 {print $1 " is " ($2 == "" ? "nobody" : $2) " in system.clusters;"}')
     [ -z "$_bad" ] || die 5 "the {replica} macro and system.clusters name servers differently: $_bad the name of $lost in Keeper is not certain. $nothing"
-    ! echo "$_up" | cut -f1 | grep -Fqx -e "$lost" || die 5 "$lost answers: it is not lost. Run without --dropped-replica. $nothing"
+    _lacks=""
+    _has=$(echo "$_up" | awk -F'\t' -v l="$lost" '$1 == l {print $4; exit}')
+    case $_has in
+        '') ;;   # it does not answer
+        7) die 5 "$lost answers: it is not lost. Run without --dropped-replica. $nothing" ;;
+        *)
+            _lacks=$(ch "SELECT n, toString(r) FROM clusterAllReplicas('{cluster}', view(SELECT getMacro('replica') AS rep,
+                           (SELECT sum(rows) FROM system.parts WHERE database = 'sanzu') AS r,
+                           (SELECT arrayStringConcat(arrayFilter(x -> NOT has(names, x), [$_seven]), ' ') FROM (SELECT groupArray(name) AS names FROM system.tables WHERE database = 'sanzu')) AS n))
+                         WHERE rep = '$lost' $ALL FORMAT TSV") && [ -n "$_lacks" ] || die 5 "$lost answers, but not which tables and rows it has. $nothing"
+            _rows=${_lacks##*"$(printf '\t')"}; _lacks=${_lacks%"$(printf '\t')"*}
+            [ "$_rows" = 0 ] || die 5 "$lost answers and has $_rows rows in database sanzu, but not all seven replicated tables (it lacks: $_lacks). It is not lost and not empty: no command is printed for it. Find out why these tables are missing. $nothing"
+            [ -n "$_lacks" ] || die 5 "$lost has all seven tables by now. Run this again. $nothing" ;;
+    esac
     for _h in $listed; do
         [ "$_h" = "$lost" ] || echo "$_up" | cut -f1 | grep -Fqx -e "$_h" || die 5 "$_h does not answer either. Only $lost may be missing. $nothing"
     done
-    _bad=$(echo "$_up" | awk -F'\t' '$4 != 7 {print $1 " has " $4 ";"}')
-    [ -z "$_bad" ] || die 5 "every server must have the seven replicated tables: $_bad $nothing"
-    _shard=$(echo "$_up" | awk -F'\t' '$5 == 1 {print $3; exit}')
+    _bad=$(echo "$_up" | awk -F'\t' -v l="$lost" '$4 != 7 && $1 != l {print $1 " has " $4 ";"}')
+    [ -z "$_bad" ] || die 5 "every other server must have the seven replicated tables: $_bad $nothing"
+    _shard=$(echo "$_up" | awk -F'\t' -v l="$lost" '$5 == 1 && $1 != l {print $3; exit}')
     [ -n "$_shard" ] || die 5 "no other server of the shard of $lost is left: its tables in Keeper cannot be found this way. $nothing"
     # per table and Keeper path: a server that has it, and the names Keeper lists that are no server that answered
     _left=$(ch "SELECT t.table, t.h, length(z.names), arrayStringConcat(arraySort(arrayFilter(x -> NOT has(t.known, x), z.names)), ',')
@@ -235,11 +251,18 @@ lost_is_gone() {
                            SELECT DISTINCT zookeeper_path || '/replicas' FROM clusterAllReplicas('{cluster}', system.replicas)
                            WHERE database = 'sanzu' AND table IN ($_seven)) GROUP BY path) AS z ON z.path = t.p || '/replicas'
                 ORDER BY table, p $ALL FORMAT TSV" | tr '\t' ' ') || _left=""
-    _n=$(echo "$_up" | cut -f3 | sort -u | grep -c .)
+    _n=$(echo "$_up" | awk -F'\t' -v l="$lost" '$1 != l {print $3}' | sort -u | grep -c .)
     [ "$(printf '%s\n' "$_left" | awk '$3 > 0' | grep -c .)" = $((6 * _n + 1)) ] || die 5 "cannot read from Keeper which replicas the seven tables have. $nothing"
     _cmds=$(echo "$_left" | awk -v l="$lost" -v s="$_shard" '$4 != "" {k = split($4, a, ","); for (i = 1; i <= k; i++) {
         if (a[i] == ($1 == "sink_generation" ? s "-" l : l)) printf "  on %s: SYSTEM DROP REPLICA '\''%s'\'' FROM TABLE sanzu.%s\n", $2, a[i], $1
         else printf "  unknown replica %s of sanzu.%s (seen from %s)\n", a[i], $1, $2}}')
+    if [ -n "$_lacks" ]; then
+        _next="clickhouse/rebuild_tables.sh with --server $lost, then clickhouse/raise_generation.sh WITHOUT --dropped-replica"
+        [ -n "$_cmds" ] || die 5 "$lost answers, but lacks these tables: $_lacks. Keeper no longer lists it for them. Run $_next. $nothing"
+        die 5 "$lost answers, but lacks these tables: $_lacks. It came back with an empty disk, and Keeper still lists its old replicas:
+$_cmds
+Run each command on the server named or another one of its shard: elsewhere, or with a wrong name, it reports success and does nothing. Then $_next. $nothing"
+    fi
     [ -z "$_cmds" ] || die 5 "Keeper still lists replicas that do not answer:
 $_cmds
 Run each command on the server named or another one of its shard: elsewhere, or with a wrong name, it reports success and does nothing. $nothing"

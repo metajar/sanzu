@@ -12,7 +12,8 @@ import (
 //
 // A hold is the sink choosing to wait: it sleeps (backoff, the visibility wait, a retry after a transient error).
 // Every sleep of a process is added up here, and every progress of the process (a successful INSERT, an
-// acknowledgement of rows, a raw commit of a row of a partition it writes) sets the sum back to 0. If a process has
+// acknowledgement of rows, a raw commit of a row of a partition it writes, and rows resolved as already stored: a
+// heal that waits for the log (HealLogWait, 8 s each) once per claim, one claim after the other, is progress) sets the sum back to 0. If a process has
 // slept for more than unseenAfter without progress, counting only the sleeps that began while none of the partitions
 // it is writing was marked blocked in its sink (the state the gauge sanzu_sink_partition_blocked_seconds is built from),
 // and none is marked at the check, the seed fails: "UNSEEN HOLD". The end of a marked hold cannot fool it: its sleep

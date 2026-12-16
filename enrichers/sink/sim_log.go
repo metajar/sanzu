@@ -270,12 +270,18 @@ func (f *fakeCH) FinishedUnitsBy(proc int, ctx context.Context, q FinishedQuery)
 	f.reads = append(f.reads, historyRead{proc, q.Shard, q.Since, q.Until, now, asked})
 	// system tables hold whole seconds: event_time >= toDateTime(since) AND event_time < toDateTime(until)
 	since, until := q.Since.Unix(), q.Until.Unix()
-	high := map[historyKey]int{} // 1 + the highest index
+	high := map[historyKey]int{} // 1 + the highest index that finished (0: none)
+	low := map[historyKey]int{}  // the lowest index, failed INSERTs too
 	for _, l := range f.logs.queries {
 		if !asked[l.replica] || l.flushed.After(now) || l.at.Unix() < since || l.at.Unix() >= until ||
 			l.ct.topic != q.Topic || l.ct.shard != q.Shard+1 || l.ct.shards != q.Shards {
 			continue
 		}
+		k := historyKey{l.ct.day, l.ct.partition, l.ct.gen}
+		if n, ok := low[k]; !ok || l.ct.n < n {
+			low[k] = l.ct.n
+		}
+		high[k] = max(high[k], 0)
 		if !l.finished {
 			if f.unusedUnit(l.ct) {
 				f.logs.failedOnly++
@@ -284,12 +290,11 @@ func (f *fakeCH) FinishedUnitsBy(proc int, ctx context.Context, q FinishedQuery)
 				continue
 			}
 		}
-		k := historyKey{l.ct.day, l.ct.partition, l.ct.gen}
 		high[k] = max(high[k], l.ct.n+1)
 	}
 	var out []FinishedUnit
 	for k, n := range high {
-		out = append(out, FinishedUnit{Day: k.day, Partition: k.p, Gen: k.gen, Index: n - 1})
+		out = append(out, FinishedUnit{Day: k.day, Partition: k.p, Gen: k.gen, Index: n - 1, Lowest: low[k]})
 	}
 	slices.SortFunc(out, func(a, b FinishedUnit) int {
 		if a.Day != b.Day {
