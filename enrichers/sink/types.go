@@ -7,6 +7,7 @@ package sink
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 )
@@ -379,6 +380,9 @@ type PartOrigin struct {
 	Token    string    // "" when query_log has no token for it
 	At       time.Time // creation time
 	times    []int64   // time_received of its rows, once the heal has read them
+	// Unlogged: a young part of one INSERT that no log has a creating event of, and why it is taken for young. Only
+	// Part and Block are set.
+	Unlogged string
 }
 
 // ErrBlockReused: PartRows found a block number holding another partition's rows. Block numbers
@@ -386,10 +390,22 @@ type PartOrigin struct {
 // a newer INSERT: the heal cannot use it and counts.
 var ErrBlockReused = errors.New("sink: block number reused by another INSERT")
 
+// blockOfOther is the ErrBlockReused that names the Kafka partition whose rows the block holds.
+type blockOfOther struct {
+	block     int64
+	partition int32
+}
+
+func (e blockOfOther) Error() string {
+	return fmt.Sprintf("%v: block %d holds rows of kafka partition %d", ErrBlockReused, e.block, e.partition)
+}
+func (e blockOfOther) Unwrap() error { return ErrBlockReused }
+
 // RawRow is a stored row's identity, and its sanzu_unit (Gen<<32 | Unit).
 type RawRow struct {
 	Offset, Time int64
 	Gen, Unit    uint32
+	Exporter     string // as Row.Exporter
 }
 
 // FinishedQuery asks which units INSERTs of a shard have used.
@@ -400,12 +416,15 @@ type FinishedQuery struct {
 	Since, Until  time.Time
 }
 
-// FinishedUnit: the highest index an INSERT that finished used in a cell of the shard and a generation.
+// FinishedUnit: the indices that INSERTs used in a cell of the shard and a generation. Index is the highest one of
+// an INSERT that finished (-1: none did). Lowest is the lowest one of any INSERT that ended, failed ones too: an
+// index above 0 says that the logs do not have the cell's first INSERTs (history_short.go).
 type FinishedUnit struct {
 	Day       int
 	Partition int32
 	Gen       uint32
 	Index     int
+	Lowest    int
 }
 
 // FinishedBackend reads the INSERT log (system.query_log, rule R4). A Backend without it (a test's fake) has no
@@ -413,7 +432,7 @@ type FinishedUnit struct {
 type FinishedBackend interface {
 	// FinishedUnits: per (day, partition, generation), the highest index among the INSERTs under unit tokens
 	// of the topic and the shard that finished without an error in [Since, Until). An INSERT that failed may
-	// have used no index, so it never counts. silent: those of q.Replicas that did not answer.
+	// have used no index, so it never counts there, only for FinishedUnit.Lowest. silent: those of q.Replicas that did not answer.
 	FinishedUnits(ctx context.Context, q FinishedQuery) (units []FinishedUnit, silent []string, err error)
 }
 
@@ -525,7 +544,8 @@ type SpanMetrics interface {
 }
 
 // WindowMetrics is optional on Metrics: WindowReads counts the reads of the INSERT history ("units": one per
-// slice; "units_partial": a replica did not answer it) and of the deduplication records ("stats", "edges":
+// slice; "units_partial": a replica did not answer it; "units_short": a server's log does not reach back far enough;
+// "layout_unread": a start that could not compare the shard layout) and of the deduplication records ("stats", "edges":
 // span.go). In steady state "units" and "stats" move once per shard every 3 min.
 type WindowMetrics interface {
 	WindowReads(kind string, n int)

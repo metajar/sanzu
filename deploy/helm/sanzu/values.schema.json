@@ -95,7 +95,11 @@
             "priority": {"type": "integer", "minimum": 2}
           }
         },
-        "queryLogTTLDays": {"type": "integer", "minimum": 1},
+        "queryLogTTLDays": {
+          "description": "At least 5: after a start the exactly-once sink reads from system.query_log which units earlier INSERTs used. For the oldest rows it always accepts (60 h) that goes back to the start of the row's day minus 24 h, 108 h in all",
+          "type": "integer",
+          "minimum": 5
+        },
         "systemLogTTLDays": {"type": "integer", "minimum": 1},
         "logger": {
           "type": "object",

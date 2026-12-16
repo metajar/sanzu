@@ -403,10 +403,11 @@ The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h*
    with the same names and `held`. The WARN goes on. A claim that waits only because the server logs cannot say whether its INSERT created a
    part has no such ERROR: it logs `claim holds: the server logs cannot say ...`.
 3. **Bring the replica back** (start it, fix its disk or network). The sink resumes by itself. This loses nothing.
-4. **Only if the replica cannot come back (a server lost for good),** follow [A ClickHouse server is lost for good](#a-clickhouse-server-is-lost-for-good): stop Connect, `SYSTEM DROP REPLICA` on the seven replicated tables, raise the generation with `--dropped-replica`, start Connect, verify the rollups.
+4. **Only if the replica cannot come back (a server lost for good),** follow [A ClickHouse server is lost for good](#a-clickhouse-server-is-lost-for-good): stop Connect, `SYSTEM DROP REPLICA` on the seven replicated tables, raise the generation with `--dropped-replica`, set the consumer group back, start Connect, verify, rebuild the rollups.
 
-   **Rows that existed only on the dropped replica and whose offsets Kafka had already committed are lost.** Rows not yet committed are read
-   again from Kafka and inserted. Normally only the last seconds of unreplicated parts exist on one replica alone; in a test that had stopped
+   **Rows that existed only on the dropped replica and whose offsets Kafka had already committed do not come back by themselves.** `flows-raw`
+   still has them for 48 h: the procedure sets the consumer group back so that they are read again. Rows not yet committed are read
+   again in any case. Normally only the last seconds of unreplicated parts exist on one replica alone; in a test that had stopped
    replication on purpose, 353,315 IDs existed only on the dropped replica and 223,215 of them were lost.
 
    Dropping the replica alone, without the raise, also releases the visibility hold by itself, with no restart, even though `system.clusters` still lists the host: once every replica Keeper
@@ -418,7 +419,7 @@ The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h*
 
 `reason="unit_missing"`: the claim's cell (one Kafka partition, one day, one shard) holds fewer committed units than the sink knows it wrote (a hole in the units of the current generation, which must be exactly 1..N, shows with the same reason). The sink knows what it wrote from its own OKs in this process, and the highest index of the generation that `system.query_log` shows as a finished INSERT on this shard. The sink never reuses an index it knows was used and never takes the smallest unused one, so it holds, with no timeout, and `SanzuSinkPartitionBlocked` fires. Nothing is stored twice and nothing is lost within Kafka's retention (48 h).
 
-**Typical cause.** Raw rows were deleted (a whole unit goes with them) and the generation was not raised before Connect replayed, or a replica that held the only copy of a unit was dropped (`SYSTEM DROP REPLICA`) or lost. **Fix.** Raise the generation (step 3 of [the procedure](#deleting-raw-rows-and-replaying-them-backfill)) with Connect at 0, delete and rebuild the affected hours as that procedure says, then start Connect. The raise script is `clickhouse/raise_generation.sh` (step 3). After a server is lost for good, follow [A ClickHouse server is lost for good](#a-clickhouse-server-is-lost-for-good): the raise then uses `--dropped-replica HOST` (without it, the script ends with exit 5 while `system.clusters` still lists the server). A claim also waits, without sending anything, until the new generation's `usable_from` has passed (15 minutes after the raise).
+**Typical cause.** Raw rows were deleted (a whole unit goes with them) and the generation was not raised before Connect replayed, or a replica that held the only copy of a unit was dropped (`SYSTEM DROP REPLICA`) or lost. **Fix.** Follow [the procedure](#deleting-raw-rows-and-replaying-them-backfill) for the affected hours, from step 1; its step 4 is the raise (`clickhouse/raise_generation.sh`). After a server is lost for good, follow [A ClickHouse server is lost for good](#a-clickhouse-server-is-lost-for-good): the raise then uses `--dropped-replica HOST` (without it, the script ends with exit 5 while `system.clusters` still lists the server). A claim also waits, without sending anything, until the new generation's `usable_from` has passed (15 minutes after the raise).
 
 A silent replica does not make a hole by itself: the sink logs a WARN, counts it and reads again later.
 
@@ -497,20 +498,131 @@ minutes ago (Keeper's deduplication records show it); unit-tested; under faults,
 
 ## Deleting raw rows and replaying them (backfill)
 
-**Unreleased: exactly-once delivery mode only. Drafted for the generation design: it applies when that code lands.**
+**Unreleased: exactly-once delivery mode only.**
 
-For replacing bad data of a recent day from Kafka, and also after restoring from a backup or losing a replica. The records must still be in `flows-raw` (48 hours). The sink never reuses a unit index it knows was used: the token and the rows carry a **generation** that every lookup reads from ClickHouse (`sanzu.sink_generation`), and an operator raises it after any manual change to raw or a rollup. Without the raise the sink usually holds (`unit_missing`) rather than guess. **Never delete rows from raw, or drop a partition, without raising the generation afterwards.** Not always a hold: if the deleted rows came from an INSERT that failed after raw had stored them, and Connect died before it could confirm them, the log shows only a failed INSERT, and the sink uses the unit number again. Raw stays right; a rollup can be too high or too low for those rows. Then run `clickhouse/verify_rollups.sh` for those hours and [rebuild](rollups.md#rebuild-a-rollup-from-raw) what differs; `SanzuRollupMismatch` also shows it after the hour has closed. A follow-up (not in 0.2.0) is proof from `system.part_log`; so far this was found in the simulator (TODO(lead): the figure from the final sweeps) and the log entries were seen on a real 2-shard server, not reproduced end to end (drafted).
+For replacing bad data of a recent day from Kafka, and also after restoring from a backup or losing a replica. The records must still be in `flows-raw` (48 hours). The sink never reuses a unit index it knows was used: the token and the rows carry a **generation** that every lookup reads from ClickHouse (`sanzu.sink_generation`), and an operator raises it after any manual change to raw or a rollup. Without the raise the sink usually holds (`unit_missing`) rather than guess. **Never delete rows from raw, or drop a partition, without raising the generation afterwards.** Not always a hold: if the deleted rows came from an INSERT that failed after raw had stored them, and Connect died before it could confirm them, the log shows only a failed INSERT, and the sink uses the unit number again. Raw stays right; a rollup can be too high or too low for those rows. Then run `clickhouse/verify_rollups.sh` for those hours and [rebuild](rollups.md#rebuild-a-rollup-from-raw) what differs; `SanzuRollupMismatch` also shows it after the hour has closed. A follow-up (not in 0.2.0) is proof from `system.part_log`; so far this was found in the simulator, and the log entries were seen on a real 2-shard server; it was not reproduced end to end.
 
-1. Scale Connect to 0. Check `system.processes` on every replica: no INSERT by `sanzu_ingest` is running.
-2. Delete the same whole hours from raw (`flows_local`) and from all five view targets (`flows_1m_local`, `flows_5m_local`, `flows_1h_local`, `flows_distinct_5m_local`, `flows_distinct_1h_local`), with `mutations_sync = 2`. The replay runs the materialized views again, so rows left in a rollup are counted twice ([rebuild a rollup](rollups.md#rebuild-a-rollup-from-raw)).
-3. Raise the generation with `clickhouse/raise_generation.sh` (drafted: on branch `am/sink-generation-ops`, not merged; Helm mode was tested only against a fake `kubectl`, not a cluster):
-   `clickhouse/raise_generation.sh --docker [--project NAME] --reason TEXT`, or `clickhouse/raise_generation.sh --helm --namespace NS --release NAME --reason TEXT` (also `--chi`, `--secret` where the chart's names are not the defaults). `--reason` is stored in the table. It inserts a row into `sanzu.sink_generation` with `gen = greatest(now, max(gen) + 1)` (the unix time of the raise, so a restored backup cannot lead to an old value being used again) and `usable_from = now + --wait-minutes` (default 15, 0 to 1440). The 15 minutes cover a send of the old generation that is still in flight (30 s lookup age, up to 10 minutes of identical retries, 30 s INSERT) and leave no part young enough to be healed. It refuses to raise unless Connect and the DLQ replay are at 0, every replica answers and none runs an INSERT by `sanzu_ingest`, and it waits (`--confirm-seconds`, default 60) until every replica shows the new generation. `--check` runs the checks and raises nothing. The only line on stdout is the new generation. Exit status: 0 raised and shown everywhere; 2 usage or a missing tool; 3 Connect or a DLQ replay is not at 0 (nothing raised); 4 an INSERT by `sanzu_ingest` is running (nothing raised); 5 a check could not be made (nothing raised); **6 the INSERT was sent but not every replica is known to show it: do not start Connect; repair the replica and run it again** (one more raise does no harm).
-   The raise also goes above the highest generation found in raw. If the script warns that raw could not be read, run `clickhouse/raise_generation.sh --check` again once raw can be read. The raise and `--check` also compare the servers' clocks: more than 5 s apart they warn, more than 60 s apart they stop with exit 5 and nothing is raised. Fix the clocks (NTP) first. If it warns that reading the clocks took long, a server answered slowly and the clocks could not be compared exactly: run `--check` again when the servers are less busy.
-   The generation is normally the unix time of the raise. If an earlier raise was made while a server's clock ran ahead, later raises are that number + 1 until the clock has passed it, so the number then does not tell the time of the raise (the column `at` in `sanzu.sink_generation` does). This check is what prevents a generation from the future when the clocks differ from each other; it cannot notice that all of them are wrong together. A raw row with generation 4294967295, for example a corrupt one, makes every raise end with exit 5 until that row is deleted (drafted).
-4. If a replica was rebuilt or restored in this procedure, run `clickhouse/raise_generation.sh --check` first and start Connect only when it passes ([why](#after-a-crash-a-power-failure-a-restore-or-a-replica-rebuild)). Reset the consumer group `sanzu-connect` on `flows-raw` to a time before the bad data (`kafka-consumer-groups.sh --reset-offsets --to-datetime ... --execute`) and start Connect. It holds until `usable_from`, then replays. Rows of older generations count as stored; their units are ignored.
-5. Verify with `clickhouse/verify_rollups.sh` (drafted, as above; read-only; it needs `clickhouse/operator_lib.sh` beside it), not with the alert: `clickhouse/verify_rollups.sh --docker [--project NAME] --from 'YYYY-MM-DD HH:00' --to 'YYYY-MM-DD HH:00'`, or `--helm --namespace NS --release NAME` with the same `--from`/`--to`. The hours are whole hours in the server's time zone (UTC as shipped), `--to` exclusive; only hours that have ended and are not older than 6 days (`flows_1m` keeps 7). It compares, per replica, hour and exporter, raw against all five view targets: `flows_1m`, `flows_5m` and `flows_1h` exactly (flows, bytes, packets), and `flows_distinct_5m` and `flows_distinct_1h` by distinct source and destination addresses. A differing hour is compared again after `--recheck-seconds` (default 15), so an INSERT or part on its way to a replica is not reported. A line per difference goes to stdout (tab-separated: hour, replica, table, exporter, then raw minus table); it names the replicas that differ, not the shard: which servers form a shard is in `system.clusters` (columns `shard_num` and `host_name`); exit status 0 every hour compared on every replica and equal, 1 differences, 2 usage or a missing tool, 5 could not check (a replica does not answer, no rows at all in these hours, or an hour is still changing). A sketch shows only a shortfall, never a double (rows stored twice in it change nothing); a double in raw and in the rollups together, if raw AND they hold the same rows twice, shows nowhere here: only the provenance audit finds it ([schema.md](schema.md#audit)). Hours from before the sketch tables existed (an upgrade from 0.1.1) differ in the sketches by design. The alert is the slower fallback: it fires about 36-37 minutes after an hour ends (computed from the schedule, not observed; [timing](delivery.md#residuals)); older hours are first looked at up to 15 hours later and nothing is checked after 48-49 hours. After a lost replica, rebuild those hours from raw.
+Every command is run from the repo root. Write `--docker` as shown (add `--project NAME` if your Compose project is not the one in `./.env`), or put `--helm --namespace NS --release NAME` in its place. The example replaces the hour 12:00 to 13:00 of 2026-12-16; hours are whole hours in the ClickHouse server's time zone (UTC as shipped).
 
-Deleting from a day that is neither written nor replayed needs no raise. A GDPR-style delete on a current day does: it can remove a whole small unit.
+**The order matters: look first, delete second.** Step 2 tells you, while nothing is lost yet, whether Kafka can still give the rows back.
+
+1. **Stop Connect**, and check that no DLQ replay runs.
+
+   ```sh
+   docker compose --env-file .env -f deploy/docker/compose.yaml stop connect     # Docker
+   kubectl -n NS scale deploy/RELEASE-connect --replicas=0                       # Kubernetes
+   ```
+
+2. **See the plan.** It changes nothing.
+
+   ```sh
+   clickhouse/replay_offsets.sh --docker --from '2026-12-16 12:00'
+   ```
+
+   `--from` is the first hour you will delete. **Go on only with exit status 0.** With 4, do not delete this hour: see [when a script refuses](#when-replay_offsetssh-refuses).
+3. **Delete the whole hours from raw and from all five view targets.** The replay runs the materialized views again, so rows left in one of them are counted twice. In `clickhouse-client` as the admin user, with your hours:
+
+   ```sql
+   SELECT hostName(), query_id FROM clusterAllReplicas('{cluster}', system.processes) WHERE initial_user = 'sanzu_ingest' AND query_kind = 'Insert';  -- must be empty
+   ALTER TABLE sanzu.flows_local             ON CLUSTER '{cluster}' DELETE WHERE time_received >= '2026-12-16 12:00:00' AND time_received < '2026-12-16 13:00:00' SETTINGS mutations_sync = 2;
+   ALTER TABLE sanzu.flows_1m_local          ON CLUSTER '{cluster}' DELETE WHERE time_received >= '2026-12-16 12:00:00' AND time_received < '2026-12-16 13:00:00' SETTINGS mutations_sync = 2;
+   ALTER TABLE sanzu.flows_5m_local          ON CLUSTER '{cluster}' DELETE WHERE time_received >= '2026-12-16 12:00:00' AND time_received < '2026-12-16 13:00:00' SETTINGS mutations_sync = 2;
+   ALTER TABLE sanzu.flows_1h_local          ON CLUSTER '{cluster}' DELETE WHERE time_received >= '2026-12-16 12:00:00' AND time_received < '2026-12-16 13:00:00' SETTINGS mutations_sync = 2;
+   ALTER TABLE sanzu.flows_distinct_5m_local ON CLUSTER '{cluster}' DELETE WHERE time_received >= '2026-12-16 12:00:00' AND time_received < '2026-12-16 13:00:00' SETTINGS mutations_sync = 2;
+   ALTER TABLE sanzu.flows_distinct_1h_local ON CLUSTER '{cluster}' DELETE WHERE time_received >= '2026-12-16 12:00:00' AND time_received < '2026-12-16 13:00:00' SETTINGS mutations_sync = 2;
+   ```
+
+4. **Raise the generation.** Go on only with exit status 0, and write down the number it prints. With 6, do not start Connect: repair the replica and run it again. ([What it checks](#what-raise_generationsh-checks))
+
+   ```sh
+   clickhouse/raise_generation.sh --docker --reason 'bad data 2026-12-16 12:00, to be replayed'
+   ```
+
+5. **Set the consumer group back.** The same command as in step 2, with `--apply`. Go on only with exit status 0.
+
+   ```sh
+   clickhouse/replay_offsets.sh --docker --from '2026-12-16 12:00' --apply
+   ```
+
+   **Never use `kafka-consumer-groups.sh --reset-offsets --to-datetime` for this.** It also moves a partition that lags *forward*, over records nobody has read, and they are lost without any alert. The script never moves a partition forward.
+6. **Start Connect** (`docker compose ... start connect`, or `kubectl -n NS scale deploy/RELEASE-connect --replicas=N`). It holds for 15 minutes after the raise, then reads. If a replica was rebuilt or restored, run `clickhouse/raise_generation.sh --docker --check` **before** this step and start only if it passes ([why](#after-a-crash-a-power-failure-a-restore-or-a-replica-rebuild)).
+7. **Wait until the replay is through.** Repeat this until it says `PAST` (exit status 0); 1 means not yet. `--to` is the end of the last deleted hour.
+
+   ```sh
+   clickhouse/replay_offsets.sh --docker --caught-up --from '2026-12-16 12:00' --to '2026-12-16 13:00'
+   ```
+
+   It is the test for "lag 0" that also works while new flows arrive. It can say `PAST` 30 minutes after the last hour ended at the earliest. Do not run step 8 before: an hour that is still empty on both sides looks equal.
+8. **Run both checks.** They answer different questions, and neither replaces the other.
+
+   *Raw against Kafka: is a record missing, or stored twice?* Start **one hour before** the first deleted hour: the audit cannot see what is missing before the first row of its window. Leave out `--to`.
+
+   ```sh
+   clickhouse/audit/provenance.py --docker --from 2026-12-16T11:00:00Z     # UTC
+   ```
+
+   *The rollups against raw:*
+
+   ```sh
+   clickhouse/verify_rollups.sh --docker --from '2026-12-16 12:00' --to '2026-12-16 13:00'
+   ```
+
+   Done when both end with 0.
+   - **Audit 1, `unexplained`:** records are missing. Their rows may lie before the hour you gave: repeat steps 1, 2, 5, 6, 7 and 8 with an earlier `--from`; nothing needs to be deleted for that.
+   - **Audit 1, `duplicate_rows`:** [SanzuProvenanceDuplicates](#sanzuprovenanceduplicates).
+   - **`verify_rollups.sh` 1:** first get the audit to 0, then [rebuild](rollups.md#rebuild-a-rollup-from-raw) the hours and tables it names. While Connect runs, rebuild only after the time that `--caught-up` printed with `PAST` (60 minutes later); or stop Connect, rebuild, raise, start. **4:** nothing differs, but the hours it names have no row at all. If flows came in those hours, the replay is not through or did not work: go back to step 7. **5:** it could not check; it says why.
+
+**The audit on Kubernetes** reads no Kafka offsets by itself. Let the script write them, and give the audit a way to a ClickHouse pod:
+
+```sh
+clickhouse/replay_offsets.sh --helm --namespace NS --release NAME --caught-up --from '2026-12-16 12:00' --to '2026-12-16 13:00' |
+  awk 'NR > 1 && $2 != "-" {print $1, $2}' > committed.txt
+kubectl -n NS port-forward pod/CLICKHOUSE-POD 18123:8123 &
+export CLICKHOUSE_URL=http://127.0.0.1:18123 CLICKHOUSE_USER=sanzu_admin
+export CLICKHOUSE_PASSWORD="$(kubectl -n NS get secret NAME-clickhouse-users -o 'jsonpath={.data.admin-password}' | base64 -d)"
+clickhouse/audit/provenance.py --committed committed.txt --from 2026-12-16T11:00:00Z
+```
+
+Without `--dlq-headers` it counts dead-lettered records as `unexplained`: [how to pass them](schema.md#audit).
+
+### When `replay_offsets.sh` refuses
+
+Nothing was changed with 1 to 5. `--help` has the details.
+
+| Exit | What it means | What to do |
+|---|---|---|
+| 1 | `--caught-up` only: not yet | The message says what is missing. Run it again later. If a partition does not move, look at [SanzuSinkPartitionBlocked](#sanzusinkpartitionblocked) |
+| 2 | Usage: for example not a whole hour | Correct the command |
+| 3 | Connect, a DLQ replay or another member of the group runs | Stop it. After a killed Connect a member stays for about a minute: wait, run it again |
+| 4 | A record that is needed is gone from Kafka (48 h), or Kafka cannot show that it has all of them | **Not deleted yet:** do not delete this hour. Try a later `--from`, and delete only from there. If the message says **"never read"**, that partition lost records before Connect got to them: every `--from` ends with 4, and nothing brings those back; with `--accept-deleted` the replay goes on without them. **Already deleted or lost:** add `--accept-deleted` to get back what Kafka still has; the rest is lost |
+| 5 | It could not check: a partition has no leader, the group does not exist, no access | Repair what it names, run it again |
+| 6 | The reset was sent, but the offsets are not the ones asked for | **Do not start Connect.** Run the same command again |
+
+It looks 10 minutes before the hour (`--margin-minutes`), in case the collector's clock was set back. A partition that has only been quiet is no reason for a 4 while the hour is younger than the topic's retention (at most 48 h are counted). Rows that are still in raw are found there and not stored again, so an offset that is too early costs time only. Tested against doubles of `docker`, `kubectl` and the Kafka tools; not yet run against a live Kafka.
+
+### What `raise_generation.sh` checks
+
+`--reason` is stored in the table. It inserts a row into `sanzu.sink_generation` with `gen = greatest(now, max(gen) + 1)` (the unix time of the raise, so a restored backup cannot lead to an old value being used again) and `usable_from = now + --wait-minutes` (default 15, 0 to 1440). The 15 minutes cover a send of the old generation that is still in flight (30 s lookup age, up to 10 minutes of identical retries, 30 s INSERT) and leave no part young enough to be healed. It refuses to raise unless Connect and the DLQ replay are at 0, every replica answers and none runs an INSERT by `sanzu_ingest`, and it waits (`--confirm-seconds`, default 60) until every replica shows the new generation. `--check` runs the checks and raises nothing. The only line on stdout is the new generation. Exit status: 0 raised and shown everywhere; 2 usage or a missing tool; 3 Connect or a DLQ replay is not at 0 (nothing raised); 4 an INSERT by `sanzu_ingest` is running (nothing raised); 5 a check could not be made (nothing raised); **6 the INSERT was sent but not every replica is known to show it: do not start Connect; repair the replica and run it again** (one more raise does no harm).
+
+The raise also goes above the highest generation found in raw. If the script warns that raw could not be read, run `clickhouse/raise_generation.sh --check` again once raw can be read. The raise and `--check` also compare the servers' clocks: more than 5 s apart they warn, more than 60 s apart they stop with exit 5 and nothing is raised. Fix the clocks (NTP) first. If it warns that reading the clocks took long, a server answered slowly and the clocks could not be compared exactly: run `--check` again when the servers are less busy.
+
+The generation is normally the unix time of the raise. If an earlier raise was made while a server's clock ran ahead, later raises are that number + 1 until the clock has passed it, so the number then does not tell the time of the raise (the column `at` in `sanzu.sink_generation` does). This check is what prevents a generation from the future when the clocks differ from each other; it cannot notice that all of them are wrong together. A raw row with generation 4294967295, for example a corrupt one, makes every raise end with exit 5 until that row is deleted.
+
+### What `verify_rollups.sh` compares
+
+Read-only. Only hours that have ended and are not older than 6 days (`flows_1m` keeps 7). It compares, per replica, hour and exporter, raw against all five view targets: `flows_1m`, `flows_5m` and `flows_1h` exactly (flows, bytes, packets), and `flows_distinct_5m` and `flows_distinct_1h` by distinct source and destination addresses. A differing hour is compared again after `--recheck-seconds` (default 15), so an INSERT or part on its way to a replica is not reported. A line per difference goes to stdout (tab-separated: hour, replica, table, exporter, then raw minus table); it names the replicas that differ, not the shard: which servers form a shard is in `system.clusters` (columns `shard_num` and `host_name`); exit status 0 every hour compared on every replica and equal, 1 differences, 2 usage or a missing tool, 5 could not check (a replica does not answer, or an hour is still changing), 4 no difference, but hours of the range have no row at all, neither in raw nor in the five tables: it names them. Nothing was compared there; after a delete it means that the replay has not stored them (yet). A sketch shows only a shortfall, never a double (rows stored twice in it change nothing); a double in raw and in the rollups together, if raw AND they hold the same rows twice, shows nowhere here: only the provenance audit finds it ([schema.md](schema.md#audit)). Hours from before the sketch tables existed (an upgrade from 0.1.1) differ in the sketches by design. The alert is the slower fallback: it fires about 36-37 minutes after an hour ends (computed from the schedule, not observed; [timing](delivery.md#residuals)); older hours are first looked at up to 15 hours later and nothing is checked after 48-49 hours. After a lost replica, rebuild those hours from raw.
+
+### When to raise, and when not
+
+- **Raw rows deleted: always raise.** A GDPR-style delete too: it can remove a whole small unit.
+- **Rollup rows deleted and not rebuilt**, while Connect writes or replays that day: raise.
+- **A rollup rebuilt from raw** ([rollups.md](rollups.md#rebuild-a-rollup-from-raw)): no raise, and Connect may run, if the hours have ended, every partition's committed offset is past their last record, and 60 minutes have gone by since. This checks the first two and prints the time from which the rebuild is allowed:
+
+  ```sh
+  clickhouse/replay_offsets.sh --docker --caught-up --from '2026-12-16 12:00' --to '2026-12-16 13:00'
+  ```
+
+  Otherwise: stop Connect, rebuild, raise, start.
 
 **Do not touch Keeper's deduplication records or `replicated_deduplication_window`.** Never clear the records, and never change the window on these tables while Connect runs, nor on one table and not the others: each table deduplicates only against its own records, and a raw block that is deduplicated still pushes its materialized views, so tables holding different records can double-count or shorten the rollups. The generation, not Keeper's records, is what makes a replay safe after Keeper lost its data or was restored from an old snapshot: raise it as above.
 
@@ -519,8 +631,8 @@ Deleting from a day that is neither written nor replayed needs no raise. A GDPR-
 | Case | Result | How it shows |
 |---|---|---|
 | Raise forgotten; whole units deleted by any command, at any age | The sink usually holds before any send; not if the deleted rows came from an INSERT that failed after raw stored them and Connect died before confirming them (then the unit number is used again; a rollup can be too high or too low) | `unit_missing`, `SanzuSinkPartitionBlocked`; otherwise `SanzuRollupMismatch` |
-| Same, but no answering server logged the unit's INSERT (the sink reads the INSERT history of every server of the cluster; an INSERT is logged where it was sent and where it was stored), after `DROP PARTITION` or `DROP REPLICA` without a raise | A reused index can leave rollups short, or over if raw still holds the unit's dedup record while the rollups do not (drafted) | `SanzuRollupMismatch` flags both for 1m/5m/1h, the distinct sketches only a shortfall |
-| Power loss or a host crash (not a process kill) | A part that only the crashed replica held, written shortly before the crash, can be lost although its INSERT was acknowledged (ClickHouse does not fsync parts by default). If its offsets were committed, the rows are lost from raw; if the sink delivers them again it may hold with `unit_missing` until you raise the generation. TODO(lead): what happens to rows delivered again after a power loss that destroyed the only copy of a unit and its log rows depends on a fix in progress: tests show rows can be stored twice in raw, or counted twice in a rollup; the final text follows the fix. Rollups may have kept what raw lost: after a raise compare with `clickhouse/verify_rollups.sh` and rebuild those hours (drafted) A rollup can also hold a row **twice**, not only miss it (found in the simulator, 1 of 100 runs of one seed, never seen on a real server). It needs three things together: the rollup lost a part and its deduplication record with the disk, a late INSERT of an old Connect arrives under the same token, and that INSERT carries other rows. Raw stays exact. `clickhouse/verify_rollups.sh` shows it, and the rebuild repairs it. | `SanzuRollupMismatch` for 1m/5m/1h; `unit_missing` hold |
+| Same, but no answering server logged the unit's INSERT (the sink reads the INSERT history of every server of the cluster; an INSERT is logged where it was sent and where it was stored), after `DROP PARTITION` or `DROP REPLICA` without a raise | A reused index can leave rollups short, or over if raw still holds the unit's dedup record while the rollups do not | `SanzuRollupMismatch` flags both for 1m/5m/1h, the distinct sketches only a shortfall |
+| Power loss or a host crash (not a process kill) | A part that only the crashed replica held, written shortly before the crash, can be lost although its INSERT was acknowledged (ClickHouse does not fsync parts by default). If its offsets were committed, the rows are missing from raw until you [read them again from Kafka](#after-a-crash-a-power-failure-a-restore-or-a-replica-rebuild) (within 48 h); if the sink delivers them again it may hold with `unit_missing` until you raise the generation. What happens to rows delivered again after a power loss that destroyed the only copy of a unit and its log rows is not settled today: tests show rows can be stored twice in raw, or counted twice in a rollup. Rollups may have kept what raw lost: after a raise compare with `clickhouse/verify_rollups.sh` and rebuild those hours. A rollup can also hold a row **twice**, not only miss it (found in the simulator, 1 of 100 runs of one seed, never seen on a real server). It needs three things together: the rollup lost a part and its deduplication record with the disk, a late INSERT of an old Connect arrives under the same token, and that INSERT carries other rows. Raw stays exact. `clickhouse/verify_rollups.sh` shows it, and the rebuild repairs it. | `SanzuRollupMismatch` for 1m/5m/1h; `unit_missing` hold |
 | Rows deleted from raw but not from the five view targets (any amount, whole units included), then a raise and a replay | Those rows are counted twice in the rollups (the documented procedure deletes from raw and all five view targets) | `SanzuRollupMismatch` only |
 | `DROP REPLICA` loses a committed unit | Holds until a raise | `unit_missing` |
 | A process frozen for more than 15 minutes between its age check and its send | Raw duplicate | `SanzuProvenanceDuplicates` |
@@ -529,7 +641,7 @@ So a visible hold is not absolute for undocumented deletes: only `SanzuRollupMis
 
 ## After a crash, a power failure, a restore or a replica rebuild
 
-Drafted from `clickhouse/raise_generation.sh --help` and the lead's notes; not tested end to end.
+Not tested end to end.
 
 1. **Check the generation.** Run `clickhouse/raise_generation.sh --check` (`--docker [--project NAME]`, or `--helm --namespace NS --release NAME`); it raises nothing. Connect may stay up. After the **rebuild of a replica from an empty disk**, run it **before** you start Connect. It prints the generation that every replica holds.
    - **Exit 5** names its cause; the remedy differs:
@@ -541,11 +653,26 @@ Drafted from `clickhouse/raise_generation.sh --help` and the lead's notes; not t
    - With Connect running and nothing wrong it prints the table (on stderr; `--check` prints nothing on stdout) and ends with **exit 3**: that is expected, because the script reports that Connect is not at 0.
 2. **If all replicas agree, still compare the number with the one the last raise printed.** So write that number down at every raise.
 
+3. **After a power failure or a host crash: are rows missing?** A server can lose rows it had confirmed. Kafka still has them for 48 h, so look now, with all servers up and Connect running:
+
+   ```sh
+   clickhouse/audit/provenance.py --docker --from 2026-12-16T10:00:00Z     # UTC; at least one hour before the failure
+   ```
+
+   (On Kubernetes: [how to run the audit](#deleting-raw-rows-and-replaying-them-backfill).) Exit status 0: nothing is missing; go to 4. Exit status 1 with `unexplained` offsets: **get them back, in this order.** Nothing is deleted here.
+   1. Stop Connect. Check that no DLQ replay runs.
+   2. `clickhouse/raise_generation.sh --docker --reason 'power failure 2026-12-16 11:20'`. Go on only with 0.
+   3. `clickhouse/replay_offsets.sh --docker --from '2026-12-16 10:00'` shows the plan; the same with `--apply` sets the offsets. `--from` is the hour **before** the failure, or earlier: too early costs only time. Exit status 4: add `--accept-deleted` to get what Kafka still has ([all refusals](#when-replay_offsetssh-refuses)).
+   4. Start Connect. It holds for 15 minutes.
+   5. `clickhouse/replay_offsets.sh --docker --caught-up --from '2026-12-16 10:00' --to '2026-12-16 12:00'` until it says `PAST`.
+   6. Run the audit again. Still `unexplained` offsets: repeat 1, 3, 4, 5 and 6 with an earlier `--from`.
+4. **Compare the rollups with raw, and rebuild what differs,** but only now: `clickhouse/verify_rollups.sh --docker --from '2026-12-16 10:00' --to '2026-12-16 12:00'`. After a replay a difference is **expected**: a rollup that had kept the rows got them a second time. [Rebuild](rollups.md#rebuild-a-rollup-from-raw) the hours and tables it names, then run it again until it ends with 0. While Connect runs, rebuild only after the time that `--caught-up` printed with `PAST` (60 minutes later); or stop Connect, rebuild, raise, start. Rebuilding **before** the replay would remove the rows from the rollups too, and the replay would then be the only way to get them back.
+
 **Limit (the second case shown in the simulator, not on a real server; the rest reasoned, not tested).** A replica rebuilt from an empty disk shows the old generation until it has fetched the row. If every other replica is silent at that moment, a freshly started Connect could insert under the old generation, and a row of an INSERT in flight could be stored twice (reasoned, not tested). A second case: a day that was dropped or deleted, whose generation was raised, and that is **not yet replayed**, can then be written under the old generation, because no stored part of that day is left that would make the sink wait. Raw is right after a dropped partition; a rollup can come out short if it still holds the old token's deduplication record (reasoned, not shown). That the sink does not wait was shown in a simulator test (1 shard, 2 replicas); nothing of this was run on a real server. The conditions are the same: the rebuilt server has not fetched the row yet, every other server of every shard is silent, and Connect was freshly started. The guard: `clickhouse/raise_generation.sh --check` must pass before Connect starts. That is why the check comes before Connect starts.
 
 ## A ClickHouse server is lost for good
 
-Live test passed once (2026-12-15, Docker stack, 2 shards x 2 replicas, `tests/sink_generation.sh` live with `DESTROY_REPLICA=1`, about 5.5 minutes): one server was removed with its volumes; the raise was refused without the flag, and with the flag until the seven printed DROP commands had run; then the raise and `verify_rollups.sh` went ahead without it; the server was rebuilt under its old name with an empty disk (`sanzu.schema_migrations` dropped for it first): 25 tables, the same rows as its peer, `--check` passed, flows arrived again. **Not shown live:** either script with `--helm` on a real cluster; a server that crashes hard (here it was stopped cleanly and Keeper released it at once; after a crash the DROP is refused for longer); the loss of the only copy of rows, the case the flag was made for (the peer had everything). For a server whose disk is gone or that cannot come back, and that may have held the only copy of a unit. Kafka keeps `flows-raw` for 48 h, **less the lag the partition already had**: these steps go on inside that time. Replacing the server, or removing it from the cluster configuration, can wait until after step 5.
+Live test passed once (2026-12-15, Docker stack, 2 shards x 2 replicas, `tests/sink_generation.sh` live with `DESTROY_REPLICA=1`, about 5.5 minutes): one server was removed with its volumes; the raise was refused without the flag, and with the flag until the seven printed DROP commands had run; then the raise and `verify_rollups.sh` went ahead without it; the server was rebuilt under its old name with an empty disk (with the loop that is now `clickhouse/rebuild_tables.sh`; the script itself has only run against doubles so far): 25 tables, the same rows as its peer, `--check` passed, flows arrived again. **Not shown live:** either script with `--helm` on a real cluster; a server that crashes hard (here it was stopped cleanly and Keeper released it at once; after a crash the DROP is refused for longer); the loss of the only copy of rows, the case the flag was made for (the peer had everything). For a server whose disk is gone or that cannot come back, and that may have held the only copy of a unit. Kafka keeps `flows-raw` for 48 h, **less the lag the partition already had**: these steps must be done inside that time, step 4 above all. Replacing the server, or removing it from the cluster configuration, can wait until after step 5.
 
 1. **Stop Connect** (`docker compose ... stop connect`, or `kubectl -n NS scale deploy/RELEASE-connect --replicas=0`), and check that no DLQ replay runs.
 2. **`SYSTEM DROP REPLICA` on a surviving replica of the same shard, for all seven replicated tables** (raw, the five view targets and `sanzu.sink_generation`). The name of the lost replica is its Keeper name `<r>` (the `{replica}` macro) for six of them, and **`<shard>-<r>`** (the `{shard}` macro, a hyphen, then `{replica}`) for `sanzu.sink_generation` (migration 0217):
@@ -562,11 +689,53 @@ Live test passed once (2026-12-15, Docker stack, 2 shards x 2 replicas, `tests/s
 
    ClickHouse refuses a DROP until Keeper has ended the lost server's session, so repeat it for a while (after a hard crash it is refused for longer than after a clean stop). Run each command on a surviving replica of the same shard: elsewhere, or with a wrong name, it reports success and does nothing.
 3. **Raise the generation with the flag:** `clickhouse/raise_generation.sh --dropped-replica HOST --reason "..."` (`--docker [--project NAME]`, or `--helm --namespace NS --release NAME`), with `HOST` the lost server as `system.clusters` lists it; it can be given once, and also with `--check`. The script goes ahead without HOST only if all of these hold, and otherwise ends with **exit 5**, nothing raised, naming the one that fails: HOST is listed in `system.clusters` (if not: "not needed"); HOST does not answer (if it answers: run without the flag); every other listed server answers (only HOST may be missing); every server has the seven replicated tables; on every server the `{replica}` macro equals its name in `system.clusters` (so the name of HOST in Keeper is certain); at least one other server of HOST's shard is left; and Keeper no longer lists HOST for any of the seven tables. When it still does, the refusal prints the commands that are missing, "on SERVER: SYSTEM DROP REPLICA 'name' FROM TABLE sanzu.table", with the right name per table (`<shard>-<r>` for `sanzu.sink_generation`). Without the flag the refusal names the flag and this section; the flag is only for a server that is lost for good, and one that will come back: bring it back. The reason is stored with "(without HOST)" added. `HOST` is the name `system.clusters` lists, **without** the `-0` that the pod name adds on Kubernetes: on the lab cluster `{replica}` equals `host_name` on all four servers (read-only query, 2026-12-15), for example `chi-sanzu-sanzu-0-0`, while the pod is `chi-sanzu-sanzu-0-0-0`.
-4. **Start Connect.** It holds until `usable_from` (15 minutes after the raise).
-5. **Check the rollups for the hours around the loss** with `clickhouse/verify_rollups.sh --dropped-replica HOST --from 'YYYY-MM-DD HH:00' --to 'YYYY-MM-DD HH:00'` (plus `--docker`/`--helm` as usual; because without the flag the script also ends with exit 5 while the lost server is listed), and rebuild what differs ([rollups.md](rollups.md#rebuild-a-rollup-from-raw)). It checks only hours that have ended and are not older than 6 days.
-6. **Afterwards, replace the server** (recommended). Connect is the only thing at risk, so keep **Connect stopped**, not the server out: stop Connect before the rebuilt server comes up (bring it back under the same name with an empty disk). **First** drop `sanzu.schema_migrations` for the lost replica too (`SYSTEM DROP REPLICA '<r>' FROM TABLE sanzu.schema_migrations`, the eighth replicated table; the scripts do not check it, and without the drop its CREATE on the rebuilt server fails; shown in the live test), then create its tables again, run `clickhouse/raise_generation.sh --check` until it passes (a rebuilt server shows the old generation until it has fetched the table: [after a rebuild](#after-a-crash-a-power-failure-a-restore-or-a-replica-rebuild)), then start Connect. Kafka keeps the records meanwhile: 48 h, less the lag. The alternative is to remove the server from the cluster configuration (`<remote_servers>` in `clickhouse/config/server/config.d/sanzu.xml`, or `deploy/docker/2shard/remote-servers.xml` in the 2-shard test stack; `clickhouse.replicasCount` in the chart): lowering `replicasCount` may remove another replica than the lost one, so check which one before you do it; whether the remaining servers need a restart is not tested.
+4. **Set the consumer group back, so that rows whose only copy died are read from Kafka again.** Connect is still stopped.
 
-If the script refuses, do what the refusal names (for example the missing `SYSTEM DROP REPLICA` commands). **Do not start Connect without the raise.**
+   ```sh
+   clickhouse/replay_offsets.sh --docker --dropped-replica HOST --from '2026-12-16 10:00'            # the plan
+   clickhouse/replay_offsets.sh --docker --dropped-replica HOST --from '2026-12-16 10:00' --apply    # go on only with 0
+   ```
+
+   `--from` is the hour **before** the server was lost. If its replication was behind (a full disk, `SanzuClickHouseReplicationLag`), take the hour before that began. When in doubt go back further: rows that are still in raw are not stored again, it costs only time. Exit status 4: part of it is gone from Kafka; run it with `--accept-deleted` to get back the rest. [All refusals](#when-replay_offsetssh-refuses).
+5. **Start Connect, wait, then check, in this order.** It holds until `usable_from` (15 minutes after the raise).
+   1. Wait until this says `PAST` (exit status 0). `--to` is the first full hour after the loss.
+
+      ```sh
+      clickhouse/replay_offsets.sh --docker --dropped-replica HOST --caught-up --from '2026-12-16 10:00' --to '2026-12-16 12:00'
+      ```
+   2. Raw against Kafka, from one hour before `--from`, in UTC. The audit asks `clickhouse-01`; only if that is the lost server, run the first line too.
+
+      ```sh
+      export CLICKHOUSE_URL=http://$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose --env-file .env -f deploy/docker/compose.yaml ps -q clickhouse-02)"):8123
+      clickhouse/audit/provenance.py --docker --from 2026-12-16T09:00:00Z
+      ```
+
+      (On Kubernetes: [how to run the audit](#deleting-raw-rows-and-replaying-them-backfill), with `--dropped-replica HOST` for `replay_offsets.sh`.)
+      `unexplained` offsets: the loss goes back further. Stop Connect and repeat steps 4 and 5 with an earlier `--from`; no new raise is needed.
+   3. Only when the audit ends with 0, or what it misses is what Kafka no longer has: the rollups against raw.
+
+      ```sh
+      clickhouse/verify_rollups.sh --docker --dropped-replica HOST --from '2026-12-16 10:00' --to '2026-12-16 12:00'
+      ```
+
+      Differences are **expected** here: a rollup that had kept the rows got them a second time from the replay. [Rebuild](rollups.md#rebuild-a-rollup-from-raw) the hours and tables it names, then run it again until it ends with 0. While Connect runs, rebuild only after the time that `--caught-up` printed with `PAST` (60 minutes later); or stop Connect, rebuild, raise, start. **Never rebuild before the replay is through:** that would make the rollups as short as raw, and every check would then say OK. It checks only hours that have ended and are not older than 6 days.
+6. **Afterwards, replace the server** (recommended), under the same name and with an empty disk:
+   1. **Stop Connect** before the new server comes up. Kafka keeps the records meanwhile: 48 h, less the lag.
+   2. Start the server.
+   3. **Create its tables:**
+
+      ```sh
+      clickhouse/rebuild_tables.sh --docker --server clickhouse-02                                # Docker
+      clickhouse/rebuild_tables.sh --helm --namespace NS --release NAME --server chi-NAME-sanzu-0-1   # Kubernetes
+      ```
+
+      It copies the definitions from another server of the same shard, creates only what is missing and deletes nothing, so it can be repeated. Do not run the migrations for this: they skip everything that the other servers have recorded. Exit status 0: all tables are there. 1: it prints what ClickHouse refused; repair that, run it again ("replica already exists": the `SYSTEM DROP REPLICA` it prints was forgotten; a session that is still open: wait a minute). 3: stop Connect. 5: the new server, or another one of its shard, does not answer.
+   4. **Repeat `clickhouse/raise_generation.sh --docker --check` until it ends with 0.** A rebuilt server shows the old generation until it has fetched the table ([why this matters](#after-a-crash-a-power-failure-a-restore-or-a-replica-rebuild)).
+   5. Start Connect.
+
+   The alternative is to remove the server from the cluster configuration (`<remote_servers>` in `clickhouse/config/server/config.d/sanzu.xml`, or `deploy/docker/2shard/remote-servers.xml` in the 2-shard test stack; `clickhouse.replicasCount` in the chart): lowering `replicasCount` may remove another replica than the lost one, so check which one before you do it; whether the remaining servers need a restart is not tested.
+
+If the script refuses, do what the refusal names (for example the missing `SYSTEM DROP REPLICA` commands). **Do not start Connect without the raise,** and not before the offsets are set back: without that, the rows whose only copy died are gone once Kafka deletes them.
 
 ## SanzuConnectRestartLoop
 

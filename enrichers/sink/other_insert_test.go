@@ -23,30 +23,111 @@ func qidOf(process string, seq int, hash string) string {
 func TestTokenVerdict(t *testing.T) {
 	a, a2, b, sameAsA := qidOf("aa", 1, "1"), qidOf("aa", 2, "1"), qidOf("bb", 1, "2"), qidOf("bb", 2, "1")
 	tables := []string{"r1", "r2"}
+	log := func(inserts, raw []string, r1, r2 []string, dropped ...string) TokenLog {
+		return TokenLog{Inserts: inserts, Raw: raw, Rollups: map[string][]string{"r1": r1, "r2": r2}, Dropped: dropped}
+	}
+	type l = []string
+	c3 := qidOf("cc", 1, "3")
+	old1, old2 := "sanzu-sink-aa-1", "sanzu-sink-aa-2"
 	for name, c := range map[string]struct {
-		log            TokenLog
-		other, missing string
-		contested      bool
+		log                     TokenLog
+		other, unknown, missing string
 	}{
-		"one INSERT":                         {TokenLog{[]string{a}, []string{a}, map[string][]string{"r1": {a}, "r2": {a}}}, "", "", false},
-		"identical retry":                    {TokenLog{[]string{a, a2}, []string{a}, map[string][]string{"r1": {a}, "r2": {a2}}}, "", "", false},
-		"identical retry by another process": {TokenLog{[]string{a, sameAsA}, []string{a}, map[string][]string{"r1": {sameAsA}, "r2": {a}}}, "", "", false},
-		"other rows, raw first everywhere":   {TokenLog{[]string{a, b}, []string{a}, map[string][]string{"r1": {a}, "r2": {a}}}, "", "", true},
-		"one table from other rows":          {TokenLog{[]string{a, b}, []string{a}, map[string][]string{"r1": {a}, "r2": {b}}}, "r2", "", true},
-		"a table twice":                      {TokenLog{[]string{a, b}, []string{a}, map[string][]string{"r1": {a, b}, "r2": {a}}}, "r1", "", true},
-		"creator not logged, one row set":    {TokenLog{[]string{a, a2}, []string{a}, map[string][]string{"r1": {a}}}, "", "r2", false},
-		"creator not logged, two row sets":   {TokenLog{[]string{a, b}, []string{a}, map[string][]string{"r1": {a}}}, "", "r2", true},
-		"raw's creator not logged":           {TokenLog{[]string{a}, nil, map[string][]string{"r1": {a}}}, "", "raw", false},
-		"nothing logged":                     {TokenLog{}, "", "raw", false},
-		"older sink, its own retry": {TokenLog{[]string{"sanzu-sink-aa-1", "sanzu-sink-aa-2"}, []string{"sanzu-sink-aa-1"},
-			map[string][]string{"r1": {"sanzu-sink-aa-2"}, "r2": {"sanzu-sink-aa-1"}}}, "", "", false},
-		"older sink, a second writer": {TokenLog{[]string{"sanzu-sink-aa-1", b}, []string{b},
-			map[string][]string{"r1": {"sanzu-sink-aa-1"}, "r2": {b}}}, "r1", "", true},
+		"one INSERT":                         {log(l{a}, l{a}, l{a}, l{a}), "", "", ""},
+		"identical retry":                    {log(l{a, a2}, l{a}, l{a}, l{a2}, "r1"), "", "", ""},
+		"identical retry by another process": {log(l{a, sameAsA}, l{a}, l{sameAsA}, l{a}, "r1", "r2"), "", "", ""},
+		"other rows, raw first everywhere":   {log(l{a, b}, l{a}, l{a}, l{a}, "r1", "r2"), "", "", ""},
+		"one table from other rows":          {log(l{a, b}, l{a}, l{a}, l{b}, "r1", "r2"), "r2", "", ""},
+		"a table twice":                      {log(l{a, b}, l{a}, l{a, b}, l{a}), "r1", "", ""},
+		// the part exists (389), no log names its creator: a time limit between the commit and the log row
+		"creator not logged, one row set":    {log(l{a, a2}, l{a}, l{a}, nil, "r1", "r2"), "", "", ""},
+		"creator not logged, two row sets":   {log(l{a, b}, l{a}, l{a}, nil, "r1", "r2"), "", "r2", ""},
+		"raw's creator not logged, one set":  {log(l{a, a2}, nil, l{a}, nil, "r2"), "", "", ""},
+		"raw's creator not logged, two sets": {log(l{a, b}, nil, l{a}, l{a}), "", "r1,r2", ""},
+		"no part in any log, one row set":    {log(l{a, a2}, l{a}, l{a}, nil, "r1"), "", "", "r2"},
+		"no part in any log, two row sets":   {log(l{a, b}, l{a}, l{a}, nil, "r1"), "", "", "r2"},
+		// not every INSERT of the token is known: never right
+		"creator not logged, one row set, a gap":     {log(l{a, a2}, l{a}, l{a}, nil, "r1", "r2"), "", "r2", ""},
+		"creator not logged, an older sink's INSERT": {log(l{old1, old2}, l{old1}, l{old1}, nil, "r2"), "", "r2", ""},
+		"creator not logged, a foreign query id":     {log(l{a, "generated"}, l{a}, l{a}, nil, "r2"), "", "r2", ""},
+		"raw's creator not logged, one set, a gap":   {log(l{a, a2}, nil, l{a}, l{a}), "", "r1,r2", ""},
+		"every creator logged, a gap":                {log(l{a, a2}, l{a}, l{a}, l{a2}), "", "", ""},
+		"two raw parts, other rows":                  {log(l{a, b}, l{a, b}, l{a}, l{b}), "", "r1,r2", ""},
+		"two raw parts, the other order":             {log(l{b, a}, l{b, a}, l{a}, l{b}), "", "r1,r2", ""},
+		"two raw parts, a third INSERT in a rollup":  {log(l{a, b, c3}, l{b, a}, l{c3}, l{b}), "r1", "r1,r2", ""},
+		"two raw parts, the same rows":               {log(l{a, a2}, l{a2, a}, l{a}, l{a2}), "", "", ""},
+		"one of each":                                {log(l{a, b}, l{a}, l{b}, nil, "r2"), "r1", "r2", ""},
+		"nothing logged":                             {TokenLog{}, "", "", "r1,r2"},
+		"older sink, its own retry":                  {log(l{old1, old2}, l{old1}, l{old2}, l{old1}), "", "", ""},
+		"older sink, a second writer":                {log(l{old1, b}, l{b}, l{old1}, l{b}), "r1", "", ""},
 	} {
-		v := c.log.judge(tables)
-		if got := strings.Join(v.other, ","); got != c.other || strings.Join(v.missing, ",") != c.missing || v.contested != c.contested {
-			t.Errorf("%s: %+v, want other %q missing %q contested %v", name, v, c.other, c.missing, c.contested)
+		v := c.log.judge(TokenLogs{Tables: tables}, !strings.HasSuffix(name, "a gap"))
+		if strings.Join(v.other, ",") != c.other || strings.Join(v.unknown, ",") != c.unknown || strings.Join(v.missing, ",") != c.missing || v.logged != (name != "nothing logged") {
+			t.Errorf("%s: %+v, want other %q unknown %q missing %q", name, v, c.other, c.unknown, c.missing)
 		}
+	}
+}
+
+// uncheckedCount: countMetrics with the optional RollupsUnchecked.
+type uncheckedCount struct {
+	countMetrics
+	unchecked int
+}
+
+func (m *uncheckedCount) RollupsUnchecked(n int) { m.unchecked += n }
+
+// A rollup part that no server logged (the INSERT hit its time limit after the commit, seen live in a hand-over): its
+// identical retry is dropped there. A new owner must not conclude that the part was never written.
+func TestPartWithoutALoggedCreator(t *testing.T) {
+	for _, c := range []struct {
+		name                  string
+		second                int64 // the last offset of the second INSERT (the first has 0..9); -1: there is none
+		claim                 int64 // the new owner's claim is 0..claim
+		unver, unchecked, ins int
+	}{
+		{"identical retry", 9, 9, 0, 0, 0},
+		{"identical retry, the claim holds only some of the rows", 9, 4, 0, 0, 0},
+		{"identical retry, a gap in the logs", 9, 9, 0, 1, 0},
+		{"other rows", 4, 9, 0, 1, 0},
+		{"no 389 row: the part is missing for all the logs say", -1, 9, 0, 0, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			clock, m := newVClock(), &uncheckedCount{}
+			f := newFake(clock, 2, 1, faultCfg{rollups: 2})
+			f.pushRows = map[pushKey]string{} // MVOK comes from the logs
+			send := func(seq uint64, to int64) {
+				blk := testBlock(0, 1, 0, to, t0)
+				req := InsertRequest{Token: ceToken(0), Unit: 1, Day: ceDay}
+				for i := range blk.Rows {
+					req.Rows = append(req.Rows, &blk.Rows[i])
+				}
+				req.QueryID = QueryID{Process: "aa", Seq: seq, Weights: []int{1}, Rows: rowSetOf(req.Rows)}.String()
+				if err := f.Insert(context.Background(), req); err != nil {
+					t.Fatal(err)
+				}
+			}
+			send(1, 9)
+			f.logs.mvParts = slices.DeleteFunc(f.logs.mvParts, func(r mvRow) bool { return r.table == 2 })
+			if c.second >= 0 {
+				send(2, c.second)
+			}
+			if strings.HasSuffix(c.name, "a gap in the logs") { // another INSERT with the token may be missing
+				f.logs.gone = append(f.logs.gone, goneRow{queryRow{replica: f.allReplicas()[0], at: clock.Now()}, "crash"})
+			}
+			inserts := 0
+			be := &insertHook{f, func(ctx context.Context, r InsertRequest) error { inserts++; return f.Insert(ctx, r) }}
+			s := New(Config{Topic: "flows-raw", Now: clock.Now, Sleep: clock.Sleep, ReportInterval: -1, Metrics: m, HealLogWait: 10 * time.Second}, be)
+			if err := s.Start(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if _, err := s.Write(context.Background(), testBlock(0, 1, 0, c.claim, t0)); err != nil {
+				t.Fatal(err)
+			}
+			if int(m.rollupsUnver.Load()) != c.unver || m.unchecked != c.unchecked || inserts != c.ins {
+				t.Errorf("unverified %d, unchecked %d, INSERTs %d; want %d, %d, %d", m.rollupsUnver.Load(), m.unchecked, inserts, c.unver, c.unchecked, c.ins)
+			}
+		})
 	}
 }
 
@@ -143,10 +224,19 @@ func TestTokenLogs(t *testing.T) {
 		sqls = append(sqls, q)
 		row("ch-01", "", "", "")
 		switch {
+		case strings.Contains(q, "uptime()"):
+			for h, up := range map[string]string{"ch-01": "3601", "ch-02": "3599"} {
+				row(h, "", "", "")
+				row(h, "up", up, "")
+				row(h, "older", "query_log", "")
+				row(h, "older", "part_log", "")
+			}
 		case strings.Contains(q, "system.part_log"):
-			row("ch-01", a, "t_local", "")
-			row("ch-01", a, "r1", "")
-			row("ch-01", "generated", "r2", "")
+			row("ch-01", a, "t_local", "0")
+			row("ch-01", a, "r1", "0")
+			row("ch-01", a, "r2", "389")
+			row("ch-01", "generated", "r2", "0")
+			row("ch-01", "generated", "t_local", "389")
 		case strings.Contains(q, "query_id != initial_query_id"):
 			row("ch-02", "", "", "")
 			row("ch-02", "generated", b, "")
@@ -165,11 +255,11 @@ func TestTokenLogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := fmt.Sprint(l.Tables, l.Answered), "[r1 r2] [ch-01]"; got != want {
+	if got, want := fmt.Sprint(l.Tables, l.Answered, l.Whole), "[r1 r2] [ch-01] [ch-01]"; got != want {
 		t.Errorf("tables and answered %s, want %s", got, want)
 	}
-	v := l.Tokens["tok"].judge(l.Tables)
-	if len(l.Tokens["tok"].Inserts) != 2 || v.raw != a || strings.Join(v.other, ",") != "r2" || strings.Join(v.by, ",") != b {
+	v := l.Tokens["tok"].judge(l, true)
+	if len(l.Tokens["tok"].Inserts) != 2 || v.raw != a || strings.Join(v.other, ",") != "r2" || strings.Join(v.by, ",") != b || fmt.Sprint(l.Tokens["tok"].Dropped) != "[r2]" {
 		t.Errorf("%+v, verdict %+v", l.Tokens["tok"], v)
 	}
 	granted := strings.Fields("query_id initial_query_id type event_date event_time Settings database table partition_id part_name event_type error rows merged_from")
@@ -180,7 +270,7 @@ func TestTokenLogs(t *testing.T) {
 			}
 		}
 	}
-	if len(sqls) != 3 || !strings.Contains(sqls[2], "error = 0") || !strings.Contains(sqls[2], "'generated'") {
+	if len(sqls) != 4 || !strings.Contains(sqls[2], "error IN (0, 389)") || !strings.Contains(sqls[2], "'generated'") {
 		t.Errorf("queries %q", sqls)
 	}
 }

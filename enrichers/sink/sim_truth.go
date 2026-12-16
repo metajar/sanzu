@@ -17,6 +17,8 @@ import (
 //   - short, counted: a push of the row's INSERT failed after raw committed, and the sink counted that INSERT (a
 //     heal that gave up names its token or part; an identical retry given up is counted by the process that
 //     sent it);
+//   - short, unchecked: the sink named the INSERT's token as "not checked", and the simulator knows why the server
+//     logs could not decide (uncheckedReason). With whole logs it is a failure;
 //   - short, stale: the push died with its sender, and no process met the part while it was young enough to heal;
 //   - short or over, race: the push of an INSERT failed and another writer's INSERT under the same token, with
 //     other rows, reached the rollups first;
@@ -67,11 +69,12 @@ type truth struct {
 	rollupLost       map[pushKey]bool               // rollup j lost the part of the token's INSERT with its only copy
 	sent             map[bkey]map[int]bool          // the processes that sent an INSERT under the token and got an error last
 
-	cmu     sync.Mutex
-	counted []countedHeal
-	gaveUp  map[int]map[bkey]bool // filled by check: tokens excused by a process's count of given-up retries
-	seen    map[seenKey]time.Time // when the process first met the part while it could heal it
-	ended   map[int]time.Time     // processes that are gone
+	cmu       sync.Mutex
+	counted   []countedHeal
+	unchecked map[bkey]string       // tokens the sink named as "not checked", and the reason (uncheckedReason)
+	gaveUp    map[int]map[bkey]bool // filled by check: tokens excused by a process's count of given-up retries
+	seen      map[seenKey]time.Time // when the process first met the part while it could heal it
+	ended     map[int]time.Time     // processes that are gone
 }
 
 type push struct {
@@ -351,6 +354,9 @@ func (c *countLog) Handle(ctx context.Context, r slog.Record) error {
 			}
 			return true
 		})
+		if strings.HasPrefix(r.Message, "the server logs do not say whether") {
+			c.f.uncheckedLine(bkey{shard, day, token})
+		}
 		if verify { // every RollupsUnverified(1) has exactly one such line, with the token of the INSERT it belongs to
 			c.f.countLine(c.proc, strings.HasPrefix(r.Message, "rows found stored that this process did not send"), bkey{shard, day, token})
 		}
@@ -376,8 +382,11 @@ func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int
 	// The rebuild vouches only for the row under the token it had in raw then: a row that raw got again under another
 	// token (a replay after a delete and a raise) is judged as if there had been no rebuild.
 	if tok, ok := f.truth.rebuiltTok[id]; bad == "" && ok && p.token == tok && f.truth.rebuilt[id.t/3600] {
+		if strings.HasPrefix(class, "rollup_short_unchecked_") {
+			class = "rollup_short_unchecked"
+		}
 		switch class {
-		case "rollup_short_counted", "rollup_short_race", "rollup_short_stale", "rollup_short_late_claim", "rollup_short_index_reused", "rollup_short_repair_cut_by_keeper_outage",
+		case "rollup_short_counted", "rollup_short_unchecked", "rollup_short_race", "rollup_short_stale", "rollup_short_late_claim", "rollup_short_index_reused", "rollup_short_repair_cut_by_keeper_outage",
 			"rollup_over_race", "rollup_over_index_reused", "rollup_over_disk_lost_record":
 			return "", fmt.Sprintf("REBUILD: the hour of row (%d,%d) was rebuilt from raw, and rollup %d still differs from raw afterwards (%s)", id.p, id.o, j, class)
 		}
@@ -467,6 +476,12 @@ func (f *fakeCH) shortVerdict(j int, id identity, p *fpart, giveUps map[int]int)
 	}
 	if f.wasCounted(id, p, own, giveUps) {
 		return "rollup_short_counted", ""
+	}
+	if why, ok := t.unchecked[own]; ok && why == "" {
+		return "", fmt.Sprintf("SHORT: only unchecked although the logs were whole (%s)", p.token)
+	} else if ok {
+		simUncheckedAdd(why)
+		return "rollup_short_unchecked_" + why, ""
 	}
 	if f.repairCutByOutage(id, p, own) {
 		return "rollup_short_repair_cut_by_keeper_outage", "" // documented limit
@@ -565,6 +580,92 @@ func (f *fakeCH) wasCounted(id identity, p *fpart, own bkey, _ map[int]int) bool
 		}
 	}
 	return false
+}
+
+// uncheckedLine: the sink's WARN that the server logs do not say whether the rollups of the token k are right. One
+// WARN with a reason is enough: several processes may name the token.
+func (f *fakeCH) uncheckedLine(k bkey) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.truth.unchecked == nil {
+		f.truth.unchecked = map[bkey]string{}
+	}
+	if f.truth.unchecked[k] == "" {
+		f.truth.unchecked[k] = f.uncheckedReason(k)
+	}
+}
+
+// simUnchecked: rollup rows judged rollup_short_unchecked in this test binary, by reason.
+var (
+	simUncheckedMu sync.Mutex
+	simUnchecked   = map[string]int{}
+)
+
+func simUncheckedAdd(why string) {
+	simUncheckedMu.Lock()
+	simUnchecked[why]++
+	simUncheckedMu.Unlock()
+}
+
+// SimUnchecked: the numbers of rollup_short_unchecked by reason, for the sweeps' output.
+func SimUnchecked() string {
+	simUncheckedMu.Lock()
+	defer simUncheckedMu.Unlock()
+	return fmt.Sprintf("silent or restarted %d, not flushed %d, two sets of rows %d, log rows lost (only reason) %d, denied %d",
+		simUnchecked["silent"], simUnchecked["not_flushed"], simUnchecked["two_sets"], simUnchecked["log_lost"], simUnchecked["denied"])
+}
+
+// uncheckedReason: why the server logs cannot decide now about the INSERTs under k, by what the simulator knows and not
+// by what the sink says; "" if they can. log_lost holds for the whole replica, whatever the token: it comes last, so that
+// its number is the rows that nothing narrower excuses. Caller holds f.mu.
+func (f *fakeCH) uncheckedReason(k bkey) string {
+	now := f.clock.Now()
+	if f.originsErr != nil || f.noQueryLog || f.mvLogLag > 0 {
+		return "denied" // or empty, or late: only direct tests set these
+	}
+	period := now.Add(-2*10*time.Minute - time.Hour) // the longest the sink reads back (judgeTokens)
+	first := period
+	if l := f.truth.sends[k]; len(l) > 0 && l[0].start.After(first) {
+		first = l[0].start
+	}
+	for _, r := range f.reps[k.shard] { // silent now, or restarted since the token's first INSERT
+		if up, ok := f.down[r]; ok && up.After(first) {
+			return "silent"
+		}
+	}
+	ct, _ := parseClaimToken(k.token)
+	qids := map[string]bool{}
+	late := false
+	for _, q := range f.logs.queries {
+		if q.ct == ct && q.qid != "" {
+			qids[q.qid] = true
+			late = late || q.flushed.After(now)
+		}
+	}
+	for _, m := range f.logs.mvParts {
+		late = late || qids[m.qid] && m.flushed.After(now)
+	}
+	for _, m := range f.logs.parts {
+		late = late || qids[m.qid] && m.flushed.After(now)
+	}
+	if late {
+		return "not_flushed"
+	}
+	some := ""
+	for q := range qids {
+		if some == "" {
+			some = q
+		}
+		if !sameRows(q, some) {
+			return "two_sets"
+		}
+	}
+	for _, r := range f.reps[k.shard] {
+		if slices.ContainsFunc(f.logs.gone, func(g goneRow) bool { return g.replica == r && g.at.After(period) }) {
+			return "log_lost"
+		}
+	}
+	return ""
 }
 
 type failedRowCell struct {

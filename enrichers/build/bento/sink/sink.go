@@ -67,7 +67,7 @@ func outputSpec() *service.ConfigSpec {
 		Field(service.NewStringEnumField("mode", "claims", "rows").Description("claims: sequenced claims. rows: DLQ replay, no sequencing, token per row from token_meta. Rows mode needs ONE record per batch, because a batch goes out under the first row's token; connect/dlq/replay.yaml sets it.").Default("claims")).
 		Field(service.NewStringField("token_meta").Description("rows mode: metadata key holding the per-row token.").Default("")).
 		Field(service.NewIntField("max_rows").Default(50000)).
-		Field(service.NewStringListField("rollup_tables").Description("Local rollup tables the materialized views of local_table push to. A stored part whose creating INSERT has a NewPart in each of them (system.part_log, same query id) was pushed completely: the heal leaves it alone (sanzu_sink_rollup_heals_total{result=\"mv_ok\"}). Empty: every stored young part is re-sent or counted.").Default([]any{"flows_1m_local", "flows_5m_local", "flows_1h_local"})).
+		Field(service.NewStringListField("rollup_tables").Description("Local rollup tables the materialized views of local_table push to, each of which gets a part from every INSERT. The shipped flows_distinct_5m_local and flows_distinct_1h_local are always included. The target of a view of your own need not be named: its parts are compared with raw, but a missing one is not reported, because the view may filter rows. Name it here only if its view has no filter. A stored part whose creating INSERT has a NewPart in each of them (system.part_log, any INSERT with its token) was pushed completely: the heal leaves it alone (sanzu_sink_rollup_heals_total{result=\"mv_ok\"}). Empty: every stored young part is re-sent or counted.").Default([]any{"flows_1m_local", "flows_5m_local", "flows_1h_local"})).
 		Field(service.NewBoolField("heal_rollups").Description("Rows found stored that this process did not send, in a part younger than identical_retry_timeout, may be the raw half of an INSERT whose sender stopped before its rollup pushes finished. The sink then re-sends that INSERT identically (token read from system.query_log, row count from system.part_log, row set verified against raw) so that the rollups catch up; when it cannot recover the INSERT exactly it only counts it (sanzu_sink_rollup_heals_total{result}, sanzu_sink_rollups_unverified_total). Needs SELECT on system.part_log and system.query_log. false: never re-send, never count.").Default(true)).
 		Field(service.NewIntField("claim_concurrency").Description("Claims of one block (a block is cut at every day change, so a midnight with interleaved collector clocks gives many short ones) resolved at a time; 1 = one at a time. EXPERIMENTAL above 1: the property test (which covers the claim state machine) runs claims one at a time.").Default(1)).
 		Field(service.NewDurationField("min_insert_interval").Description("Minimum time between INSERTs of one partition.").Default("5s")).
@@ -485,18 +485,18 @@ func setInFlightGauge() {
 // ---- metrics and logging ----
 
 type metrics struct {
-	rows, claimsLost, rollupsUnv, errs, skipped, inserts, lookupRows, detail, settles, foreign, future, heals, window, expired *service.MetricCounter
-	spans                                                                                                                      *service.MetricGauge
-	blocked                                                                                                                    *service.MetricGauge
-	rawTTL, ageLimit                                                                                                           *service.MetricGauge
-	lookupT, insertT, insertRows                                                                                               *service.MetricTimer
+	rows, claimsLost, rollupsUnv, unchecked, errs, skipped, inserts, lookupRows, detail, settles, foreign, future, heals, window, expired *service.MetricCounter
+	spans                                                                                                                                 *service.MetricGauge
+	blocked                                                                                                                               *service.MetricGauge
+	rawTTL, ageLimit                                                                                                                      *service.MetricGauge
+	lookupT, insertT, insertRows                                                                                                          *service.MetricTimer
 }
 
 // The label values of the sink's counters. A value that enrichers/sink uses and these lists lack fails
 // TestCountersExistAtZeroFromTheStart.
 var (
 	rowResults  = []string{"inserted", "already_stored", "dlq"}
-	windowKinds = []string{"units", "units_partial", "stats", "edges"}
+	windowKinds = []string{"units", "units_partial", "units_short", "layout_unread", "stats", "edges"}
 	errClasses  = []string{core.ClassTransient.String(), core.ClassData.String(), core.ClassConfig.String()}
 	healResults = []string{core.HealOK, core.HealMVOK, core.HealNoLog, core.HealForeign, core.HealNotInClaim, core.HealMerged,
 		core.HealRowSet, core.HealFailed, core.HealOldGeneration, core.HealWindowShort, core.HealOtherInsert}
@@ -508,6 +508,7 @@ func newMetrics(m *service.Metrics) *metrics {
 		blocked:    m.NewGauge("sanzu_sink_partition_blocked_seconds", "partition", "reason"),
 		claimsLost: m.NewCounter("sanzu_sink_claims_lost_total"),
 		rollupsUnv: m.NewCounter("sanzu_sink_rollups_unverified_total"),
+		unchecked:  m.NewCounter("sanzu_sink_rollups_unchecked_total"),
 		errs:       m.NewCounter("sanzu_sink_errors_total", "class"),
 		skipped:    m.NewCounter("sanzu_sink_replicas_skipped_total", "replica"),
 		lookupT:    m.NewTimer("sanzu_sink_lookup_seconds"),
@@ -535,7 +536,7 @@ func newMetrics(m *service.Metrics) *metrics {
 // value, and increase() of a series that never changed is 0: an alert would miss that event. Only
 // skipped is left out: its label is a replica's name, not known here.
 func (m *metrics) declare() {
-	for _, c := range []*service.MetricCounter{m.claimsLost, m.rollupsUnv, m.lookupRows, m.inserts, m.detail, m.settles, m.foreign, m.future, m.expired} {
+	for _, c := range []*service.MetricCounter{m.claimsLost, m.rollupsUnv, m.unchecked, m.lookupRows, m.inserts, m.detail, m.settles, m.foreign, m.future, m.expired} {
 		c.Incr(0)
 	}
 	for _, l := range []struct {
@@ -558,6 +559,7 @@ func (m *metrics) PartitionBlocked(p int32, reason string, s float64) {
 }
 func (m *metrics) ClaimsLost(n int)               { m.claimsLost.Incr(int64(n)) }
 func (m *metrics) RollupsUnverified(n int)        { m.rollupsUnv.Incr(int64(n)) }
+func (m *metrics) RollupsUnchecked(n int)         { m.unchecked.Incr(int64(n)) } // sink.UncheckedMetrics
 func (m *metrics) RollupHeals(r string, n int)    { m.heals.Incr(int64(n), r) }
 func (m *metrics) Errors(c string, n int)         { m.errs.Incr(int64(n), c) }
 func (m *metrics) ReplicaSkipped(r string, n int) { m.skipped.Incr(int64(n), r) }
@@ -578,7 +580,7 @@ func (m *metrics) RowAgeLimit(rawTTL, limit float64) {
 	m.ageLimit.SetFloat64(limit)
 }
 
-// WindowReads: reads of the INSERT history (units, units_partial) and of the deduplication records
+// WindowReads: reads of the INSERT history (units, units_partial, units_short, layout_unread) and of the deduplication records
 // (stats, edges); sink.WindowMetrics.
 func (m *metrics) WindowReads(kind string, n int) { m.window.Incr(int64(n), kind) }
 
