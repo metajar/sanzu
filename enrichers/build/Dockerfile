@@ -106,7 +106,7 @@ COPY --from=connect-build /licenses /licenses
 # (root for this one step: the base stage has already set the user)
 USER 0:0
 RUN --mount=type=bind,from=connect-build,source=/src/licences/readme.sh,target=/tmp/readme.sh \
-    sh /tmp/readme.sh base "${BASE_IMAGE}" >>/licenses/README.txt
+    sh /tmp/readme.sh base "${BASE_IMAGE}" >>/licenses/README.txt && chmod a-w /licenses # COPY makes it 755
 USER 10001:10001
 COPY --from=connect-build /out/redpanda-connect /redpanda-connect
 ENTRYPOINT ["/redpanda-connect"]
