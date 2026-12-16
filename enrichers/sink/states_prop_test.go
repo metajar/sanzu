@@ -624,6 +624,9 @@ func (p *proc) Insert(ctx context.Context, req InsertRequest) (err error) {
 		p.refused = time.Now().Add(time.Hour) // it gets no retry through: it is stopped before
 	}
 	p.mu.Unlock()
+	if told != nil {
+		defer close(told) // by whatever way the INSERT ends: raiseBehind waits for it
+	}
 	if mid && s.slotOf(p.w.id) >= 0 {
 		s.reach.add("handoff_mid_claim", 1)
 		s.handoff(req.Partition, s.slotOf(p.w.id))
@@ -651,9 +654,7 @@ func (p *proc) Insert(ctx context.Context, req InsertRequest) (err error) {
 		if err == nil && s.st.ghosts && s.ghostTwin(p, req) {
 			return errTrouble // the process is gone before it reads the OK
 		}
-		if told != nil {
-			close(told)
-		} else if drop {
+		if told == nil && drop {
 			s.lateLanded(p, req.Partition, sent)
 		}
 		return err
