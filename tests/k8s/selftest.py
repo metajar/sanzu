@@ -10,6 +10,7 @@ all tests pass and every mutant is caught; 1 otherwise.
 """
 import os
 import sys
+import tempfile
 import types
 import traceback
 
@@ -36,6 +37,16 @@ class Env:
     def __init__(self, mutation=None):
         self.mutation = mutation  # (module file, replacements)
         self.cache = {}
+        self.path_override = None
+        if mutation and mutation[0].endswith(".sh"):   # a shell file: a mutated copy in a temp directory
+            src = open(STORAGE_CHECK).read()
+            for old, new in mutation[1]:
+                assert src.count(old) == 1, f"mutant: {old!r} occurs {src.count(old)} times"
+                src = src.replace(old, new)
+            self._tmp = tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False)
+            self._tmp.write(src)
+            self._tmp.close()
+            self.path_override = self._tmp.name
 
     def mod(self, name):
         if name in self.cache:
@@ -672,6 +683,84 @@ def r_real_drill_refuses_without_the_script(env):
 
 
 # ----------------------------------------------------------------------------------------------------------
+# tests/helm/kind/storage_check.sh: the sink schema checks, run with stubbed kubectl/ClickHouse
+# ----------------------------------------------------------------------------------------------------------
+import subprocess
+
+STORAGE_CHECK = os.path.join(os.path.dirname(os.path.dirname(HERE)), "tests", "helm", "kind", "storage_check.sh")
+
+
+def sink_block(env):
+    """The lines between the two marker comments of storage_check.sh (the file itself runs a whole kind test)."""
+    src = open(env.path_override or STORAGE_CHECK).read().splitlines()
+    a = next(i for i, l in enumerate(src) if l.startswith("# --- sink schema checks begin"))
+    b = next(i for i, l in enumerate(src) if l.startswith("# --- sink schema checks end"))
+    return "\n".join(src[a:b + 1])
+
+
+def run_sink_checks(env, answers, with_migration=True, raise_out=None, raise_rc=0):
+    """answers: {substring of the SQL: output}. -> (rc, stderr)."""
+    block = sink_block(env)
+    with tempfile.TemporaryDirectory() as d:
+        os.makedirs(os.path.join(d, "clickhouse", "migrations"))
+        if with_migration:
+            open(os.path.join(d, "clickhouse", "migrations", "0216_dedup_windows.sql"), "w").close()
+        script = os.path.join(d, "clickhouse", "raise_generation.sh")
+        out = raise_out if raise_out is not None else \
+            "raise_generation: 2 of 2 replica(s) answer (replica, generation, usable from):\\nraise_generation: all replicas show generation 0; the highest in raw is 0."
+        with open(script, "w") as f:
+            f.write(f"#!/bin/sh\nprintf '{out}\\n' >&2\nexit {raise_rc}\n")
+        os.chmod(script, 0o755)
+        lines = ["chi_pods() { printf 'chi-0\\nchi-1\\n'; }", "NS=sanzu REL=sanzu", "note() { echo \"NOTE $*\" >&2; }",
+                 "phase() { :; }", "die() { echo \"DIE $*\" >&2; exit 1; }",
+                 "wait_for() { shift 2; \"$@\" || die \"timed out: $*\"; }"]
+        cases = "\n".join(f"        *{k!r}*) printf '%b\\n' {v!r} ;;" for k, v in answers.items())
+        lines.append("chq() { local q=${2:-$1}; case \"$q\" in\n" + cases + "\n        *) echo \"UNEXPECTED QUERY $q\" >&2; return 1 ;; esac; }")
+        lines.append(block)
+        lines.append("sink_checks")
+        p = subprocess.run(["bash", "-c", "\n".join(lines)], cwd=d, capture_output=True, text=True, timeout=60)
+        return p.returncode, p.stderr
+
+
+GOOD = {
+    "name = 'sanzu_unit'": "flows:UInt64\nflows_local:UInt64",
+    "PROJECTION prov_units": "1\t0",
+    "system.mutations": "0",
+    "system.parts WHERE database": "0",
+    "replicated_deduplication_window = 250000": "6",
+}
+
+
+@test
+def h4_sink_checks_pass_and_skip(env):
+    rc, err = run_sink_checks(env, GOOD)
+    eq(rc, 0, err)
+    ok("generation 0 on all 2 replicas" in err, err)
+    rc, err = run_sink_checks(env, {}, with_migration=False)
+    eq(rc, 0, err)
+    ok("skipped: migration 0216 is not in this tree" in err, err)
+
+
+@test
+def h4_sink_checks_fail_on_each_defect(env):
+    for name, patch, want in [
+        ("sanzu_unit UInt32", {"name = 'sanzu_unit'": "flows:UInt32\nflows_local:UInt64"}, "sanzu_unit is not UInt64"),
+        ("prov_bm still there", {"PROJECTION prov_units": "1\t1"}, "prov_bm"),
+        ("prov_units missing", {"PROJECTION prov_units": "0\t0"}, "prov_bm"),
+        ("a part without prov_units", {"system.parts WHERE database": "3"}, "units_everywhere"),
+        ("windows not 250000", {"replicated_deduplication_window = 250000": "5"}, "of the six tables"),
+    ]:
+        rc, err = run_sink_checks(env, dict(GOOD, **patch))
+        ok(rc == 1 and want in err, f"{name}: rc {rc}: {err}")
+    rc, err = run_sink_checks(env, GOOD, raise_out="raise_generation: all replicas show generation 7; x")
+    ok(rc == 1 and "not generation 0" in err, err)
+    rc, err = run_sink_checks(env, GOOD, raise_rc=5)
+    ok(rc == 1 and "--check failed" in err, err)
+    rc, err = run_sink_checks(env, GOOD, raise_out="raise_generation: 1 of 2 replica(s) answer\\nraise_generation: all replicas show generation 0;")
+    ok(rc == 1 and "not all 2 replicas answered" in err, err)
+
+
+# ----------------------------------------------------------------------------------------------------------
 # rule removed -> test fails
 
 # ----------------------------------------------------------------------------------------------------------
@@ -739,6 +828,18 @@ mutant("Connect starts after a failed raise", "restore_drill",
 mutant("the real restore drill starts without raise_generation.sh", "restore_drill",
        [("if not a.dry_run and not os.access(script, os.X_OK):", "if False:")],
        ["r_real_drill_refuses_without_the_script"])
+
+
+mutant("sink checks: UInt32 is accepted", "storage_check.sh",
+       [('[ "$got" = "flows:UInt64 flows_local:UInt64 " ] ||', 'true ||')], ["h4_sink_checks_fail_on_each_defect"])
+mutant("sink checks: prov_bm may stay", "storage_check.sh",
+       [("[ \"$got\" = $'1\\t0' ] ||", "true ||")], ["h4_sink_checks_fail_on_each_defect"])
+mutant("sink checks: parts without prov_units pass", "storage_check.sh",
+       [('[ "$got" = 0 ] || die "$p: $got active part(s)', 'true || die "$p: $got active part(s)'),
+        ('wait_for "$p: every active part of flows_local has prov_units" 300 units_everywhere "$p"', "true")],
+       ["h4_sink_checks_fail_on_each_defect"])
+mutant("sink checks: generation is not checked", "storage_check.sh",
+       [("grep -q 'all replicas show generation 0;'", "grep -q 'replicas show'")], ["h4_sink_checks_fail_on_each_defect"])
 
 
 # ----------------------------------------------------------------------------------------------------------

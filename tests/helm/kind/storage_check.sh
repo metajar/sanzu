@@ -3,6 +3,8 @@
 #   SANZU_KIND_FROM=<git ref>  install that ref's chart, put data in, then upgrade to this tree by
 #                              running the Helm steps of docs/upgrade-0.2.0.md (upgrade_block), as written
 #   SANZU_KIND_COLD=1          fresh install of this tree with clickhouse.coldStorage.enabled=true
+# After the upgrade SANZU_KIND_FROM also checks the sink's schema on every replica (sink_checks: sanzu_unit UInt64,
+# prov_units built and prov_bm gone, the six deduplication windows, raise_generation.sh --check = generation 0).
 # Both then check: nothing lost in raw and the rollups on either replica, ClickHouse's directories are
 # volume mounts, parts move to disk `cold` and back, everything survives deleting the replica pods,
 # and both Grafana datasources work.
@@ -208,6 +210,55 @@ upgrade_block() {
     for n in 5 6 7 8; do guide_step "$n" | grep . || return 1; done
 }
 
+# --- sink schema checks begin (tests/k8s/selftest.py extracts this block between the two marker lines)
+# After the upgrade from a 0.1.1 chart (SANZU_KIND_FROM): what migrations 0215 to 0219 must have left on every
+# replica. Skipped, with a message, when migration 0216 is not in this tree (an older base without the sink).
+SINK_MIGRATION=clickhouse/migrations/0216_dedup_windows.sql
+SINK_LOCALS="'flows_local', 'flows_1m_local', 'flows_5m_local', 'flows_1h_local', 'flows_distinct_5m_local', 'flows_distinct_1h_local'"
+mutations_done() {
+    [ "$(chq "$1" "SELECT count() FROM system.mutations WHERE database = 'sanzu' AND table = 'flows_local' AND NOT is_done")" = 0 ]
+}
+parts_without_units() {  # active parts of flows_local that have no prov_units projection part
+    chq "$1" "SELECT count() FROM system.parts WHERE database = 'sanzu' AND table = 'flows_local' AND active AND rows > 0
+              AND name NOT IN (SELECT parent_name FROM system.projection_parts
+                               WHERE database = 'sanzu' AND table = 'flows_local' AND name = 'prov_units' AND active)"
+}
+units_everywhere() { [ "$(parts_without_units "$1")" = 0 ]; }
+sink_checks() {
+    local p got n out
+    if [ ! -e "$SINK_MIGRATION" ]; then
+        note "sink schema checks skipped: migration 0216 is not in this tree"
+        return 0
+    fi
+    phase "sink schema after the upgrade (0215-0219)"
+    n=$(chi_pods | wc -l)
+    for p in $(chi_pods); do
+        got=$(chq "$p" "SELECT concat(table, ':', type) FROM system.columns
+                        WHERE database = 'sanzu' AND table IN ('flows', 'flows_local') AND name = 'sanzu_unit' ORDER BY table" | tr '\n' ' ')
+        [ "$got" = "flows:UInt64 flows_local:UInt64 " ] || die "$p: sanzu_unit is not UInt64 on flows and flows_local: '$got'"
+        got=$(chq "$p" "SELECT position(create_table_query, 'PROJECTION prov_units') > 0, position(create_table_query, 'PROJECTION prov_bm') > 0
+                        FROM system.tables WHERE database = 'sanzu' AND name = 'flows_local'")
+        [ "$got" = $'1\t0' ] || die "$p: flows_local must have the projection prov_units and not prov_bm (prov_units, prov_bm = '$got')"
+        wait_for "$p: no unfinished mutation on flows_local" 900 mutations_done "$p"
+        wait_for "$p: every active part of flows_local has prov_units" 300 units_everywhere "$p"
+        got=$(parts_without_units "$p")
+        [ "$got" = 0 ] || die "$p: $got active part(s) of flows_local have no prov_units projection part"
+        got=$(chq "$p" "SELECT count() FROM system.tables WHERE database = 'sanzu' AND name IN ($SINK_LOCALS)
+                        AND position(engine_full, 'replicated_deduplication_window = 250000') > 0
+                        AND position(engine_full, 'replicated_deduplication_window_seconds = 3600') > 0")
+        [ "$got" = 6 ] || die "$p: $got of the six tables have replicated_deduplication_window 250000 and 3600 s (6 expected)"
+        note "$p: sanzu_unit UInt64 on flows and flows_local; prov_units built on every active part, prov_bm gone; six tables at 250000 / 3600"
+    done
+    out=$(clickhouse/raise_generation.sh --helm --namespace "$NS" --release "$REL" --check 2>&1) ||
+        { printf '%s\n' "$out" >&2; die "raise_generation.sh --helm --check failed"; }
+    printf '%s\n' "$out" | grep -q 'all replicas show generation 0;' ||
+        { printf '%s\n' "$out" >&2; die "raise_generation.sh --check: not generation 0 on all replicas"; }
+    printf '%s\n' "$out" | grep -Eq "raise_generation: $n of $n replica" ||
+        { printf '%s\n' "$out" >&2; die "raise_generation.sh --check: not all $n replicas answered"; }
+    note "raise_generation.sh --helm --check: generation 0 on all $n replicas"
+}
+# --- sink schema checks end
+
 upgrade_from() {
     local old="$work/old" p exporters before ids0 run="$work/run" block
     mkdir -p "$old" "$run"
@@ -260,6 +311,7 @@ upgrade_from() {
     phase "after the upgrade"
     wait_tiers
     migrations_recorded
+    sink_checks
     [ "$ids0" = "$(pvc_ids)" ] || die "the upgrade replaced PVCs: $ids0 -> $(pvc_ids)"
     note "PVCs unchanged by the upgrade: $(tr '\n' ' ' <<<"$ids0")"
     same "$before" "$exporters" "rows stored before the upgrade"
