@@ -496,7 +496,7 @@ type metrics struct {
 // TestCountersExistAtZeroFromTheStart.
 var (
 	rowResults  = []string{"inserted", "already_stored", "dlq"}
-	windowKinds = []string{"units", "units_partial", "units_short", "stats", "edges"}
+	windowKinds = []string{"units", "units_partial", "units_short", "layout_unread", "stats", "edges"}
 	errClasses  = []string{core.ClassTransient.String(), core.ClassData.String(), core.ClassConfig.String()}
 	healResults = []string{core.HealOK, core.HealMVOK, core.HealNoLog, core.HealForeign, core.HealNotInClaim, core.HealMerged,
 		core.HealRowSet, core.HealFailed, core.HealOldGeneration, core.HealWindowShort, core.HealOtherInsert}
@@ -578,7 +578,7 @@ func (m *metrics) RowAgeLimit(rawTTL, limit float64) {
 	m.ageLimit.SetFloat64(limit)
 }
 
-// WindowReads: reads of the INSERT history (units, units_partial) and of the deduplication records
+// WindowReads: reads of the INSERT history (units, units_partial, units_short, layout_unread) and of the deduplication records
 // (stats, edges); sink.WindowMetrics.
 func (m *metrics) WindowReads(kind string, n int) { m.window.Incr(int64(n), kind) }
 
