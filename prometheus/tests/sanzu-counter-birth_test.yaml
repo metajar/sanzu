@@ -1,0 +1,631 @@
+# promtool unit tests: alerts on counters whose first sample is already their final value, and the
+# opposite error, an old count that only looks new (make test-monitoring-rules).
+#
+# increase() and rate() of a series that never changed are 0, so a counter that counts before its
+# first scrape, or whose series is created at its first event, needs a clause of its own (the comment
+# of group sanzu-sink in prometheus/rules/sanzu-alerts.yaml). Every case names its instances:
+#   born      the series appears at its final value; the target was scraped all along
+#   newpod    a new process on a new instance (a Kubernetes pod) counted before its first scrape
+#   samecount the process restarted on its instance and counted up to the same value before its first
+#             scrape: the value never drops, so increase() sees no reset
+# and these must stay silent:
+#   old       an old count on an old process that Prometheus sees for the first time (Prometheus restart)
+#   gap       an old count that comes back after the target was unreachable (up 0) for longer than the window
+#   nodata    the same after Prometheus itself was down (no up either)
+#   restarted the process restarted and counted nothing since
+# A series the process creates at its start (no label, or the engine's own) cannot be born later: those
+# alerts have no case "born". The last case holds the alerts on a sustained rate: they do not see a
+# single first count, on purpose, and must fire for a series that starts absent and keeps rising.
+# The test clock starts at 0, so a process_start_time_seconds below 0 is a process older than the test.
+rule_files:
+  - ../rules/sanzu-alerts.yaml
+  - ../rules/sanzu-enrichers.yaml
+  - ../rules/sanzu-ops-alerts.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # Window 30 minutes; the counts come at minute 40.
+  - name: SanzuSinkUnverified, first counts
+    interval: 1m
+    input_series:
+      - series: 'sanzu_sink_rollups_unverified_total{job="connect", instance="born:4195", label="clickhouse"}'
+        values: '_x40 1x40'
+      - series: 'up{job="connect", instance="born:4195"}'
+        values: '1x80'
+      - series: 'process_start_time_seconds{job="connect", instance="born:4195"}'
+        values: '-7200x80'
+      - series: 'sanzu_sink_rollups_unverified_total{job="connect", instance="newpod:4195", label="clickhouse"}'
+        values: '_x40 1x40'
+      - series: 'up{job="connect", instance="newpod:4195"}'
+        values: '_x40 1x40'
+      - series: 'process_start_time_seconds{job="connect", instance="newpod:4195"}'
+        values: '_x40 2390x40'
+      - series: 'sanzu_sink_rollups_unverified_total{job="connect", instance="samecount:4195", label="clickhouse"}'
+        values: '1x38 _ 1x40'
+      - series: 'up{job="connect", instance="samecount:4195"}'
+        values: '1x38 0 1x40'
+      - series: 'process_start_time_seconds{job="connect", instance="samecount:4195"}'
+        values: '-7200x38 _ 2390x40'
+    promql_expr_test:
+      - eval_time: 39m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuSinkUnverified"})'
+        exp_samples: []
+      - eval_time: 42m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuSinkUnverified", alertstate="firing"})'
+        exp_samples:
+          - labels: '{instance="born:4195"}'
+            value: 1
+          - labels: '{instance="newpod:4195"}'
+            value: 1
+          - labels: '{instance="samecount:4195"}'
+            value: 1
+      - eval_time: 75m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuSinkUnverified"})'
+        exp_samples: []
+
+  - name: SanzuSinkUnverified, old counts stay silent
+    interval: 1m
+    input_series:
+      - series: 'sanzu_sink_rollups_unverified_total{job="connect", instance="old:4195", label="clickhouse"}'
+        values: '5x85'
+      - series: 'up{job="connect", instance="old:4195"}'
+        values: '1x85'
+      - series: 'process_start_time_seconds{job="connect", instance="old:4195"}'
+        values: '-7200x85'
+      - series: 'sanzu_sink_rollups_unverified_total{job="connect", instance="gap:4195", label="clickhouse"}'
+        values: '5x5 _x40 5x40'
+      - series: 'up{job="connect", instance="gap:4195"}'
+        values: '1x5 0x40 1x40'
+      - series: 'process_start_time_seconds{job="connect", instance="gap:4195"}'
+        values: '-7200x5 _x40 -7200x40'
+      - series: 'sanzu_sink_rollups_unverified_total{job="connect", instance="nodata:4195", label="clickhouse"}'
+        values: '5x5 _x40 5x40'
+      - series: 'up{job="connect", instance="nodata:4195"}'
+        values: '1x5 _x40 1x40'
+      - series: 'process_start_time_seconds{job="connect", instance="nodata:4195"}'
+        values: '-7200x5 _x40 -7200x40'
+      - series: 'sanzu_sink_rollups_unverified_total{job="connect", instance="restarted:4195", label="clickhouse"}'
+        values: '5x38 _ 0x47'
+      - series: 'up{job="connect", instance="restarted:4195"}'
+        values: '1x38 0 1x47'
+      - series: 'process_start_time_seconds{job="connect", instance="restarted:4195"}'
+        values: '-7200x38 _ 2390x47'
+    promql_expr_test:
+      - eval_time: 84m
+        expr: 'count by (instance) (count_over_time(ALERTS{alertname="SanzuSinkUnverified"}[84m]))'
+        exp_samples: []
+
+  # Window 15 minutes; the counts come at minute 25.
+  - name: SanzuSinkForeignOffsets, first counts
+    interval: 1m
+    input_series:
+      - series: 'sanzu_sink_foreign_offsets_total{job="connect", instance="born:4195", label="clickhouse"}'
+        values: '_x25 1x25'
+      - series: 'up{job="connect", instance="born:4195"}'
+        values: '1x50'
+      - series: 'process_start_time_seconds{job="connect", instance="born:4195"}'
+        values: '-7200x50'
+      - series: 'sanzu_sink_foreign_offsets_total{job="connect", instance="newpod:4195", label="clickhouse"}'
+        values: '_x25 1x25'
+      - series: 'up{job="connect", instance="newpod:4195"}'
+        values: '_x25 1x25'
+      - series: 'process_start_time_seconds{job="connect", instance="newpod:4195"}'
+        values: '_x25 1490x25'
+      - series: 'sanzu_sink_foreign_offsets_total{job="connect", instance="samecount:4195", label="clickhouse"}'
+        values: '1x23 _ 1x25'
+      - series: 'up{job="connect", instance="samecount:4195"}'
+        values: '1x23 0 1x25'
+      - series: 'process_start_time_seconds{job="connect", instance="samecount:4195"}'
+        values: '-7200x23 _ 1490x25'
+    promql_expr_test:
+      - eval_time: 24m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuSinkForeignOffsets"})'
+        exp_samples: []
+      - eval_time: 27m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuSinkForeignOffsets", alertstate="firing"})'
+        exp_samples:
+          - labels: '{instance="born:4195"}'
+            value: 1
+          - labels: '{instance="newpod:4195"}'
+            value: 1
+          - labels: '{instance="samecount:4195"}'
+            value: 1
+      - eval_time: 45m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuSinkForeignOffsets"})'
+        exp_samples: []
+
+  - name: SanzuSinkForeignOffsets, old counts stay silent
+    interval: 1m
+    input_series:
+      - series: 'sanzu_sink_foreign_offsets_total{job="connect", instance="old:4195", label="clickhouse"}'
+        values: '5x55'
+      - series: 'up{job="connect", instance="old:4195"}'
+        values: '1x55'
+      - series: 'process_start_time_seconds{job="connect", instance="old:4195"}'
+        values: '-7200x55'
+      - series: 'sanzu_sink_foreign_offsets_total{job="connect", instance="gap:4195", label="clickhouse"}'
+        values: '5x5 _x25 5x25'
+      - series: 'up{job="connect", instance="gap:4195"}'
+        values: '1x5 0x25 1x25'
+      - series: 'process_start_time_seconds{job="connect", instance="gap:4195"}'
+        values: '-7200x5 _x25 -7200x25'
+      - series: 'sanzu_sink_foreign_offsets_total{job="connect", instance="nodata:4195", label="clickhouse"}'
+        values: '5x5 _x25 5x25'
+      - series: 'up{job="connect", instance="nodata:4195"}'
+        values: '1x5 _x25 1x25'
+      - series: 'process_start_time_seconds{job="connect", instance="nodata:4195"}'
+        values: '-7200x5 _x25 -7200x25'
+      - series: 'sanzu_sink_foreign_offsets_total{job="connect", instance="restarted:4195", label="clickhouse"}'
+        values: '5x23 _ 0x32'
+      - series: 'up{job="connect", instance="restarted:4195"}'
+        values: '1x23 0 1x32'
+      - series: 'process_start_time_seconds{job="connect", instance="restarted:4195"}'
+        values: '-7200x23 _ 1490x32'
+    promql_expr_test:
+      - eval_time: 54m
+        expr: 'count by (instance) (count_over_time(ALERTS{alertname="SanzuSinkForeignOffsets"}[54m]))'
+        exp_samples: []
+
+  # Window 5 minutes; the counts come at minute 15.
+  - name: SanzuSinkConfigError, first counts
+    interval: 1m
+    input_series:
+      - series: 'sanzu_sink_errors_total{job="connect", instance="born:4195", label="clickhouse", class="config"}'
+        values: '_x15 1x15'
+      - series: 'up{job="connect", instance="born:4195"}'
+        values: '1x30'
+      - series: 'process_start_time_seconds{job="connect", instance="born:4195"}'
+        values: '-7200x30'
+      - series: 'sanzu_sink_errors_total{job="connect", instance="newpod:4195", label="clickhouse", class="config"}'
+        values: '_x15 1x15'
+      - series: 'up{job="connect", instance="newpod:4195"}'
+        values: '_x15 1x15'
+      - series: 'process_start_time_seconds{job="connect", instance="newpod:4195"}'
+        values: '_x15 890x15'
+      - series: 'sanzu_sink_errors_total{job="connect", instance="samecount:4195", label="clickhouse", class="config"}'
+        values: '1x13 _ 1x15'
+      - series: 'up{job="connect", instance="samecount:4195"}'
+        values: '1x13 0 1x15'
+      - series: 'process_start_time_seconds{job="connect", instance="samecount:4195"}'
+        values: '-7200x13 _ 890x15'
+    promql_expr_test:
+      - eval_time: 14m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuSinkConfigError"})'
+        exp_samples: []
+      - eval_time: 17m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuSinkConfigError", alertstate="firing"})'
+        exp_samples:
+          - labels: '{instance="born:4195"}'
+            value: 1
+          - labels: '{instance="newpod:4195"}'
+            value: 1
+          - labels: '{instance="samecount:4195"}'
+            value: 1
+      - eval_time: 25m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuSinkConfigError"})'
+        exp_samples: []
+
+  - name: SanzuSinkConfigError, old counts stay silent
+    interval: 1m
+    input_series:
+      - series: 'sanzu_sink_errors_total{job="connect", instance="old:4195", label="clickhouse", class="config"}'
+        values: '5x35'
+      - series: 'up{job="connect", instance="old:4195"}'
+        values: '1x35'
+      - series: 'process_start_time_seconds{job="connect", instance="old:4195"}'
+        values: '-7200x35'
+      - series: 'sanzu_sink_errors_total{job="connect", instance="gap:4195", label="clickhouse", class="config"}'
+        values: '5x5 _x15 5x15'
+      - series: 'up{job="connect", instance="gap:4195"}'
+        values: '1x5 0x15 1x15'
+      - series: 'process_start_time_seconds{job="connect", instance="gap:4195"}'
+        values: '-7200x5 _x15 -7200x15'
+      - series: 'sanzu_sink_errors_total{job="connect", instance="nodata:4195", label="clickhouse", class="config"}'
+        values: '5x5 _x15 5x15'
+      - series: 'up{job="connect", instance="nodata:4195"}'
+        values: '1x5 _x15 1x15'
+      - series: 'process_start_time_seconds{job="connect", instance="nodata:4195"}'
+        values: '-7200x5 _x15 -7200x15'
+      - series: 'sanzu_sink_errors_total{job="connect", instance="restarted:4195", label="clickhouse", class="config"}'
+        values: '5x13 _ 0x22'
+      - series: 'up{job="connect", instance="restarted:4195"}'
+        values: '1x13 0 1x22'
+      - series: 'process_start_time_seconds{job="connect", instance="restarted:4195"}'
+        values: '-7200x13 _ 890x22'
+    promql_expr_test:
+      - eval_time: 34m
+        expr: 'count by (instance) (count_over_time(ALERTS{alertname="SanzuSinkConfigError"}[34m]))'
+        exp_samples: []
+
+  # Window 5 minutes; the counts come at minute 15.
+  - name: SanzuCollectorReceiveDrops, first counts
+    interval: 1m
+    input_series:
+      - series: 'goflow2_flow_dropped_packets_total{job="goflow2", instance="born:8080", remote_ip="10.0.0.1", local_ip="::", local_port="2055"}'
+        values: '_x15 1x15'
+      - series: 'up{job="goflow2", instance="born:8080"}'
+        values: '1x30'
+      - series: 'process_start_time_seconds{job="goflow2", instance="born:8080"}'
+        values: '-7200x30'
+      - series: 'goflow2_flow_dropped_packets_total{job="goflow2", instance="newpod:8080", remote_ip="10.0.0.1", local_ip="::", local_port="2055"}'
+        values: '_x15 1x15'
+      - series: 'up{job="goflow2", instance="newpod:8080"}'
+        values: '_x15 1x15'
+      - series: 'process_start_time_seconds{job="goflow2", instance="newpod:8080"}'
+        values: '_x15 890x15'
+      - series: 'goflow2_flow_dropped_packets_total{job="goflow2", instance="samecount:8080", remote_ip="10.0.0.1", local_ip="::", local_port="2055"}'
+        values: '1x13 _ 1x15'
+      - series: 'up{job="goflow2", instance="samecount:8080"}'
+        values: '1x13 0 1x15'
+      - series: 'process_start_time_seconds{job="goflow2", instance="samecount:8080"}'
+        values: '-7200x13 _ 890x15'
+    promql_expr_test:
+      - eval_time: 14m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuCollectorReceiveDrops"})'
+        exp_samples: []
+      - eval_time: 17m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuCollectorReceiveDrops", alertstate="firing"})'
+        exp_samples:
+          - labels: '{instance="born:8080"}'
+            value: 1
+          - labels: '{instance="newpod:8080"}'
+            value: 1
+          - labels: '{instance="samecount:8080"}'
+            value: 1
+      - eval_time: 25m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuCollectorReceiveDrops"})'
+        exp_samples: []
+
+  - name: SanzuCollectorReceiveDrops, old counts stay silent
+    interval: 1m
+    input_series:
+      - series: 'goflow2_flow_dropped_packets_total{job="goflow2", instance="old:8080", remote_ip="10.0.0.1", local_ip="::", local_port="2055"}'
+        values: '5x35'
+      - series: 'up{job="goflow2", instance="old:8080"}'
+        values: '1x35'
+      - series: 'process_start_time_seconds{job="goflow2", instance="old:8080"}'
+        values: '-7200x35'
+      - series: 'goflow2_flow_dropped_packets_total{job="goflow2", instance="gap:8080", remote_ip="10.0.0.1", local_ip="::", local_port="2055"}'
+        values: '5x5 _x15 5x15'
+      - series: 'up{job="goflow2", instance="gap:8080"}'
+        values: '1x5 0x15 1x15'
+      - series: 'process_start_time_seconds{job="goflow2", instance="gap:8080"}'
+        values: '-7200x5 _x15 -7200x15'
+      - series: 'goflow2_flow_dropped_packets_total{job="goflow2", instance="nodata:8080", remote_ip="10.0.0.1", local_ip="::", local_port="2055"}'
+        values: '5x5 _x15 5x15'
+      - series: 'up{job="goflow2", instance="nodata:8080"}'
+        values: '1x5 _x15 1x15'
+      - series: 'process_start_time_seconds{job="goflow2", instance="nodata:8080"}'
+        values: '-7200x5 _x15 -7200x15'
+      - series: 'goflow2_flow_dropped_packets_total{job="goflow2", instance="restarted:8080", remote_ip="10.0.0.1", local_ip="::", local_port="2055"}'
+        values: '5x13 _ 0x22'
+      - series: 'up{job="goflow2", instance="restarted:8080"}'
+        values: '1x13 0 1x22'
+      - series: 'process_start_time_seconds{job="goflow2", instance="restarted:8080"}'
+        values: '-7200x13 _ 890x22'
+    promql_expr_test:
+      - eval_time: 34m
+        expr: 'count by (instance) (count_over_time(ALERTS{alertname="SanzuCollectorReceiveDrops"}[34m]))'
+        exp_samples: []
+
+  # Window 5 minutes; the counts come at minute 15.
+  - name: SanzuCollectorKafkaDrops, first counts
+    interval: 1m
+    input_series:
+      - series: 'goflow2_kafka_dropped_flows_total{job="goflow2", instance="newpod:8080"}'
+        values: '_x15 1x15'
+      - series: 'up{job="goflow2", instance="newpod:8080"}'
+        values: '_x15 1x15'
+      - series: 'process_start_time_seconds{job="goflow2", instance="newpod:8080"}'
+        values: '_x15 890x15'
+      - series: 'goflow2_kafka_dropped_flows_total{job="goflow2", instance="samecount:8080"}'
+        values: '1x13 _ 1x15'
+      - series: 'up{job="goflow2", instance="samecount:8080"}'
+        values: '1x13 0 1x15'
+      - series: 'process_start_time_seconds{job="goflow2", instance="samecount:8080"}'
+        values: '-7200x13 _ 890x15'
+    promql_expr_test:
+      - eval_time: 14m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuCollectorKafkaDrops"})'
+        exp_samples: []
+      - eval_time: 17m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuCollectorKafkaDrops", alertstate="firing"})'
+        exp_samples:
+          - labels: '{instance="newpod:8080"}'
+            value: 1
+          - labels: '{instance="samecount:8080"}'
+            value: 1
+      - eval_time: 25m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuCollectorKafkaDrops"})'
+        exp_samples: []
+
+  - name: SanzuCollectorKafkaDrops, old counts stay silent
+    interval: 1m
+    input_series:
+      - series: 'goflow2_kafka_dropped_flows_total{job="goflow2", instance="old:8080"}'
+        values: '5x35'
+      - series: 'up{job="goflow2", instance="old:8080"}'
+        values: '1x35'
+      - series: 'process_start_time_seconds{job="goflow2", instance="old:8080"}'
+        values: '-7200x35'
+      - series: 'goflow2_kafka_dropped_flows_total{job="goflow2", instance="gap:8080"}'
+        values: '5x5 _x15 5x15'
+      - series: 'up{job="goflow2", instance="gap:8080"}'
+        values: '1x5 0x15 1x15'
+      - series: 'process_start_time_seconds{job="goflow2", instance="gap:8080"}'
+        values: '-7200x5 _x15 -7200x15'
+      - series: 'goflow2_kafka_dropped_flows_total{job="goflow2", instance="nodata:8080"}'
+        values: '5x5 _x15 5x15'
+      - series: 'up{job="goflow2", instance="nodata:8080"}'
+        values: '1x5 _x15 1x15'
+      - series: 'process_start_time_seconds{job="goflow2", instance="nodata:8080"}'
+        values: '-7200x5 _x15 -7200x15'
+      - series: 'goflow2_kafka_dropped_flows_total{job="goflow2", instance="restarted:8080"}'
+        values: '5x13 _ 0x22'
+      - series: 'up{job="goflow2", instance="restarted:8080"}'
+        values: '1x13 0 1x22'
+      - series: 'process_start_time_seconds{job="goflow2", instance="restarted:8080"}'
+        values: '-7200x13 _ 890x22'
+    promql_expr_test:
+      - eval_time: 34m
+        expr: 'count by (instance) (count_over_time(ALERTS{alertname="SanzuCollectorKafkaDrops"}[34m]))'
+        exp_samples: []
+
+  # Window 5 minutes; the counts come at minute 15.
+  - name: SanzuDLQRateNonZero, first counts
+    interval: 1m
+    input_series:
+      - series: 'output_sent{job="connect", instance="newpod:4195", label="dlq", path="root.output.switch.cases.0.output"}'
+        values: '_x15 1x15'
+      - series: 'up{job="connect", instance="newpod:4195"}'
+        values: '_x15 1x15'
+      - series: 'process_start_time_seconds{job="connect", instance="newpod:4195"}'
+        values: '_x15 890x15'
+      - series: 'output_sent{job="connect", instance="samecount:4195", label="dlq", path="root.output.switch.cases.0.output"}'
+        values: '1x13 _ 1x15'
+      - series: 'up{job="connect", instance="samecount:4195"}'
+        values: '1x13 0 1x15'
+      - series: 'process_start_time_seconds{job="connect", instance="samecount:4195"}'
+        values: '-7200x13 _ 890x15'
+    promql_expr_test:
+      - eval_time: 14m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuDLQRateNonZero"})'
+        exp_samples: []
+      - eval_time: 17m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuDLQRateNonZero", alertstate="firing"})'
+        exp_samples:
+          - labels: '{instance="newpod:4195"}'
+            value: 1
+          - labels: '{instance="samecount:4195"}'
+            value: 1
+      - eval_time: 25m
+        expr: 'count by (instance) (ALERTS{alertname="SanzuDLQRateNonZero"})'
+        exp_samples: []
+
+  - name: SanzuDLQRateNonZero, old counts stay silent
+    interval: 1m
+    input_series:
+      - series: 'output_sent{job="connect", instance="old:4195", label="dlq", path="root.output.switch.cases.0.output"}'
+        values: '5x35'
+      - series: 'up{job="connect", instance="old:4195"}'
+        values: '1x35'
+      - series: 'process_start_time_seconds{job="connect", instance="old:4195"}'
+        values: '-7200x35'
+      - series: 'output_sent{job="connect", instance="gap:4195", label="dlq", path="root.output.switch.cases.0.output"}'
+        values: '5x5 _x15 5x15'
+      - series: 'up{job="connect", instance="gap:4195"}'
+        values: '1x5 0x15 1x15'
+      - series: 'process_start_time_seconds{job="connect", instance="gap:4195"}'
+        values: '-7200x5 _x15 -7200x15'
+      - series: 'output_sent{job="connect", instance="nodata:4195", label="dlq", path="root.output.switch.cases.0.output"}'
+        values: '5x5 _x15 5x15'
+      - series: 'up{job="connect", instance="nodata:4195"}'
+        values: '1x5 _x15 1x15'
+      - series: 'process_start_time_seconds{job="connect", instance="nodata:4195"}'
+        values: '-7200x5 _x15 -7200x15'
+      - series: 'output_sent{job="connect", instance="restarted:4195", label="dlq", path="root.output.switch.cases.0.output"}'
+        values: '5x13 _ 0x22'
+      - series: 'up{job="connect", instance="restarted:4195"}'
+        values: '1x13 0 1x22'
+      - series: 'process_start_time_seconds{job="connect", instance="restarted:4195"}'
+        values: '-7200x13 _ 890x22'
+    promql_expr_test:
+      - eval_time: 34m
+        expr: 'count by (instance) (count_over_time(ALERTS{alertname="SanzuDLQRateNonZero"}[34m]))'
+        exp_samples: []
+
+  # Window 30 minutes; the counts come at minute 40.
+  - name: SanzuEnricherSyncRejected, first counts
+    interval: 1m
+    input_series:
+      - series: 'sanzu_enrich_sync_rejected_total{job="connect", instance="born:4195", processor="born"}'
+        values: '_x40 1x40'
+      - series: 'up{job="connect", instance="born:4195"}'
+        values: '1x80'
+      - series: 'process_start_time_seconds{job="connect", instance="born:4195"}'
+        values: '-7200x80'
+      - series: 'sanzu_enrich_sync_rejected_total{job="connect", instance="newpod:4195", processor="newpod"}'
+        values: '_x40 1x40'
+      - series: 'up{job="connect", instance="newpod:4195"}'
+        values: '_x40 1x40'
+      - series: 'process_start_time_seconds{job="connect", instance="newpod:4195"}'
+        values: '_x40 2390x40'
+      - series: 'sanzu_enrich_sync_rejected_total{job="connect", instance="samecount:4195", processor="samecount"}'
+        values: '1x38 _ 1x40'
+      - series: 'up{job="connect", instance="samecount:4195"}'
+        values: '1x38 0 1x40'
+      - series: 'process_start_time_seconds{job="connect", instance="samecount:4195"}'
+        values: '-7200x38 _ 2390x40'
+    promql_expr_test:
+      - eval_time: 39m
+        expr: 'count by (processor) (ALERTS{alertname="SanzuEnricherSyncRejected"})'
+        exp_samples: []
+      - eval_time: 42m
+        expr: 'count by (processor) (ALERTS{alertname="SanzuEnricherSyncRejected", alertstate="firing"})'
+        exp_samples:
+          - labels: '{processor="born"}'
+            value: 1
+          - labels: '{processor="newpod"}'
+            value: 1
+          - labels: '{processor="samecount"}'
+            value: 1
+      - eval_time: 75m
+        expr: 'count by (processor) (ALERTS{alertname="SanzuEnricherSyncRejected"})'
+        exp_samples: []
+
+  - name: SanzuEnricherSyncRejected, old counts stay silent
+    interval: 1m
+    input_series:
+      - series: 'sanzu_enrich_sync_rejected_total{job="connect", instance="old:4195", processor="old"}'
+        values: '5x85'
+      - series: 'up{job="connect", instance="old:4195"}'
+        values: '1x85'
+      - series: 'process_start_time_seconds{job="connect", instance="old:4195"}'
+        values: '-7200x85'
+      - series: 'sanzu_enrich_sync_rejected_total{job="connect", instance="gap:4195", processor="gap"}'
+        values: '5x5 _x40 5x40'
+      - series: 'up{job="connect", instance="gap:4195"}'
+        values: '1x5 0x40 1x40'
+      - series: 'process_start_time_seconds{job="connect", instance="gap:4195"}'
+        values: '-7200x5 _x40 -7200x40'
+      - series: 'sanzu_enrich_sync_rejected_total{job="connect", instance="nodata:4195", processor="nodata"}'
+        values: '5x5 _x40 5x40'
+      - series: 'up{job="connect", instance="nodata:4195"}'
+        values: '1x5 _x40 1x40'
+      - series: 'process_start_time_seconds{job="connect", instance="nodata:4195"}'
+        values: '-7200x5 _x40 -7200x40'
+      - series: 'sanzu_enrich_sync_rejected_total{job="connect", instance="restarted:4195", processor="restarted"}'
+        values: '5x38 _ 0x47'
+      - series: 'up{job="connect", instance="restarted:4195"}'
+        values: '1x38 0 1x47'
+      - series: 'process_start_time_seconds{job="connect", instance="restarted:4195"}'
+        values: '-7200x38 _ 2390x47'
+    promql_expr_test:
+      - eval_time: 84m
+        expr: 'count by (processor) (count_over_time(ALERTS{alertname="SanzuEnricherSyncRejected"}[84m]))'
+        exp_samples: []
+
+  # Window 30 minutes; the counts come at minute 40.
+  - name: SanzuEnricherListLookupMismatch, first counts
+    interval: 1m
+    input_series:
+      - series: 'sanzu_enrich_list_lookup_mismatch_total{job="connect", instance="born:4195", processor="born"}'
+        values: '_x40 1x40'
+      - series: 'up{job="connect", instance="born:4195"}'
+        values: '1x80'
+      - series: 'process_start_time_seconds{job="connect", instance="born:4195"}'
+        values: '-7200x80'
+      - series: 'sanzu_enrich_list_lookup_mismatch_total{job="connect", instance="newpod:4195", processor="newpod"}'
+        values: '_x40 1x40'
+      - series: 'up{job="connect", instance="newpod:4195"}'
+        values: '_x40 1x40'
+      - series: 'process_start_time_seconds{job="connect", instance="newpod:4195"}'
+        values: '_x40 2390x40'
+      - series: 'sanzu_enrich_list_lookup_mismatch_total{job="connect", instance="samecount:4195", processor="samecount"}'
+        values: '1x38 _ 1x40'
+      - series: 'up{job="connect", instance="samecount:4195"}'
+        values: '1x38 0 1x40'
+      - series: 'process_start_time_seconds{job="connect", instance="samecount:4195"}'
+        values: '-7200x38 _ 2390x40'
+    promql_expr_test:
+      - eval_time: 39m
+        expr: 'count by (processor) (ALERTS{alertname="SanzuEnricherListLookupMismatch"})'
+        exp_samples: []
+      - eval_time: 42m
+        expr: 'count by (processor) (ALERTS{alertname="SanzuEnricherListLookupMismatch", alertstate="firing"})'
+        exp_samples:
+          - labels: '{processor="born"}'
+            value: 1
+          - labels: '{processor="newpod"}'
+            value: 1
+          - labels: '{processor="samecount"}'
+            value: 1
+      - eval_time: 75m
+        expr: 'count by (processor) (ALERTS{alertname="SanzuEnricherListLookupMismatch"})'
+        exp_samples: []
+
+  - name: SanzuEnricherListLookupMismatch, old counts stay silent
+    interval: 1m
+    input_series:
+      - series: 'sanzu_enrich_list_lookup_mismatch_total{job="connect", instance="old:4195", processor="old"}'
+        values: '5x85'
+      - series: 'up{job="connect", instance="old:4195"}'
+        values: '1x85'
+      - series: 'process_start_time_seconds{job="connect", instance="old:4195"}'
+        values: '-7200x85'
+      - series: 'sanzu_enrich_list_lookup_mismatch_total{job="connect", instance="gap:4195", processor="gap"}'
+        values: '5x5 _x40 5x40'
+      - series: 'up{job="connect", instance="gap:4195"}'
+        values: '1x5 0x40 1x40'
+      - series: 'process_start_time_seconds{job="connect", instance="gap:4195"}'
+        values: '-7200x5 _x40 -7200x40'
+      - series: 'sanzu_enrich_list_lookup_mismatch_total{job="connect", instance="nodata:4195", processor="nodata"}'
+        values: '5x5 _x40 5x40'
+      - series: 'up{job="connect", instance="nodata:4195"}'
+        values: '1x5 _x40 1x40'
+      - series: 'process_start_time_seconds{job="connect", instance="nodata:4195"}'
+        values: '-7200x5 _x40 -7200x40'
+      - series: 'sanzu_enrich_list_lookup_mismatch_total{job="connect", instance="restarted:4195", processor="restarted"}'
+        values: '5x38 _ 0x47'
+      - series: 'up{job="connect", instance="restarted:4195"}'
+        values: '1x38 0 1x47'
+      - series: 'process_start_time_seconds{job="connect", instance="restarted:4195"}'
+        values: '-7200x38 _ 2390x47'
+    promql_expr_test:
+      - eval_time: 84m
+        expr: 'count by (processor) (count_over_time(ALERTS{alertname="SanzuEnricherListLookupMismatch"}[84m]))'
+        exp_samples: []
+
+  # Alerts on a sustained rate: the series starts absent at minute 10, with its first scrape above 0.
+  - name: sustained rates, series that start absent
+    interval: 1m
+    input_series:
+      - series: 'goflow2_flow_decoder_error_total{job="goflow2", instance="goflow2:8080", router="10.0.0.1", name="netflow"}'
+        values: '_x10 60+60x30'
+      - series: 'output_error{job="connect", instance="connect:4195", label="clickhouse", path="root.output.switch.cases.1.output"}'
+        values: '_x10 60+60x30'
+      - series: 'sanzu_flow_fallback_total{job="connect", instance="connect:4195", label="flow_native", path="root.pipeline.processors.0", reason="enum"}'
+        values: '_x10 60+60x30'
+      - series: 'sanzu_enrich_unavailable_total{job="connect", instance="connect:4195", processor="customer", reason="schema"}'
+        values: '_x10 60+60x30'
+      - series: 'sanzu_enrich_errors_total{job="connect", instance="connect:4195", processor="enrichers"}'
+        values: '_x10 60+60x30'
+      - series: 'ClickHouseProfileEvents_DelayedInserts{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '_x10 60+60x30'
+      - series: 'ClickHouseProfileEvents_RejectedInserts{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '_x10 60+60x30'
+      - series: 'sanzu_enrich_lookups_total{job="connect", instance="connect:4195", processor="customer"}'
+        values: '_x10 60+60x30'
+    promql_expr_test:
+      - eval_time: 10m
+        expr: 'count by (alertname) (ALERTS{alertstate="firing"})'
+        exp_samples: []
+      # no hold: the second scrape is enough
+      - eval_time: 11m
+        expr: 'count by (alertname) (ALERTS{alertstate="firing"})'
+        exp_samples:
+          - labels: '{alertname="SanzuClickHouseInsertsRejected"}'
+            value: 1
+          - labels: '{alertname="SanzuEnricherSchemaMissing"}'
+            value: 1
+      # every hold is over (the longest is 10 minutes)
+      - eval_time: 22m
+        expr: 'count by (alertname) (ALERTS{alertstate="firing"})'
+        exp_samples:
+          - labels: '{alertname="SanzuCollectorDecodeErrors"}'
+            value: 1
+          - labels: '{alertname="SanzuConnectOutputErrors"}'
+            value: 1
+          - labels: '{alertname="SanzuFlowNativeFallback"}'
+            value: 1
+          - labels: '{alertname="SanzuEnricherUnavailable"}'
+            value: 1
+          - labels: '{alertname="SanzuEnrichersNotRunning"}'
+            value: 1
+          - labels: '{alertname="SanzuClickHouseInsertsDelayed"}'
+            value: 1
+          - labels: '{alertname="SanzuClickHouseInsertsRejected"}'
+            value: 1
+          - labels: '{alertname="SanzuEnricherSchemaMissing"}'
+            value: 1
