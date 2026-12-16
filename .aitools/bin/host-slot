@@ -8,15 +8,19 @@ KIND  live    a live stack under test (one at a time)
       timing  a measurement: waits for both and keeps both, so nothing else of ours runs
 
 The slot is free again when COMMAND ends, however it ends. Exit code: that of COMMAND, 75 if the slot stayed taken for --wait
-minutes (default 120). Locks are advisory: they only bind who uses this tool.
+minutes (default 120). Nested calls: a slot that an enclosing call holds is not taken again, `heavy` inside `live` waits as
+usual, `live` or `timing` inside `heavy` is refused (it could block for ever). Locks are advisory: they only bind who uses this tool.
 """
 import argparse, fcntl, os, signal, subprocess, sys, time
 
-KINDS = {"live": ["live"], "heavy": ["heavy"], "timing": ["heavy", "live"]}  # always taken in this order: no deadlock
+ORDER = ["live", "heavy"]  # slots are only ever taken in this order, also by nested calls: no deadlock
+KINDS = {"live": ["live"], "heavy": ["heavy"], "timing": ORDER}
+HELD = "HOST_SLOT_HELD"  # what an enclosing host-slot holds
 
 
 def lockdir():
-    common = subprocess.check_output(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], text=True).strip()
+    here = os.path.dirname(os.path.realpath(__file__))  # this tool's repo, not the caller's: works from any directory
+    common = subprocess.check_output(["git", "-C", here, "rev-parse", "--path-format=absolute", "--git-common-dir"], text=True).strip()
     d = os.path.join(common, "sanzu-host-slots")
     os.makedirs(d, exist_ok=True)
     return d
@@ -43,8 +47,13 @@ def main():
     cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
     if not a.kind or not cmd:
         ap.error("KIND and COMMAND are required")
+    outer = [k for k in os.environ.get(HELD, "").split(",") if k]
+    need = [k for k in KINDS[a.kind] if k not in outer]
+    if "live" in need and "heavy" in outer:
+        print(f"host-slot: {a.kind} inside heavy is not allowed, start it outside", file=sys.stderr)
+        return 64
     end, held = time.monotonic() + a.wait * 60, []
-    for k in KINDS[a.kind]:
+    for k in need:
         f = open(os.path.join(d, k), "a+")
         told = False
         while True:
@@ -65,7 +74,8 @@ def main():
         f.flush()
         held.append(f)
     # Python closes the lock files in the child (no inheritance), so a daemon it leaves behind cannot keep the slot.
-    p = subprocess.Popen(cmd, preexec_fn=(lambda: os.nice(19)) if a.kind == "heavy" else None)
+    env = dict(os.environ, **{HELD: ",".join(outer + need)})
+    p = subprocess.Popen(cmd, env=env, preexec_fn=(lambda: os.nice(19)) if a.kind == "heavy" else None)
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(s, lambda n, _f: p.send_signal(n))
     rc = p.wait()
