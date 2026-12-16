@@ -112,6 +112,8 @@ def view(st, srv):
 
 def ddl_targets(st, target):
     names = [h for _, h in view(st, st["servers"][target])]
+    if st.get("ddl_ignores_down"):  # a server that does not wait for the hosts (output mode none)
+        return [n for n in names if st["servers"].get(n, {}).get("up")]
     for n in names:
         s = st["servers"].get(n)
         if s is None or not s["up"]:
@@ -340,8 +342,9 @@ def check(ok, msg):
 class World:
     """One case: a temp dir with the fake, the migrations and the state."""
 
-    def __init__(self, name, migrate_sh, files=None, keep=False):
+    def __init__(self, name, migrate_sh, files=None, keep=False, ddl_ignores_down=False):
         self.name, self.keep = name, keep
+        self.ddl_ignores_down = ddl_ignores_down
         self.dir = tempfile.mkdtemp(prefix="migrate-runner-")
         self.bin = os.path.join(self.dir, "bin")
         self.mig = os.path.join(self.dir, "migrations")
@@ -361,7 +364,8 @@ class World:
             with open(os.path.join(self.mig, n), "w") as f:
                 f.write(t)
         self.st = {"service": {"host": SVC, "route": [], "i": 0}, "servers": {}, "shards": {}, "calls": [],
-                   "rules": [], "failpoints": [], "now": NOW, "executed": []}
+                   "rules": [], "failpoints": [], "now": NOW, "executed": [],
+                   "ddl_ignores_down": ddl_ignores_down}
 
     # topology -------------------------------------------------------------------------------
     def topology(self, shards=2, reps=2):
@@ -454,7 +458,7 @@ def snapshot_records(w):
 
 def installed(w, shards=(1, 2), record_on=None, files=None):
     w.apply_all(files)
-    w.record(record_on or shards, files or all_names(w))
+    w.record(shards if record_on is None else record_on, files or all_names(w))
     return w
 
 
@@ -728,6 +732,57 @@ def case15_real_files(w):
               "case 15: %s ends at 250000 / 3600 (0216): %s" % (t, got))
 
 
+# Rule removal: each mutant is a copy of migrate.sh in which the line tagged `# rule:<tag>` is replaced.
+# The case must then FAIL; a mutant that passes means the case does not test its rule.
+MUTANTS = [
+    ("case02_0203_without_0216", {"union": 'cp "$T/rec.1" "$T/all.rows"'}),
+    ("case03_server_silent", {"wait-each": ":", "same-lists": ":",
+                              "read-answer": "printf 'end\\t0\\t\\n' > \"$T/raw.$_i\""}),
+    ("case05_half_way", {"started": ":"}),
+    ("case08_new_shard_without_tables", {"new-shard": ":"}),
+    ("case10_windows", {"schema-check": ":"}),
+]
+
+
+def mutate(src, repl):
+    out = []
+    for tag, new in repl.items():
+        hits = [i for i, l in enumerate(src) if re.search(r"# rule:%s$" % re.escape(tag), l)]
+        if len(hits) != 1:
+            raise RuntimeError("rule tag %r found %d times in migrate.sh" % (tag, len(hits)))
+        src[hits[0]] = new
+    return src
+
+
+def run_mutants(only):
+    global fails
+    lines = open(REAL_MIGRATE).read().split("\n")
+    for name, repl in MUTANTS:
+        if only and not any(o in name for o in only):
+            continue
+        fn = next(f for f in CASES if f.__name__ == name)
+        d = tempfile.mkdtemp(prefix="migrate-mutant-")
+        path = os.path.join(d, "migrate.sh")
+        with open(path, "w") as f:
+            f.write("\n".join(mutate(list(lines), repl)))
+        saved_fails, saved_passes = list(fails), passes
+        # A silent server is also caught by the ON CLUSTER statements that wait for it; the mutant
+        # runs on a server that does not wait for hosts, so only the three rules above remain.
+        w = World(name, path, ddl_ignores_down=(name == "case03_server_silent"))
+        sys.stdout, real_out = open(os.devnull, "w"), sys.stdout
+        try:
+            fn(w)
+        finally:
+            sys.stdout = real_out
+            w.done()
+        failed = len(fails) > len(saved_fails)
+        del fails[len(saved_fails):]
+        print("mutant (%s without %s): %s" % (name, ", ".join(repl), "case fails, as it must" if failed else "SURVIVED"))
+        if not failed:
+            fails.append("mutant %s survived: the case does not test the rule" % name)
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--migrate-sh", default=REAL_MIGRATE)
@@ -748,6 +803,8 @@ def main():
         finally:
             w.done()
         print("  ok" if len(fails) == before else "  FAILED")
+    if a.migrate_sh == REAL_MIGRATE:
+        run_mutants(a.only)
     print("%d checks passed, %d failed" % (passes, len(fails)))
     sys.exit(1 if fails else 0)
 

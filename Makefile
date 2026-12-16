@@ -47,6 +47,7 @@ test: ## Unit-level checks that need no running stack
 	tests/site_check.sh
 	python3 tests/provenance.py --static
 	tests/migrations_mv_alter.sh
+	python3 tests/migrate_runner.py
 	tests/sink_generation.sh static
 	tests/verify_rollups.sh static
 	python3 tests/retention_static.py
