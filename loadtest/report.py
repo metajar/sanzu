@@ -25,6 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cardinality_check  # noqa: E402  (zipf runs: distinct counts vs E[distinct])
 import fsync  # noqa: E402  (fsync settings, the sink's INSERTs, the disk)
+import keeper  # noqa: E402  (Keeper's requests, memory and part lists)
 
 
 def load_env():
@@ -349,6 +350,8 @@ def main():
     log("loader producing after %.1f s of start-up" % (t_prod - t_start))
 
     samples = []
+    kp = []  # the two Keeper readings, each with the sink's INSERT counter: after the warm-up and before the loader stops
+    kp_at = (t_prod - t_start + max(10.0, 0.2 * DURATION), t_prod - t_start + DURATION - 2.5 * SAMPLE_S)
     t_stop = None
     phase = "produce"
     stable_since = None
@@ -373,6 +376,9 @@ def main():
             s["t"], phase, rows, "?" if lag is None else int(lag),
             "?" if ttq is None else "%.0fs" % ttq,
             " ".join("%s:%.1f" % (k, v) for k, v in cores.items())))
+        if phase == "produce" and running and len(kp) < 2 and s["t"] >= kp_at[len(kp)]:
+            k = keeper.read(COMPOSE + ["exec", "-T"], fsync.REPLICAS, last=bool(kp))
+            kp.append((k, sum_series(connect_metrics(), "sanzu_sink_inserts_total")))
         if phase == "produce" and not running and t0 - t_start > 5:
             t_stop = time.time()
             phase = "drain"
@@ -486,6 +492,11 @@ def main():
             exact["inserts"] = fsync.summarise(fsync.collect(int(a["wall"]), int(b["wall"]) + 1), a["wall"], b["wall"])
         except Exception as e:
             exact["inserts_error"] = str(e)
+    kp_d = kp_paths = None
+    if len(kp) == 2:
+        n = kp[1][1] - kp[0][1]
+        kp_d = keeper.between(kp[0][0], kp[1][0], n if n > 0 else None)
+        kp_paths = keeper.by_path(COMPOSE + ["exec", "-T"], fsync.REPLICAS, kp_d)
     load_end = host_load()
     loads = [s["load"] for s in steady if s["load"] is not None]
     try:
@@ -559,6 +570,7 @@ def main():
         "containers_up_at_start_by_stack": others,
         "other_stacks_up": sum(1 for k in others if k != PROJECT and k.startswith("sanzu-")),
         "exact": exact,
+        "keeper": None if kp_d is None else dict(kp_d, paths=kp_paths),
         "partitions": {"count": len(counts), "non_empty": sum(1 for c in counts if c > 0),
                        "min": min(counts) if counts else 0, "max": max(counts) if counts else 0,
                        "mean": r2(mean, 1), "skew_max_over_mean": r2(max(counts) / mean if mean else None, 3),
@@ -655,6 +667,8 @@ def main():
             L.append("query_log %s rows %s; " % (r, x["query_log_rows"]) + "; ".join(
                 "%s/%s n=%s cpu=%ss" % (u["user"], u["query_kind"], u["n"], u["cpu_s"])
                 for u in x["by_user_kind"][:6]))
+    for line in (keeper.text(kp_d, kp_paths) if kp_d else "n/a: the run was too short for two readings").splitlines():
+        L.append("keeper            " + line)
     pp = rep["partitions"]
     L.append("partitions        %d/%d non-empty, min %d max %d mean %.1f, skew max/mean %s (K5)" % (
         pp["non_empty"], pp["count"], pp["min"], pp["max"], pp["mean"], pp["skew_max_over_mean"]))

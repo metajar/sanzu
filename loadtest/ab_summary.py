@@ -88,6 +88,15 @@ M = [
     ("dir syncs per INSERT", "exact.inserts.per_insert.DirectorySync"),
     ("part_log syncs/new part", "exact.inserts.written_parts.FileSync_per_part"),
     ("part_log syncs/fetch", "exact.inserts.fetched_parts.FileSync_per_part"),
+    ("Keeper reads/s", "keeper.per_s.reads"),
+    ("Keeper writes/s", "keeper.per_s.writes"),
+    ("Keeper reads/INSERT", "keeper.per_insert.reads"),
+    ("Keeper writes/INSERT", "keeper.per_insert.writes"),
+    ("part-list Gets/INSERT", "keeper.paths.part_list_gets_per_insert"),
+    ("raw parts listed at end", "keeper.parts_end_max"),
+    ("Keeper memory peak bytes", "keeper.mem.peak"),
+    ("Keeper memory w/o cache", "keeper.mem.anon"),
+    ("Keeper memory limit bytes", "keeper.mem.limit"),
     ("host load steady avg", "host_load_1m.steady_avg"),
 ]
 ta = tags[0]
