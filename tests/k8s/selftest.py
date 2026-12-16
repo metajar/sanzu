@@ -1591,6 +1591,18 @@ def r_main_says_the_skip(env):
     ok("SKIPPED (--no-stop-hours): run later" in text, text[-400:])
 
 
+@test
+def stop_gates_of_both_drills(env):
+    kh = env.kh
+    clock, nap = fake_clock(NOW)
+    eq(kh.lag_gate(lambda: 3000, 3000, clock, nap), (True, 3000), "at the limit is caught up")
+    clock, nap = fake_clock(NOW)
+    eq(kh.lag_gate(lambda: 9999, 3000, clock, nap), (False, 9999))
+    ok(clock() - NOW >= 60, "asked for 60 seconds")
+    eq(kh.sketch_refusal(BOTH_BLOCKS), None)
+    ok("sketch-rebuild-sql" in (kh.sketch_refusal(ROLLUP_BLOCK) or ""), "a document without the block refuses")
+
+
 class ReachedTheStop(Exception):
     pass
 
@@ -2121,7 +2133,7 @@ mutant("the 1h sketch keeps the five minute bucket", "keeper_hit",
 
 mutant("the lag is compared the wrong way round", "keeper_hit",
        [("        if lag <= limit:\n            return True, lag", "        if lag >= limit:\n            return True, lag")],
-       ["r_lag_stops_the_drill_before_the_scale", "d_lag_in_the_preflight_stops_before_anything"])
+       ["stop_gates_of_both_drills"])
 mutant("replay: no lag gate", "replay_drill",
        [("        ok, lag = self.lag_state()\n        refuse", "        ok, lag = True, 0\n        refuse"),
         ("        ok, lag = self.lag_state()   # again", "        ok, lag = True, 0   # again")],
@@ -2134,7 +2146,7 @@ mutant("restore: no gate in the preflight", "restore_drill",
        [("        self.blocks = blocks\n        self.ready_to_stop()\n", "        self.blocks = blocks\n")], ["r_preflight_gate"])
 mutant("a missing sketch block does not stop", "keeper_hit",
        [('    if rebuild_sql(doc, "flows_distinct_5m") is None:', "    if False:")],
-       ["d_without_the_sketch_block_nothing_is_deleted", "r_preflight_gate"])
+       ["stop_gates_of_both_drills"])
 
 
 # ----------------------------------------------------------------------------------------------------------
