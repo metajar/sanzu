@@ -378,6 +378,20 @@ def parse_mem(text):
 
 
 # ----------------------------------------------------------------------------------------------------------
+# --context and the sink's scripts
+# ----------------------------------------------------------------------------------------------------------
+def context_refusal(wanted, current):
+    """raise_generation.sh and verify_rollups.sh always use kubectl's CURRENT context and have no context option, while
+    the drills' own kubectl calls use --context: if they differ the drill would change one cluster and raise on another.
+    -> message or None."""
+    if wanted and wanted != current:
+        return (f"--context {wanted} is not kubectl's current context ({current or 'none'}), and the sink's scripts "
+                f"(raise_generation.sh, verify_rollups.sh) use the current one: run `kubectl config use-context {wanted}` "
+                f"or drop --context")
+    return None
+
+
+# ----------------------------------------------------------------------------------------------------------
 # The test lock (chaos.py, replay_drill.py, restore_drill.py)
 # ----------------------------------------------------------------------------------------------------------
 class LockBusy(Exception):
