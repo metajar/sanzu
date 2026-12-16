@@ -911,6 +911,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 				// query does not finish. outPushOK is 0 for an INSERT that did not start the outage itself.
 				f.outCutPushes++
 				SimOutageCutPushes.Add(1)
+				f.note("OUTAGE CUT the push of %s to rollup %d (pushes before it: %d)", req.Token, j, outPushOK)
 				f.truth.pushFailed(j, k, func(j int) bool { return f.keeper[j].has[k] })
 				return errKeeperGone
 			}
@@ -971,6 +972,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 				// the INSERT's time limit (159) struck between the commit and the log row: the part exists, system.part_log
 				// has no row for it on any server, and the INSERT ends with an error. Later INSERTs under the token get 389.
 				logLost = true
+				f.note("PART_LOG ROW LOST for the push of %s to rollup %d", req.Token, j)
 				f.logLostPushes++
 				SimPartLogLost.Add(1)
 			} else {

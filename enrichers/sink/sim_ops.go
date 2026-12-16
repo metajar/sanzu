@@ -2,6 +2,7 @@ package sink
 
 import (
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -319,7 +320,7 @@ func (f *fakeCH) dropReplica(r string) map[identity]bool {
 	}
 	f.parts = kept
 	f.rowsGone(gone, true)
-	f.note("DROP REPLICA %s: %d rows lost", r, len(gone))
+	f.note("DROP REPLICA %s: %d rows lost: %v", r, len(gone), sortedIDs(gone))
 	return gone
 }
 
@@ -428,5 +429,15 @@ func (t *truth) diskLostReuseOtherRows() (out []string) {
 			}
 		}
 	}
+	return out
+}
+
+// sortedIDs: the (partition, offset) of the identities, for the log.
+func sortedIDs(m map[identity]bool) []string {
+	var out []string
+	for id := range m {
+		out = append(out, fmt.Sprintf("(%d,%d)", id.p, id.o))
+	}
+	slices.Sort(out)
 	return out
 }
