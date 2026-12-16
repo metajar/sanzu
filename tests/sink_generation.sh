@@ -56,6 +56,7 @@ case "$*" in
     esac
     case $sql in
       *"INSERT INTO"*) ;;
+      *"LIMIT 4 BY"*) printf '%b' "${HOURS-$(hour 0 0 100 11 12)}" ;;       # the last units of every partition
       # per table and Keeper path: a server, how many names Keeper lists, the names of no server that answered
       *"SELECT t.table"*) for _t in flows_1h flows_1m flows_5m flows_distinct_1h flows_distinct_5m flows; do
                               printf '%s_local\tch-1\t1\t\n%s_local\tch-20\t1\t\n' $_t $_t; done >"$LOG.k"
@@ -84,9 +85,15 @@ case "$*" in
   *) echo "unexpected call: $*" >&2; exit 1 ;;
 esac
 SH2
-    chmod +x "$tmp/bin/docker"; cp "$tmp/bin/docker" "$tmp/bin/kubectl"
+    cat >"$tmp/bin/hour" <<'SH2'
+#!/bin/sh
+# hour PARTITION GENERATION OFFSET FROM TO [OLD [REPLICAS]]: a line of the answer; the hours are of 2026-12-16, TO may be over 24
+t() { d=16 h=$1; [ "$h" -lt 24 ] || { d=17; h=$((h - 24)); }; printf '2026-12-%s %02d:00' $d "$h"; }
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\tUTC\tx\tx\n' "${7:-2}" $1 $2 $3 $((1797379200 + $4 * 3600)) $((1797379200 + $5 * 3600)) "$(t $4)" "$(t $5)" "${6:-0}"
+SH2
+    chmod +x "$tmp/bin/docker" "$tmp/bin/hour"; cp "$tmp/bin/docker" "$tmp/bin/kubectl"
     PATH="$tmp/bin:$PATH"; LOG="$tmp/log"; export PATH LOG
-    unset COMPOSE_PROJECT_NAME CONNECT NETWORK REPLICAS PODS DLQ STATE RUNNING SHOWN DOWN GEN DEPLOYMENT HELD RAWGEN CLOCKS HOSTS UP KEEPER LESS LOSTMODE 2>/dev/null || true
+    unset COMPOSE_PROJECT_NAME CONNECT NETWORK REPLICAS PODS DLQ STATE RUNNING SHOWN DOWN GEN DEPLOYMENT HELD RAWGEN CLOCKS HOSTS UP KEEPER LESS LOSTMODE HOURS 2>/dev/null || true
     D="--docker --project right --confirm-seconds 1"
     H="--helm --namespace ns --release rel --confirm-seconds 1"
     inserted() { grep -q 'INSERT INTO sanzu.sink_generation' "$LOG"; }
@@ -174,6 +181,45 @@ b"
             SHOWN=1; export SHOWN; run 6 "one replica behind ($m)" $m --reason r; unset SHOWN
             DOWN="INSERT INTO"; export DOWN; run 6 "INSERT fails ($m)" $m --reason r; unset DOWN
         done
+        # After a raise: the command that compares the rollups, for the hours of the last rows stored, not those of the clock
+        commands() { sed -n 's/^  clickhouse/clickhouse/p' "$tmp/err"; }
+        hours() { # hours WHAT ROWS FROM TO [FROM TO...]: these ranges, one command each; the last one for --caught-up
+            _t=$1; HOURS=$2; export HOURS; shift 2; raised "$_t" $m --reason "it is a test"; unset HOURS
+            : >"$tmp/want"; _l=""
+            while [ $# -gt 0 ]; do _l="--from '$1' --to '$2'"; echo "clickhouse/verify_rollups.sh $m2 $_l" >>"$tmp/want"; shift 2; done
+            { echo "clickhouse/replay_offsets.sh $m2 --caught-up $_l"; cat "$tmp/want"; } >"$tmp/want2"
+            commands | cmp -s - "$tmp/want2" || fail "$_t ($m2): the commands are: $(commands), want: $(cat "$tmp/want2")"
+        }
+        unknown() { # unknown WHAT VAR=VALUE WHY: the raise is as good, and no hour is printed as known
+            # shellcheck disable=SC2163  # NAME=VALUE
+            export "$2"; raised "$1" $m --reason "it is a test"; unset "${2%%=*}"
+            says "WARN: these hours are NOT KNOWN: $3" "$1"
+            [ "$(commands)" = "clickhouse/replay_offsets.sh $m2 --caught-up --from 'FROM' --to 'TO'
+clickhouse/verify_rollups.sh $m2 --from 'FROM' --to 'TO'" ] || fail "$1 ($m2): the commands are: $(commands)"
+            ! grep -q "From 2026" "$tmp/err" || fail "$1: a guessed hour"
+        }
+        d=2026-12-16
+        for m in "$D" "$H --chi rel --secret rel-clickhouse-users"; do
+            case $m in --docker*) m2="--docker --project right" ;; *) m2="--helm --namespace ns --release rel --chi rel --secret rel-clickhouse-users" ;; esac
+            # Connect was stopped at 14:20 with a backlog: its last rows are of 11:xx
+            hours "backlog" "$(hour 0 0 5000 11 12)\n$(hour 1 0 7000 11 12)\n" "$d 11:00" "$d 12:00"
+            says "From 2027-01-15 08:15:00 on" "backlog: the generation is usable later"
+            hours "the hour has not ended when the generation is usable" "$(hour 0 0 5000 11 12 | sed 's/2026-12-16 12/2027-01-15 12/')" "$d 11:00" "2027-01-15 12:00"
+            says "From 2027-01-15 12:00:00 on" "the hour has not ended"
+            hours "one partition is behind" "$(hour 0 0 5000 11 12)\n$(hour 1 0 7000 14 15)\n" "$d 11:00" "$d 12:00" "$d 14:00" "$d 15:00"
+            hours "ranges that touch" "$(hour 0 0 5000 12 13)\n$(hour 1 0 7000 10 12)\n$(hour 2 0 7000 10 11)\n" "$d 10:00" "$d 13:00"
+            hours "over midnight" "$(hour 0 0 5000 23 24)\n$(hour 0 0 5500 24 25)\n" "$d 23:00" "2026-12-17 01:00"
+            hours "a day that ended long ago" "$(hour 0 0 5000 1 2)\n$(hour 0 0 25000 11 12)\n" "$d 11:00" "$d 12:00"
+            hours "in the last 20000 records" "$(hour 0 0 5001 9 10)\n$(hour 0 0 25000 11 12)\n" "$d 09:00" "$d 10:00" "$d 11:00" "$d 12:00"
+            hours "the last raise began a replay" "$(hour 0 0 900000 14 15)\n$(hour 0 1790000000 100000 3 4)\n" "$d 03:00" "$d 04:00"
+            hours "over 6 days ago, next to newer ones" "$(hour 0 0 5000 1 2 1)\n$(hour 1 0 5000 11 12)\n" "$d 11:00" "$d 12:00"
+            unknown "the hours cannot be read" "DOWN=LIMIT 4 BY" "the query failed"
+            unknown "raw is empty" "HOURS=" "raw shows no row"
+            unknown "one replica is silent" "HOURS=$(hour 0 0 5000 11 12 0 1)" "not every replica answered"
+            unknown "nonsense" "HOURS=2\t0\t0\t100\tx\ty" "not every replica answered"
+            unknown "all over 6 days ago" "HOURS=$(hour 0 0 5000 1 2 1)" "the last rows in raw are older"
+        done
+        run 0 "--check" $D --check; ! grep -q NEXT "$tmp/err" || fail "--check prints what follows a raise"
         # --dropped-replica: ch-2 of ch-1, ch-2, ch-20 is lost; every condition that fails is a refusal without an INSERT
         HOSTS="ch-1\nch-2\nch-20\n" LOSTMODE=1; export HOSTS LOSTMODE
         for m in "$D" "$H"; do
@@ -191,6 +237,7 @@ b"
             }
             raise_lost "a server lost for good ($m)"; says "going on without ch-2.*other 2 server" "a server lost for good ($m)"
             says "on all 2 replica" "a server lost for good ($m)"
+            says "verify_rollups.sh .* --dropped-replica ch-2 --from '2026-12-16 11:00' --to '2026-12-16 12:00'" "a server lost for good ($m)"
             refuse 0 "--check, a server lost for good ($m)" X=1 $L --check; says "passed on 2 replica" "--check, lost ($m)"
             lost "HOST is not listed" "HOSTS=ch-1\nch-20\n" "ch-2 is not in system.clusters, which lists: ch-1 ch-20\."
             lost "HOST answers" "UP=ch-1\tch-1\t01\t7\t1\nch-2\tch-2\t01\t7\t1\nch-20\tch-20\t02\t7\t0\n" "ch-2 answers: it is not lost"

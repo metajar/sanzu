@@ -45,6 +45,11 @@
 # raw flows + 1 (if raw cannot be read within 60 s it warns and raises without it). On success the only line on stdout is the new generation; messages go to stderr.
 # --check prints nothing on stdout.
 #
+# After a raise it prints (stderr) the clickhouse/verify_rollups.sh command to run next, and from when. A stop can cut
+# off an INSERT after raw has its rows and before every rollup has them; after a raise the sink does not repair that.
+# The hours are those of the last rows that each Kafka partition got, read from raw: with a backlog they are older
+# than the stop. If they cannot be read, the command has FROM and TO to fill in; the raise is as good, the status 0.
+#
 # Exit status:
 #   0  raised, and every replica of every shard shows it (--check: all checks passed, all replicas agree)
 #   2  usage, or a needed tool is missing
@@ -64,6 +69,7 @@ ENV_FILE="${ENV_FILE:-$ROOT/.env}"
 mode="" project="" ns="" release="" chi="" secret="" reason="" wait_min=15 confirm=60 check=0 lost="" nothing="Nothing raised."
 
 say() { echo "raise_generation: $*" >&2; }
+opts="" # the options that say where, for the commands printed at the end
 die() { _c=$1; shift; echo "raise_generation: ERROR: $*" >&2; exit "$_c"; }
 usage() { sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; }
 . "$ROOT/clickhouse/operator_lib.sh"
@@ -76,6 +82,7 @@ while [ $# -gt 0 ]; do
         -h|--help) usage; exit 0 ;;
         --project|--namespace|--release|--chi|--secret|--reason|--wait-minutes|--confirm-seconds|--dropped-replica)
             [ $# -ge 2 ] || die 2 "$1 needs a value"
+            case $1 in --namespace|--release|--chi|--secret|--dropped-replica) opts="$opts $1 $2" ;; esac
             case $1 in
                 --project) project=$2 ;;
                 --namespace) ns=$2 ;;
@@ -103,6 +110,7 @@ is_number "$confirm" && [ "$confirm" -ge 1 ] || die 2 "--confirm-seconds must be
 check_lost_name
 [ -z "$lost" ] || reason="$reason (without $lost)"
 check_target
+[ "$mode" = helm ] || opts=" --project $project$opts"
 
 # ------------------------------------------------------------------ where ClickHouse is, and Connect at 0
 open_clickhouse
@@ -209,6 +217,77 @@ if [ "$check" = 1 ]; then
     exit 0
 fi
 
+# ------------------------------------------------------------------ after a raise: which hours to check
+# last_hours: $hours = "FROM<tab>TO" per range of hours, $tz. Status 1: not known, and $why says why.
+# The sink writes one block of a Kafka partition at a time, cut by day and shard, and goes on only when its units are
+# resolved. So what a stop cut off is among the last units of a partition. Per replica, partition and day the query
+# gives the 4 highest units (the generation is their high half) with their highest offset and their hours, 10 minutes
+# wider on both sides; only for the newest day of each partition's newest generation and the day before it. Of
+# these count the ones of the partition's newest generation that end less than 20000 records (Connect's
+# checkpoint_limit) below its highest offset. An older generation's offsets can be higher: a replay starts again below.
+last_hours() {
+    why="the query failed, or took over 60 s"
+    _rows=$(ch "SELECT n, x.1, bitShiftRight(x.2, 32), x.5, toUnixTimestamp(f), toUnixTimestamp(t), formatDateTime(f, '%Y-%m-%d %H:00'), formatDateTime(t, '%Y-%m-%d %H:00'),
+                       f < now() - INTERVAL 6 DAY, timezone(), toStartOfHour(toDateTime(x.3 - 600)) AS f, toStartOfHour(toDateTime(x.4 + 600)) + 3600 AS t
+                FROM (SELECT n, arrayJoin(l) AS x FROM (SELECT count() AS n, groupArrayArray(a) AS l FROM clusterAllReplicas('{cluster}', view(
+                  SELECT getMacro('replica') AS rep, groupArray((p, u, lo, hi, o)) AS a FROM (
+                    SELECT kafka_partition AS p, toYYYYMMDD(time_received) AS d, sanzu_unit AS u,
+                           toUnixTimestamp(min(time_received)) AS lo, toUnixTimestamp(max(time_received)) AS hi, max(kafka_offset) AS o
+                    FROM sanzu.flows_local
+                    WHERE sanzu_unit > 0 AND toYYYYMMDD(time_received) IN (
+                      SELECT arrayJoin([g.2, toYYYYMMDD(YYYYMMDDToDate(g.2) - 1)]) FROM (
+                        SELECT max((bitShiftRight(u, 32), d)) AS g FROM (
+                          SELECT toYYYYMMDD(time_received) AS d, kafka_partition AS p, sanzu_unit AS u FROM sanzu.flows_local
+                          WHERE toYYYYMMDD(time_received) >= toYYYYMMDD(now() - INTERVAL 6 DAY) AND sanzu_unit > 0 GROUP BY d, p, u)
+                        GROUP BY p))
+                    GROUP BY p, d, u ORDER BY u DESC LIMIT 4 BY p, d)))
+                  WHERE $NOT_LOST)) $ALL, max_execution_time = 60 FORMAT TSV") || return 1
+    why="raw shows no row of the exactly-once sink in the last 6 days"
+    [ -n "$_rows" ] || return 1
+    why="not every replica answered, or unexpectedly"
+    _rows=$(printf '%s\n' "$_rows" | awk -F'\t' -v want="$want" '
+        NF != 12 || $1 != want || $2 $3 $4 $5 $6 !~ /^[0-9]+$/ || $6 <= $5 ||
+            $7 $8 !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:00[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:00$/ { bad = 1; exit }
+        { n++; p[n] = $2; g[n] = $3 + 0; o[n] = $4 + 0; a[n] = $5 + 0; b[n] = $6 + 0; ta[n] = $7; tb[n] = $8; old[n] = $9; tz = $10
+          if (!($2 in G) || g[n] > G[$2]) { G[$2] = g[n]; O[$2] = o[n] } else if (g[n] == G[$2] && o[n] > O[$2]) O[$2] = o[n] }
+        END {
+            if (bad) exit 1
+            print tz
+            for (i = 1; i <= n; i++) if (!old[i] && g[i] == G[p[i]] && o[i] + 20000 > O[p[i]] && !((a[i], b[i]) in seen)) { seen[a[i], b[i]]; s[++m] = i }
+            for (i = 2; i <= m; i++) for (j = i; j > 1 && a[s[j]] < a[s[j-1]]; j--) { k = s[j]; s[j] = s[j-1]; s[j-1] = k }
+            for (i = 1; i <= m; i++) {   # ranges that touch or overlap become one
+                k = s[i]
+                if (i > 1 && a[k] <= end) { if (b[k] > end) { end = b[k]; to = tb[k] } continue }
+                if (i > 1) print from "\t" to
+                from = ta[k]; to = tb[k]; end = b[k]
+            }
+            if (m) print from "\t" to
+        }') || return 1
+    tz=$(printf '%s\n' "$_rows" | head -n 1); hours=$(printf '%s\n' "$_rows" | tail -n +2)
+    why="the last rows in raw are older than the 6 days that verify_rollups.sh can compare"
+    [ -n "$hours" ]
+}
+print_next() { # what to run next. Called with || true: nothing here may change the status of a raise that succeeded
+    _usable=$(printf '%s\n' "$shown" | cut -f 3 | sort | tail -n 1)
+    if last_hours; then
+        say "NEXT: compare the rollups with raw for the hours of the last rows that Connect stored before it stopped ($tz). If the stop cut off their INSERT, a rollup is short there, and nothing repairs it by itself."
+    else
+        say "NEXT: compare the rollups with raw for the hours of the last rows that Connect stored before it stopped. If the stop cut off their INSERT, a rollup is short there, and nothing repairs it by itself."
+        say "WARN: these hours are NOT KNOWN: $why. Put them in for FROM and TO ('YYYY-MM-DD HH:00', TO exclusive). With a backlog they are OLDER than the stop: the time of the stop less the lag. When in doubt begin earlier; more hours cost only time."
+        hours=$(printf 'FROM\tTO')
+    fi
+    _from=$(printf '%s\n' "$hours" | tail -n 1 | cut -f 1); _to=$(printf '%s\n' "$hours" | tail -n 1 | cut -f 2)
+    _when=$_usable
+    [ "$_to" = TO ] || _when=$(printf '%s\n%s\n' "$_usable" "$_to:00" | sort | tail -n 1)
+    say "1. Start Connect (for a replay only after clickhouse/replay_offsets.sh --apply). From $_when on$([ "$_to" != TO ] || echo " (and after TO)"), repeat this until it ends with status 0 (PAST):"
+    echo "  clickhouse/replay_offsets.sh --$mode$opts --caught-up --from '$_from' --to '$_to'" >&2
+    say "2. Then run:"
+    printf '%s\n' "$hours" | while IFS="$(printf '\t')" read -r _from _to; do
+        echo "  clickhouse/verify_rollups.sh --$mode$opts --from '$_from' --to '$_to'" >&2
+    done
+    say "Status 1: rebuild the hours it names (docs/rollups.md, \"Rebuild a rollup from raw\"; with Connect running not before the time that PAST prints). Rows that were deleted or lost are no longer in raw and not counted here: check their hours as well."
+}
+
 # ------------------------------------------------------------------ raise, then confirm
 connect_at_zero
 ch "INSERT INTO sanzu.sink_generation (gen, usable_from, at, reason)
@@ -234,3 +313,4 @@ say "generation $gen on all $want replica(s) (replica, generation, usable from):
 echo "$shown" >&2
 say "Connect may be started; it holds until then."
 echo "$gen"
+print_next || true
