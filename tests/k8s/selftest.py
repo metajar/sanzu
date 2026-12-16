@@ -1,0 +1,411 @@
+#!/usr/bin/env python3
+"""Self-test of the rc2 test scripts (keeper_hit.py, chaos.py keeper-insert, replay_drill.py, restore_drill.py).
+
+    python3 tests/k8s/selftest.py            run every test, then every mutant
+    python3 tests/k8s/selftest.py -v         list each test
+
+No network, no kubectl, no Docker: invented and recorded rows, and fake runners. A "mutant" is a copy of a module
+with one rule removed; the test(s) that guard that rule must FAIL on it, otherwise the test shows nothing. Exit 0 =
+all tests pass and every mutant is caught; 1 otherwise.
+"""
+import os
+import sys
+import types
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.dont_write_bytecode = True
+
+TESTS = []      # (name, fn)
+MUTANTS = []    # (name, module file, [(old, new)], [test names that must fail])
+
+
+def test(fn):
+    TESTS.append((fn.__name__, fn))
+    return fn
+
+
+def mutant(name, module, replacements, tests):
+    MUTANTS.append((name, module, replacements, tests))
+
+
+class Env:
+    """Gives tests their modules: the real ones, or copies with replacements applied."""
+
+    def __init__(self, mutation=None):
+        self.mutation = mutation  # (module file, replacements)
+        self.cache = {}
+
+    def mod(self, name):
+        if name in self.cache:
+            return self.cache[name]
+        path = os.path.join(HERE, name + ".py")
+        src = open(path).read()
+        if self.mutation and self.mutation[0] == name:
+            for old, new in self.mutation[1]:
+                assert src.count(old) == 1, f"mutant: {old!r} occurs {src.count(old)} times in {name}"
+                src = src.replace(old, new)
+        m = types.ModuleType(name)
+        m.__file__ = path
+        sys.modules[name + "__selftest"] = m
+        # a mutated keeper_hit must also be the one other modules import
+        saved = sys.modules.get("keeper_hit")
+        if name == "keeper_hit":
+            sys.modules["keeper_hit"] = m
+        try:
+            exec(compile(src, path, "exec"), m.__dict__)
+        finally:
+            if name == "keeper_hit" and saved is not None and not self.mutation:
+                sys.modules["keeper_hit"] = saved
+        self.cache[name] = m
+        return m
+
+    @property
+    def kh(self):
+        return self.mod("keeper_hit")
+
+
+def eq(a, b, msg=""):
+    if a != b:
+        raise AssertionError(f"{msg}: {a!r} != {b!r}")
+
+
+def ok(cond, msg=""):
+    if not cond:
+        raise AssertionError(msg)
+
+
+# ----------------------------------------------------------------------------------------------------------
+# keeper_hit: tokens, samples
+# ----------------------------------------------------------------------------------------------------------
+TOK = "flows-raw:3:d20261216:g2:u17:s1of2"
+UNIT = (2 << 32) | 18
+# one loss: last good sample at 1000.0, first bad at 1000.4, first good again at 1046.0
+IV = [{"last_ok": 1000.0, "first_bad": 1000.4, "back": 1046.0}]
+
+
+def ins(qid, start, end, code=0, token=TOK):
+    return {"qid": qid, "start_us": int(start * 1e6), "end_us": int(end * 1e6), "code": code, "token": token}
+
+
+@test
+def token_and_unit(env):
+    kh = env.kh
+    t = kh.parse_token(TOK)
+    eq((t["gen"], t["n"], t["shard"], t["shards"], t["partition"]), (2, 17, 1, 2, 3))
+    eq(kh.token_unit(TOK), UNIT, "unit = gen << 32 | n + 1")
+    eq(kh.token_unit("garbage"), None)
+
+
+@test
+def samples_to_intervals(env):
+    kh = env.kh
+    lines = ["999.0 none", "1000.0 follower", "1000.2 follower", "1000.4 none", "1020.0 none", "1046.0 follower",
+             "1046.2 follower", "junk", "1100.0 follower", "1100.2 none", "1101.0 leader"]
+    iv = kh.quorum_intervals(kh.parse_samples(lines))
+    eq(iv, [{"last_ok": 1000.2, "first_bad": 1000.4, "back": 1046.0},
+            {"last_ok": 1100.0, "first_bad": 1100.2, "back": 1101.0}], "two losses in one round")
+
+
+@test
+def clock_gap_widths(env):
+    kh = env.kh
+    # survivor reads 1000.0 between local 1000.0 and 1000.1; the ClickHouse pod runs 0.4 s ahead
+    w, d = kh.clock_difference((1000.05, 1000.0, 1000.1), {"ch-0": (1000.45, 1000.0, 1000.1)})
+    ok(abs(w - 0.5) < 1e-9, f"0.4 + two half round trips of 0.05 = 0.5, got {w}")
+
+
+# ---- classes ----------------------------------------------------------------------------------------------
+def classify(kh, inserts, parts=None, units=None, iv=IV, skew=0.0):
+    return kh.classify(inserts, parts or {}, units or {}, iv, skew)
+
+
+@test
+def class_a_cut(env):
+    r = classify(env.kh, [ins("q1", 999.0, 1001.0, code=999)])
+    eq(env.kh.counts(r), {"a": 1, "b": 0, "c": 0, "d": 0, "unclear": 0})
+    ok(env.kh.hit(r))
+
+
+@test
+def class_b_by_part_log(env):
+    r = classify(env.kh, [ins("q1", 999.0, 1001.0, code=999)], parts={"q1": 1})
+    eq(env.kh.counts(r)["b"], 1)
+    eq(r["b"][0]["proof"], "part_log")
+
+
+@test
+def class_b_by_raw_unit_without_part(env):
+    # error 319: no part_log row, but the commit reached Keeper: raw holds the rows of the token's unit
+    r = classify(env.kh, [ins("q1", 999.0, 1001.0, code=319)], units={(1, UNIT): 500})
+    eq(env.kh.counts(r)["b"], 1)
+    eq(r["b"][0]["proof"], "raw_unit")
+    ok("raw on shard 1: 500 rows" in env.kh.format_result(r, {(1, UNIT): 500}, True)[0])
+
+
+@test
+def raw_unit_of_another_shard_is_no_proof(env):
+    r = classify(env.kh, [ins("q1", 999.0, 1001.0, code=319)], units={(2, UNIT): 500})
+    eq(env.kh.counts(r), {"a": 1, "b": 0, "c": 0, "d": 0, "unclear": 0})
+
+
+@test
+def successful_retry_voids_raw_unit_proof(env):
+    # the sink retried the same token and that INSERT created a part: the rows in raw are the retry's, not proof
+    r = classify(env.kh, [ins("q1", 999.0, 1001.0, code=319), ins("q2", 1050.0, 1050.5)],
+                 parts={"q2": 1}, units={(1, UNIT): 500})
+    eq(env.kh.counts(r)["b"], 0)
+    eq(env.kh.counts(r)["a"], 1)
+
+
+@test
+def class_c_late(env):
+    r = classify(env.kh, [ins("q1", 999.0, 1047.0)])
+    eq(env.kh.counts(r)["c"], 1)
+    ok(not env.kh.hit(r), "c is reported apart, not a hit")
+
+
+@test
+def class_d_refused(env):
+    r = classify(env.kh, [ins("q1", 1010.0, 1010.01, code=242)])
+    eq(env.kh.counts(r), {"a": 0, "b": 0, "c": 0, "d": 1, "unclear": 0})
+    ok(not env.kh.hit(r))
+
+
+@test
+def class_unclear_inside_gap(env):
+    r = classify(env.kh, [ins("q1", 1000.2, 1000.3, code=999)])
+    eq(env.kh.counts(r), {"a": 0, "b": 0, "c": 0, "d": 0, "unclear": 1})
+    ok(not env.kh.hit(r))
+
+
+@test
+def only_d_is_a_miss_with_exit_3(env):
+    kh = env.kh
+    r = classify(kh, [ins(f"q{i}", 1005.0 + i, 1005.1 + i, code=242) for i in range(5)])
+    eq(kh.exit_status(r, True), 3)
+    lines = kh.format_result(r, {}, True)
+    ok(any(l.startswith("MISS:") for l in lines), lines)
+    ok(not any(l.startswith("hit:") for l in lines))
+    ok("INSERT with unknown outcome: not shown" in lines)
+    ok(not any("PASS" in l for l in lines), "3 is never printed as PASS")
+
+
+@test
+def exit_codes(env):
+    kh = env.kh
+    hit_r = classify(kh, [ins("q1", 999.0, 1001.0, code=999)])
+    eq(kh.exit_status(hit_r, True), 0)
+    eq(kh.exit_status(hit_r, False), 1, "a failed check")
+    miss = classify(kh, [])
+    eq(kh.exit_status(miss, False), 1, "wrong data is reported before a missing hit")
+    eq(kh.exit_status(miss, True), 3)
+
+
+@test
+def b_zero_prints_unknown_outcome(env):
+    lines = env.kh.format_result(classify(env.kh, [ins("q1", 999.0, 1001.0, code=999)]), {}, True)
+    ok("INSERT with unknown outcome: not shown" in lines, "an a without a b still says the b case is not shown")
+    ok(any(l.startswith("hit:") for l in lines))
+
+
+@test
+def two_losses_in_one_round(env):
+    iv = [{"last_ok": 1000.0, "first_bad": 1000.4, "back": 1010.0},
+          {"last_ok": 1020.0, "first_bad": 1020.3, "back": 1030.0}]
+    r = classify(env.kh, [ins("q1", 999.0, 1001.0, code=999, token=TOK),
+                          ins("q2", 1019.0, 1021.0, code=999, token="flows-raw:3:d20261216:g2:u18:s1of2"),
+                          ins("q3", 1025.0, 1025.1, code=242)], iv=iv)
+    eq(env.kh.counts(r), {"a": 2, "b": 0, "c": 0, "d": 1, "unclear": 0})
+    eq([e["loss"] for e in r["a"]], [0, 1], "each cut belongs to its own loss")
+    eq(r["d"][0]["loss"], 1)
+
+
+@test
+def clock_difference_turns_a_into_unclear(env):
+    insert = [ins("q1", 999.9, 1001.0, code=999)]
+    eq(env.kh.counts(classify(env.kh, insert, skew=0.0))["a"], 1)
+    r = classify(env.kh, insert, skew=0.5)
+    eq(env.kh.counts(r), {"a": 0, "b": 0, "c": 0, "d": 0, "unclear": 1})
+
+
+@test
+def unrelated_exception_is_other(env):
+    r = classify(env.kh, [ins("q1", 500.0, 500.1, code=60), ins("q2", 2000.0, 2000.1, code=60)])
+    eq(env.kh.counts(r), {"a": 0, "b": 0, "c": 0, "d": 0, "unclear": 0})
+    eq(len(r["other"]), 2)
+
+
+# ---- special checks of K ----------------------------------------------------------------------------------
+@test
+def waiting_claims_window(env):
+    kh = env.kh
+    eq(kh.waiting_claims_ok([1010.0, 1100.0], 1000.0, 1046.0)[0], True)
+    eq(kh.waiting_claims_ok([1046.0 + 301], 1000.0, 1046.0)[0], False, "after 5 minutes: forbidden")
+    eq(kh.waiting_claims_ok([900.0], 1000.0, 1046.0)[0], False, "before the fault: forbidden")
+
+
+@test
+def rollup_short_is_a_finding_even_when_counted(env):
+    kh = env.kh
+    eq(kh.rollup_verdict(True, 0, 0)[:2], ("pass", True))
+    v, good, text = kh.rollup_verdict(False, 0, 2)
+    eq((v, good), ("short_counted", False))
+    ok("raw exact, rollup short and counted" in text)
+    v, good, _ = kh.rollup_verdict(False, 3, 3)
+    eq((v, good), ("short_uncounted", False))
+
+
+@test
+def keeper_memory_limit(env):
+    kh = env.kh
+    eq(kh.memory_stop({"k0": 120.0, "k1": 401.0}, 400), ("k1", 401.0))
+    eq(kh.memory_stop({"k0": 120.0}, 400), None)
+    eq(round(kh.parse_mem("1Gi")), 1024)
+
+
+@test
+def chaos_log_time_and_parser(env):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("chaos_selftest", os.path.join(HERE, "chaos.py"))
+    ch = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ch)
+    eq(ch.log_line_time("2026-12-16T00:00:01.5Z claim is waiting"), 1797379201.5, "RFC 3339 prefix of kubectl logs")
+    eq(ch.log_line_time("no time here"), None)
+    a = ch.build_parser().parse_args(["keeper-insert"])
+    eq((a.quorum_down, a.rounds, a.backlog_cmd, a.keeper_max_mib), (45, 1, "", 400))
+    ok("keeper-insert" in ch.FAULTS and "keeper-insert" not in ["drain", "kafka-broker", "keeper"],
+       "keeper-insert is a fault but not part of `all`")
+
+
+# ---- the lock ---------------------------------------------------------------------------------------------
+class FakeKube:
+    """kubectl for the lock only: one namespace, ConfigMaps in a dict."""
+
+    def __init__(self):
+        self.cms = {}
+
+    def __call__(self, *args, check=True, **kw):
+        a = [x for x in args if not x.startswith("--from") and x != "--ignore-not-found"]
+        verb = a[2]
+        name = a[4]
+        if verb == "create":
+            if name in self.cms:
+                raise RuntimeError("AlreadyExists")
+            self.cms[name] = dict(x.split("=", 1) for x in (y[len("--from-literal="):] for y in args
+                                                          if y.startswith("--from-literal=")))
+            return ""
+        if verb == "get":
+            import json
+            return json.dumps({"data": self.cms[name]}) if name in self.cms else ""
+        if verb == "delete":
+            self.cms.pop(name, None)
+            return ""
+        raise AssertionError(args)
+
+
+@test
+def lock_refuses_second_run(env):
+    kh = env.kh
+    kube = FakeKube()
+    first = kh.TestLock(kube, "sanzu", "chaos.py keeper-insert")
+    first.acquire()
+    second = kh.TestLock(kube, "sanzu", "replay_drill.py")
+    try:
+        second.acquire()
+    except kh.LockBusy as e:
+        ok("chaos.py keeper-insert" in str(e), "the message names the owner")
+    else:
+        raise AssertionError("the second run was not refused")
+    first.release()
+    ok(kube.cms == {}, "the lock is removed again")
+    second.acquire()  # now it works
+    second.release()
+
+
+@test
+def lock_is_released_by_the_with_block(env):
+    kube = FakeKube()
+    try:
+        with env.kh.TestLock(kube, "sanzu", "x"):
+            ok("sanzu-test-lock" in kube.cms)
+            raise KeyError("run failed")
+    except KeyError:
+        pass
+    eq(kube.cms, {})
+
+
+# ----------------------------------------------------------------------------------------------------------
+# Mutants: remove one rule, the named tests must fail
+# ----------------------------------------------------------------------------------------------------------
+mutant("no clock widening", "keeper_hit",
+       [('lo, hi = iv["last_ok"] - skew, iv["first_bad"] + skew', 'lo, hi = iv["last_ok"], iv["first_bad"]')],
+       ["clock_difference_turns_a_into_unclear"])
+mutant("no second proof of b (raw unit)", "keeper_hit",
+       [('if tok and ins["token"] not in successful:', "if False:")],
+       ["class_b_by_raw_unit_without_part"])
+mutant("a successful retry no longer voids the raw-unit proof", "keeper_hit",
+       [('if tok and ins["token"] not in successful:', "if tok:")],
+       ["successful_retry_voids_raw_unit_proof"])
+mutant("raw rows of another shard count as proof", "keeper_hit",
+       [("raw_units.get((tok[\"shard\"], unit), 0) > 0", "any(u == unit and n > 0 for (_, u), n in raw_units.items())")],
+       ["raw_unit_of_another_shard_is_no_proof"])
+mutant("class d counts as a hit", "keeper_hit",
+       [('return bool(res["a"] or res["b"])', 'return bool(res["a"] or res["b"] or res["d"])')],
+       ["only_d_is_a_miss_with_exit_3", "class_d_refused"])
+mutant("a miss exits 0", "keeper_hit",
+       [('    if not hit(res):\n        return KEEPER_RETURN_CODES["no_hit"]', "    pass")],
+       ["only_d_is_a_miss_with_exit_3", "exit_codes"])
+mutant("the gap is not unclear", "keeper_hit",
+       [("if lo <= s <= hi:", "if False:")],
+       ["class_unclear_inside_gap"])
+mutant("lock never refuses", "keeper_hit",
+       [("            raise LockBusy(", "            return\n            raise LockBusy(")],
+       ["lock_refuses_second_run"])
+mutant("waiting claims allowed after the window", "keeper_hit",
+       [("t > recovery_end + grace", "False")],
+       ["waiting_claims_window"])
+mutant("a counted short rollup passes", "keeper_hit",
+       [('return "short_counted", False,', 'return "short_counted", True,')],
+       ["rollup_short_is_a_finding_even_when_counted"])
+
+
+# ----------------------------------------------------------------------------------------------------------
+def run_tests(env, names=None, verbose=False):
+    failed = []
+    for name, fn in TESTS:
+        if names is not None and name not in names:
+            continue
+        try:
+            fn(env)
+            if verbose:
+                print(f"  ok    {name}")
+        except Exception as e:  # noqa: BLE001 - a failing assertion or a crash both fail the test
+            failed.append(name)
+            if verbose or names is None:
+                print(f"  FAIL  {name}: {e if isinstance(e, AssertionError) else traceback.format_exc(limit=3)}")
+    return failed
+
+
+def main(argv):
+    verbose = "-v" in argv
+    failed = run_tests(Env(), verbose=verbose)
+    print(f"{len(TESTS) - len(failed)}/{len(TESTS)} tests pass")
+    bad = len(failed)
+    for name, module, repl, must_fail in MUTANTS:
+        try:
+            fails = run_tests(Env((module, repl)), set(must_fail))
+        except AssertionError as e:
+            print(f"  MUTANT BROKEN {name}: {e}")
+            bad += 1
+            continue
+        caught = bool(set(fails) & set(must_fail))
+        print(f"  mutant {'caught' if caught else 'NOT CAUGHT'}: {name} ({', '.join(fails) or 'no test failed'})")
+        bad += 0 if caught else 1
+    print("selftest: " + ("PASS" if not bad else f"FAIL ({bad})"))
+    return 0 if not bad else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

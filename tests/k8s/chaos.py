@@ -5,6 +5,7 @@ Usage:
   tests/k8s/chaos.sh [options] EXPERIMENT...        EXPERIMENT: drain | kafka-broker | keeper | audit | all
   tests/k8s/chaos.sh all                            drain, kafka-broker, keeper, one after the other
   tests/k8s/chaos.sh audit                          no fault: quiesce, count, audit (what every experiment ends with)
+  tests/k8s/chaos.sh keeper-insert                  Keeper quorum lost in the middle of INSERTs (not part of `all`)
 
 Per experiment (docs/benchmarks/k8s-chaos.md has the full description and the results):
   1. preflight: every node Ready and schedulable, every Sanzu pod Ready, no ClickHouse replica read-only.
@@ -25,6 +26,18 @@ Per experiment (docs/benchmarks/k8s-chaos.md has the full description and the re
      alerts that fired (Prometheus). Generators are resumed at the end, always (also on error/Ctrl-C), and the
      drained node is uncordoned, always.
 Exit status: 0 every check passed, 1 a check failed, 2 the run itself failed (cluster unreachable, timeout).
+keeper-insert (test K), options --quorum-down S (45) --rounds N (1) --backlog-cmd CMD --keeper-max-mib (400):
+  per round, two of the three Keeper pods (the leader among them) are deleted in one call and deleted again whenever
+  one is Ready, for S seconds; never the third. A sampler in the surviving pod records when the quorum was gone
+  (widened by the clock difference to every ClickHouse pod). The INSERTs of sanzu_ingest in system.query_log / part_log
+  of all replicas are then classified (tests/k8s/keeper_hit.py): a cut, b stored but the client got an error (both
+  hits), c late, d refused (no hit), unclear. Exit 0 hit and every check passed, 1 a check failed, 3 no a and no b
+  (never a pass), 2 the run failed. With --backlog-cmd Connect is scaled to 0, the command fills Kafka, Connect is
+  scaled back and the fault comes 20 s later; the check "goflow2 = Kafka" is then "not applicable". The scale is
+  restored on every exit path. One run covers an outage of --quorum-down seconds only: NOT an outage of more than
+  10 minutes (sink review finding B1).
+Every experiment takes the lock ConfigMap `sanzu-test-lock` (shared with replay_drill.py and restore_drill.py): a second
+run refuses to start. Needs `kubectl top` (metrics-server) for the Keeper memory guard of --backlog-cmd.
 
 Needs: kubectl (context from KUBECONFIG/current), docker (to pause the generators, --gen), python3 stdlib.
 Reads: kube-prometheus-stack's Prometheus through the API server proxy (ns monitoring) for alerts. No SSH to nodes.
@@ -37,6 +50,7 @@ import datetime
 import json
 import os
 import re
+import shlex
 import signal
 import socket
 import subprocess
@@ -44,6 +58,9 @@ import sys
 import threading
 import time
 import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I does not add the script directory
+import keeper_hit  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 NO_PARTITION = 65535
@@ -579,8 +596,10 @@ def snapshot(lab, start_offsets, label):
     return snap
 
 
-def evaluate(lab, base, end, mon, started, ended, logs, fault_info, prov, glogs):
-    """-> list of (name, ok, detail). base/end are snapshots; counts in end are relative to base's offsets."""
+def evaluate(lab, base, end, mon, started, ended, logs, fault_info, prov, glogs, kx=None):
+    """-> list of (name, ok, detail). base/end are snapshots; counts in end are relative to base's offsets.
+    kx (experiment keeper-insert only): {"goflow_na", "fault_start", "recovery_end", "unverified_before",
+    "unverified_after"}: the three rules that differ there (goflow2 check, waiting claims, rollups)."""
     a, checks = lab.a, []
 
     def add(name, ok, detail):
@@ -599,6 +618,10 @@ def evaluate(lab, base, end, mon, started, ended, logs, fault_info, prov, glogs)
     add("DLQ: nothing dead-lettered", dlq == 0, f"{a.dlq_topic} end offsets moved by {dlq}")
 
     # goflow2 sent
+    add_goflow = add if not (kx and kx.get("goflow_na")) else (
+        lambda *_: add("goflow2 sent = Kafka offsets: not applicable", True,
+                       "not applicable: the backlog loader writes to Kafka directly, so goflow2's count is not the "
+                       "Kafka count"))
     sent, gone, detail = 0, [], []
     for pod, g in sorted(mon.goflow.items()):
         d = int(g["last"] - g["first"])
@@ -626,7 +649,7 @@ def evaluate(lab, base, end, mon, started, ended, logs, fault_info, prov, glogs)
         note = (f"; Kafka holds {diff} more than goflow2's last scrapes: goflow2 pod(s) {gone} went away and could not be "
                 f"scraped for their final {unscraped:.0f} s (bound {bound} at --goflow-max-rate {a.goflow_max_rate}/s). "
                 f"NOT a loss; raw = Kafka exactly (next check)")
-    add("goflow2 sent = Kafka offsets" + (" -- COLLECTOR LOSS (before Kafka)" if explained else "")
+    add_goflow("goflow2 sent = Kafka offsets" + (" -- COLLECTOR LOSS (before Kafka)" if explained else "")
         + (" -- within the unscraped window of a pod that went away" if bounded else ""), ok,
         f"goflow2 {sent} ({', '.join(detail)}), Kafka {kafka_delta}, Kafka - goflow2 = {diff}{note}"
         + (f"; goflow2 pods that went away: {gone}" if gone else ""))
@@ -691,8 +714,18 @@ def evaluate(lab, base, end, mon, started, ended, logs, fault_info, prov, glogs)
         roll_detail[k] = row
         if raw_d != per_rep_rows[k]:
             roll_bad.append(f"{k}: raw total delta {raw_d} != rows from the Kafka offsets {per_rep_rows[k]}")
-    add("rollups flows_1m/5m/1h = raw, per shard and replica", not roll_bad,
-        f"{roll_detail}" + (f"; {roll_bad}" if roll_bad else ""))
+    if kx and roll_bad:
+        # a rollup that differs from raw is always a finding; the counter (read here, not the alert) says whether the
+        # sink knew. Either way the check fails, so that a person looks at it (exit 1).
+        verdict, _, text = keeper_hit.rollup_verdict(False, kx.get("unverified_before"), kx.get("unverified_after"))
+        if not all(ok for n, ok, _ in checks if n.startswith(("raw rows", "replicas of each shard"))):
+            verdict, text = "raw_wrong", "raw is NOT exact and the rollup differs: " + text
+        add("rollups flows_1m/5m/1h = raw, per shard and replica -- " + text if verdict == "short_counted"
+            else "rollups flows_1m/5m/1h = raw, per shard and replica", False, f"{text}: {roll_detail}; {roll_bad}")
+        fault_info["rollup_verdict"] = verdict
+    else:
+        add("rollups flows_1m/5m/1h = raw, per shard and replica", not roll_bad,
+            f"{roll_detail}" + (f"; {roll_bad}" if roll_bad else ""))
 
     rs = end["replicas"]
     add("replication: no read-only replica, queues empty", len(rs) == lab.expected_replicas and
@@ -703,12 +736,23 @@ def evaluate(lab, base, end, mon, started, ended, logs, fault_info, prov, glogs)
         prov.get("detail", "not run"))
 
     # claims, restarts, alerts
-    waits = []
+    waits, wait_times = [], []
     for f in logs:
         with open(f, errors="replace") as fh:
-            waits += [l.strip() for l in fh if "claim is waiting" in l]
-    add("no waiting claims in the Connect logs", len(waits) <= a.tolerate_waits,
-        f"{len(waits)} 'claim is waiting' lines" + (f": {waits[:3]}" if waits else ""))
+            for l in fh:
+                if "claim is waiting" in l:
+                    waits.append(l.strip())
+                    wait_times.append(log_line_time(l))
+    if kx:
+        ok_w, late = keeper_hit.waiting_claims_ok([t for t in wait_times if t], kx["fault_start"],
+                                                  kx["recovery_end"])
+        add("waiting claims only from the fault until 5 min after recovery", ok_w and all(wait_times),
+            f"{len(waits)} 'claim is waiting' lines, {len(late)} outside the window"
+            + (f", {sum(1 for t in wait_times if not t)} without a time" if not all(wait_times) else "")
+            + (f": {waits[:3]}" if late else ""))
+    else:
+        add("no waiting claims in the Connect logs", len(waits) <= a.tolerate_waits,
+            f"{len(waits)} 'claim is waiting' lines" + (f": {waits[:3]}" if waits else ""))
     blocked = lab.cl.prom("max(sanzu_sink_partition_blocked_seconds)")
     bv = float(blocked[0]["value"][1]) if blocked else 0.0
     add("sanzu_sink_partition_blocked_seconds = 0 at the end", bv == 0, f"max {bv}")
@@ -733,6 +777,15 @@ def evaluate(lab, base, end, mon, started, ended, logs, fault_info, prov, glogs)
         "fault": fault_info,
     }
     return checks, info
+
+
+def log_line_time(line):
+    """Epoch seconds of a `kubectl logs --timestamps` line (RFC 3339, nanoseconds), or None."""
+    m = re.match(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z", line)
+    if not m:
+        return None
+    t = datetime.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc).timestamp()
+    return t + (float(m.group(2)) if m.group(2) else 0.0)
 
 
 def run_provenance(lab, base, end_time, committed):
@@ -890,7 +943,305 @@ def fault_keeper(lab, mon):
     return info
 
 
-FAULTS = {"drain": fault_drain, "kafka-broker": fault_kafka, "keeper": fault_keeper, "audit": None}
+
+# ---- keeper-insert (test K) -----------------------------------------------------------------------------------
+SAMPLER = ('while :; do s=$(echo mntr | nc -w1 localhost 2181 2>/dev/null | awk \'/zk_server_state/{print $2}\'); '
+           'echo "$(date +%s.%N) ${s:-none}"; sleep 0.2; done')
+
+
+class QuorumSampler:
+    """One long `kubectl exec` in the surviving Keeper pod: prints its own time and its mntr state about every 0.2 s."""
+
+    def __init__(self, cl, pod):
+        self.pod, self.lines = pod, []
+        self.p = subprocess.Popen(cl.kube + ["-n", cl.ns, "exec", pod, "--", "sh", "-c", SAMPLER],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.t = threading.Thread(target=self._read, daemon=True)
+        self.t.start()
+
+    def _read(self):
+        for line in self.p.stdout:
+            self.lines.append(line.strip())
+
+    def stop(self):
+        if self.p.poll() is None:
+            self.p.terminate()
+        self.t.join(5)
+        return keeper_hit.parse_samples(self.lines)
+
+
+class KeeperMemory(threading.Thread):
+    """Memory of the Keeper pods every 10 s (kubectl top); sets `over` when one passes the limit."""
+
+    def __init__(self, cl, selector, limit_mib):
+        super().__init__(daemon=True)
+        self.cl, self.selector, self.limit = cl, selector, limit_mib
+        self.samples, self.errors, self.over = [], [], None
+        self.stop_ev = threading.Event()
+
+    def read(self):
+        out = self.cl.k("-n", self.cl.ns, "top", "pod", "-l", self.selector, "--no-headers", timeout=30)
+        res = {}
+        for line in out.splitlines():
+            f = line.split()
+            if len(f) >= 3:
+                res[f[0]] = keeper_hit.parse_mem(f[2])
+        return res
+
+    def run(self):
+        while not self.stop_ev.is_set():
+            try:
+                m = self.read()
+                self.samples.append((now(), m))
+                o = keeper_hit.memory_stop(m, self.limit)
+                if o and not self.over:
+                    self.over = o
+            except Exception as e:
+                self.errors.append(f"{ts()} {e}")
+            self.stop_ev.wait(10)
+
+    def stop(self):
+        self.stop_ev.set()
+        self.join(timeout=35)
+
+
+def date_reading(cl, pod, container=None):
+    """(pod's `date +%s.%N`, local time before, local time after) for the clock difference."""
+    a = now()
+    args = ["-n", cl.ns, "exec", pod] + (["-c", container] if container else []) + ["--", "date", "+%s.%N"]
+    out = cl.k(*args, timeout=30)
+    b = now()
+    return float(out.strip()), a, b
+
+
+def keeper_modes(cl, selector):
+    modes = {}
+    for p in sorted(cl.pods(selector), key=lambda p: p["metadata"]["name"]):
+        name = p["metadata"]["name"]
+        out = cl.k("-n", cl.ns, "exec", name, "--", "sh", "-c", "echo srvr | nc localhost 2181", check=False)
+        m = re.search(r"Mode:\s*(\w+)", out)
+        modes[name] = (m.group(1) if m else "?")
+    return modes
+
+
+def keeper_ready(cl, selector):
+    return {p["metadata"]["name"]: p["metadata"]["uid"] for p in cl.pods(selector)
+            if p["status"].get("phase") == "Running" and not p["metadata"].get("deletionTimestamp")
+            and (p["status"].get("containerStatuses") or []) and all(c.get("ready") for c in p["status"]["containerStatuses"])}
+
+
+def keeper_whole(lab, timeout):
+    """Wait until all three Keeper pods are Ready, exactly one leader, and no replica is read-only. -> seconds."""
+    cl, a, t0 = lab.cl, lab.a, now()
+    last = None
+    while now() - t0 < timeout:
+        ready = keeper_ready(cl, a.keeper_selector)
+        modes = keeper_modes(cl, a.keeper_selector) if len(ready) == 3 else {}
+        leaders = [n for n, m in modes.items() if m == "leader"]
+        rs = lab.replica_state()
+        ro = [f"{s}-{r}" for (s, r), v in rs.items() if v.get("error") or v["readonly"]]
+        state = (len(ready), tuple(sorted(modes.items())), tuple(ro), len(rs))
+        if state != last:
+            log(f"keeper wait: Ready {len(ready)}/3, modes {modes or '-'}, read-only/unanswering replicas {ro or 'none'}")
+            last = state
+        if len(ready) == 3 and len(leaders) == 1 and not ro and len(rs) == lab.expected_replicas:
+            return now() - t0
+        time.sleep(2)
+    raise RunError(f"Keeper not whole after {timeout}s: {last}")
+
+
+def connect_scale(cl, a, n):
+    cl.k("-n", cl.ns, "scale", "deploy", a.connect_deploy, f"--replicas={n}")
+
+
+def connect_replicas(cl, a):
+    return int(cl.k("-n", cl.ns, "get", "deploy", a.connect_deploy, "-o", "jsonpath={.spec.replicas}").strip() or 0)
+
+
+def wait_connect_gone(cl, a, timeout=300):
+    t0 = now()
+    while now() - t0 < timeout:
+        if not cl.pods(a.connect_selector):
+            return
+        time.sleep(3)
+    raise RunError("Connect pods did not go away after scale 0")
+
+
+def keeper_round(lab, rnd, mem):
+    """One round: the fault, the recovery. -> info dict with the quorum intervals of this round."""
+    cl, a = lab.cl, lab.a
+    ready = keeper_ready(cl, a.keeper_selector)
+    modes = keeper_modes(cl, a.keeper_selector)
+    leaders = [n for n, m in modes.items() if m == "leader"]
+    if len(ready) != 3 or len(modes) != 3 or len(leaders) != 1:
+        raise RunError(f"round {rnd}: before the fault all three Keeper pods must be Ready with one leader; "
+                       f"Ready {sorted(ready)}, modes {modes}: stopping")
+    followers = [n for n in sorted(modes) if n not in leaders]
+    survivor, victims = followers[0], [leaders[0], followers[1]]
+    # clocks: the sampler pod against every ClickHouse pod
+    sv = date_reading(cl, survivor)
+    chs = {pod: date_reading(cl, pod, "clickhouse") for pod in lab.ch_ready_pods().values()}
+    skew, skew_detail = keeper_hit.clock_difference(sv, chs)
+    log(f"round {rnd}: survivor {survivor} (never deleted), victims {victims}; clock difference to the ClickHouse pods "
+        f"{skew:.3f}s {skew_detail}")
+    sampler = QuorumSampler(cl, survivor)
+    time.sleep(2)  # the sampler must be printing before the fault
+    if not sampler.lines:
+        sampler.stop()
+        raise RunError(f"round {rnd}: the sampler in {survivor} printed nothing: stopping before the fault")
+    info = {"round": rnd, "survivor": survivor, "victims": victims, "skew": skew, "skew_detail": skew_detail,
+            "deletes": []}
+    t_fault = now()
+    info["fault_start"] = t_fault
+    try:
+        out = cl.k("-n", cl.ns, "delete", "pod", *victims, "--wait=false")
+        info["deletes"].append((ts(), list(victims)))
+        log(f"FAULT keeper-insert round {rnd}: {out.strip().replace(chr(10), ' | ')}")
+        old_uid = {v: ready[v] for v in victims}
+        while now() - t_fault < a.quorum_down:
+            if mem.over:
+                raise RunError(f"Keeper {mem.over[0]} uses {mem.over[1]:.0f} MiB, above --keeper-max-mib {a.keeper_max_mib}: "
+                               f"stopping the fault")
+            cur = keeper_ready(cl, a.keeper_selector)
+            again = [v for v in victims if v in cur and cur[v] != old_uid[v]]
+            # never the surviving pod, whatever the list says
+            again = [v for v in again if v != survivor]
+            if again:
+                cl.k("-n", cl.ns, "delete", "pod", *again, "--wait=false", check=False)
+                info["deletes"].append((ts(), again))
+                for v in again:
+                    old_uid[v] = cur[v]
+                log(f"  Ready again, deleted again: {again}")
+            time.sleep(1)
+        info["fault_seconds"] = round(now() - t_fault, 1)
+        log(f"{a.quorum_down}s are over: no further deletes; waiting for Keeper to be whole")
+        info["whole_after_seconds"] = round(keeper_whole(lab, a.recovery_timeout), 1)
+    finally:
+        samples = sampler.stop()
+    info["samples"] = len(samples)
+    info["intervals"] = keeper_hit.quorum_intervals(samples)
+    info["recovered_at"] = now()
+    log(f"round {rnd}: {len(samples)} quorum samples; losses (last_ok, first_bad, back): "
+        f"{[(round(i['last_ok'], 3), round(i['first_bad'], 3), i['back'] and round(i['back'], 3)) for i in info['intervals']]}")
+    if not info["intervals"]:
+        log(f"round {rnd}: the sampler saw NO quorum loss: this round shows nothing")
+    return info
+
+
+def fault_keeper_insert(lab, mon):
+    cl, a = lab.cl, lab.a
+    log("keeper-insert: one run covers an outage of --quorum-down seconds only, NOT an outage of more than 10 minutes "
+        "(sink review finding B1)")
+    info = {"rounds": [], "backlog": bool(a.backlog_cmd)}
+    mem = KeeperMemory(cl, a.keeper_selector, a.keeper_max_mib)
+    if a.backlog_cmd:
+        try:
+            mem.read()
+        except Exception as e:
+            raise RunError(f"--backlog-cmd needs the Keeper memory guard and `kubectl top` failed: {e}")
+    mem.start()
+    saved = None
+    try:
+        for rnd in range(1, a.rounds + 1):
+            if a.backlog_cmd:
+                saved = connect_replicas(cl, a)
+                log(f"backlog: Connect {saved} -> 0")
+                connect_scale(cl, a, 0)
+                wait_connect_gone(cl, a)
+                log(f"backlog: running {a.backlog_cmd}")
+                run(shlex.split(a.backlog_cmd), timeout=a.recovery_timeout * 2)
+                log(f"backlog: Connect 0 -> {saved}")
+                connect_scale(cl, a, saved)
+                saved = None
+                log("backlog: fault in 20 s")
+                time.sleep(20)
+            info["rounds"].append(keeper_round(lab, rnd, mem))
+    finally:
+        if saved is not None:  # every exit path puts Connect back to its count
+            try:
+                connect_scale(cl, a, saved)
+                log(f"backlog: Connect restored to {saved}")
+            except Exception as e:
+                print(f"RESTORE Connect to {saved} FAILED: {e}: run kubectl -n {cl.ns} scale deploy "
+                      f"{a.connect_deploy} --replicas={saved}", file=sys.stderr)
+        mem.stop()
+    info["keeper_memory_mib"] = [(ts(t), m) for t, m in mem.samples]
+    info["keeper_memory_peak_mib"] = max([v for _, m in mem.samples for v in m.values()] or [0])
+    info["keeper_memory_errors"] = mem.errors[:5]
+    log(f"Keeper memory peak {info['keeper_memory_peak_mib']:.0f} MiB (limit {a.keeper_max_mib})")
+    info["fault_start"] = info["rounds"][0]["fault_start"]
+    info["recovery_end"] = info["rounds"][-1]["recovered_at"]
+    return info
+
+
+def unverified_total(lab, window=None):
+    """sum of sanzu_sink_rollups_unverified_total over the Connect pods; with window (s) the sum of each pod's maximum
+    over that window (a counter born at 1 is seen). None when Prometheus has no such series."""
+    q = ("sum(max_over_time(sanzu_sink_rollups_unverified_total[%ds]))" % window if window
+         else "sum(sanzu_sink_rollups_unverified_total)")
+    r = lab.cl.prom(q)
+    return float(r[0]["value"][1]) if r else None
+
+
+def read_inserts(lab, t_from):
+    """INSERT rows of sanzu_ingest from system.query_log of every ready replica, merged by initial_query_id."""
+    sql = ("SELECT initial_query_id, query_id, toUnixTimestamp64Micro(query_start_time_microseconds), "
+           "toUnixTimestamp64Micro(event_time_microseconds), exception_code, "
+           "Settings['insert_deduplication_token'] FROM system.query_log "
+           f"WHERE event_time >= toDateTime({int(t_from)}) AND query_kind = 'Insert' AND type != 'QueryStart' "
+           "AND (user = 'sanzu_ingest' OR initial_user = 'sanzu_ingest')")
+    merged = {}
+    for key, pod in sorted(lab.ch_ready_pods().items()):
+        for qid0, qid, st, en, code, tok in lab.cl.ch(pod, sql, timeout=300):
+            m = merged.setdefault(qid0, {"qid": qid0, "query_ids": set(), "start_us": int(st), "end_us": int(en),
+                                          "code": 0, "token": ""})
+            m["query_ids"].add(qid)
+            m["start_us"], m["end_us"] = min(m["start_us"], int(st)), max(m["end_us"], int(en))
+            m["code"] = m["code"] or int(code)
+            m["token"] = m["token"] or tok
+    out = []
+    for m in merged.values():
+        m["query_ids"] = sorted(m["query_ids"] | {m["qid"]})
+        out.append(m)
+    return out
+
+
+def read_parts_and_units(lab, t_from, inserts):
+    """({query_id: NewPart rows}, {(shard from 1, sanzu_unit): rows in raw}) from all replicas."""
+    parts, units = {}, {}
+    wanted = {}
+    for i in inserts:
+        if i["code"] and keeper_hit.token_unit(i.get("token")) is not None:
+            wanted.setdefault(keeper_hit.parse_token(i["token"])["shard"], set()).add(keeper_hit.token_unit(i["token"]))
+    done_shard = set()
+    for (shard, rep), pod in sorted(lab.ch_ready_pods().items()):
+        for qid, n in lab.cl.ch(pod, "SELECT query_id, count() FROM system.part_log WHERE event_type = 'NewPart' "
+                                     f"AND database = 'sanzu' AND table = 'flows_local' "
+                                     f"AND event_time >= toDateTime({int(t_from)}) GROUP BY query_id", timeout=300):
+            parts[qid] = parts.get(qid, 0) + int(n)
+        if shard not in done_shard and wanted.get(shard + 1):
+            done_shard.add(shard)
+            lst = ",".join(str(u) for u in sorted(wanted[shard + 1]))
+            for u, n in lab.cl.ch(pod, f"SELECT sanzu_unit, count() FROM sanzu.flows_local "
+                                       f"WHERE sanzu_unit IN ({lst}) GROUP BY sanzu_unit", timeout=300):
+                units[(shard + 1, int(u))] = int(n)
+    return parts, units
+
+
+def keeper_analysis(lab, t_from, fault_info):
+    """Classify the INSERTs of the run. -> (res, raw_units, lines)"""
+    intervals, skew = [], 0.0
+    for r in fault_info["rounds"]:
+        intervals += r["intervals"]
+        skew = max(skew, r["skew"])
+    inserts = read_inserts(lab, t_from)
+    parts, units = read_parts_and_units(lab, t_from, inserts)
+    res = keeper_hit.classify(inserts, parts, units, intervals, skew)
+    return res, units, intervals, skew, len(inserts)
+
+
+FAULTS = {"drain": fault_drain, "kafka-broker": fault_kafka, "keeper": fault_keeper, "audit": None,
+          "keeper-insert": fault_keeper_insert}
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -919,6 +1270,10 @@ def experiment(lab, name):
         log(f"  rollup sums per replica {({k: v['rollup_total'] for k, v in base['counts']['per_replica'].items()})}")
         log(f"  goflow2 counters {base['goflow']}")
         log(f"  Connect pods {base['connect']}")
+        kx = None
+        if name == "keeper-insert":
+            kx = {"goflow_na": bool(a.backlog_cmd), "unverified_before": unverified_total(lab)}
+            log(f"  sanzu_sink_rollups_unverified_total {kx['unverified_before']}")
         mon = Monitor(cl, lab.kafka, base["goflow"])
         mon.sample_pods()
         mon.pod_events.clear()
@@ -937,6 +1292,8 @@ def experiment(lab, name):
         try:
             if FAULTS[name]:
                 fault_info = FAULTS[name](lab, mon)
+                if kx:
+                    kx.update(fault_start=fault_info["fault_start"], recovery_end=fault_info["recovery_end"])
                 rec = lab.wait_ready(f"recovery after {name}", a.recovery_timeout)
                 fault_info["recovery_seconds_after_fault_end"] = round(rec, 1)
                 fault_info["fault_to_all_ready_seconds"] = round(now() - t_fault, 1)
@@ -955,7 +1312,11 @@ def experiment(lab, name):
             attempt += 1
             end = snapshot(lab, k0["hw"], "end")
             prov = run_provenance(lab, base, end["time"], end["kafka"]["committed"])
-            checks, info = evaluate(lab, base, end, mon, started, now(), logs.files_now(), fault_info, prov, glogs.files_now())
+            if kx:
+                kx["unverified_after"] = max(filter(lambda v: v is not None, [
+                    unverified_total(lab), unverified_total(lab, int(now() - base["time"]) + 60)]), default=None)
+            checks, info = evaluate(lab, base, end, mon, started, now(), logs.files_now(), fault_info, prov,
+                                    glogs.files_now(), kx)
             failing = [c for c in checks if not c[1]]
             if not failing or now() - t_audit > a.audit_retry or attempt >= 6:
                 break
@@ -969,11 +1330,25 @@ def experiment(lab, name):
     finally:
         if lab.gen:
             lab.gen.resume()
+    hit_lines, lab.keeper_exit = [], None
+    if kx:
+        res, units, intervals, skew, n_ins = keeper_analysis(lab, base["time"] - 5, fault_info)
+        checks_ok = all(ok for _, ok, _ in checks)
+        lab.keeper_exit = keeper_hit.exit_status(res, checks_ok)
+        hit_lines = keeper_hit.format_result(res, units, checks_ok)
+        fault_info["classes"] = {k: [{x: (sorted(v) if isinstance(v, set) else v) for x, v in e.items()} for e in res[k]]
+                                 for k in res}
+        fault_info["inserts_read"] = n_ins
+        fault_info["skew"] = skew
     log("")
     log(f"RESULTS {name}:")
     for n, ok, detail in checks:
         log(f"  {'PASS' if ok else 'FAIL'}  {n}")
         log(f"        {detail}")
+    for line in hit_lines:
+        log("  " + line)
+    if kx:
+        log("  note: this run covers an outage of --quorum-down seconds only, not an outage of more than 10 minutes (B1)")
     log("ALERTS during the experiment (excluding lab alerts): " +
         (json.dumps(info["alerts"], indent=1) if info["alerts"] else "none"))
     log("POD EVENTS:")
@@ -996,7 +1371,7 @@ def build_parser(positional=True):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__)
     if positional:
-        ap.add_argument("experiments", nargs="+", choices=["drain", "kafka-broker", "keeper", "audit", "all"])
+        ap.add_argument("experiments", nargs="+", choices=["drain", "kafka-broker", "keeper", "keeper-insert", "audit", "all"])
     ap.add_argument("--namespace", "-n", default="sanzu")
     ap.add_argument("--monitoring-namespace", default="monitoring")
     ap.add_argument("--prometheus", default="kube-prometheus-stack-prometheus", help="Prometheus Service name")
@@ -1021,6 +1396,12 @@ def build_parser(positional=True):
     ap.add_argument("--broker", help="kafka-broker: pod to delete (default: leader of the busiest flows-raw partition)")
     ap.add_argument("--broker-prefix", default="sanzu-kafka-dual")
     ap.add_argument("--keeper", help="keeper: pod to delete (default: the current leader)")
+    ap.add_argument("--quorum-down", type=int, default=45,
+                    help="keeper-insert: seconds the two Keeper pods are kept down (deleted again whenever Ready)")
+    ap.add_argument("--rounds", type=int, default=1, help="keeper-insert: fault rounds")
+    ap.add_argument("--backlog-cmd", default="",
+                    help="keeper-insert: command that fills Kafka while Connect is at 0 (default: none)")
+    ap.add_argument("--keeper-max-mib", type=int, default=400, help="keeper-insert: stop above this Keeper memory")
     ap.add_argument("--goflow-slack", type=int, default=0,
                     help="flows that may lie between goflow2's last scrape of a pod that went away and Kafka")
     ap.add_argument("--goflow-max-rate", type=int, default=100,
@@ -1050,9 +1431,18 @@ def main(argv):
     lab.base_hw = {}
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     results = {}
+    lab.keeper_exit = None
+    lock = keeper_hit.TestLock(lab.cl.k, a.namespace, f"chaos.py {' '.join(exps)} pid {os.getpid()}")
+    try:
+        lock.acquire()
+    except (keeper_hit.LockBusy, RunError) as ex:
+        print(f"REFUSED: {ex}", file=sys.stderr)
+        return 2
     try:
         for e in exps:
             results[e] = experiment(lab, e)
+            if e == "keeper-insert":
+                results[e] = {0: True, 1: False, 3: "MISS"}[lab.keeper_exit]
     except (RunError, KeyboardInterrupt) as ex:
         print(f"\nRUN FAILED: {ex}", file=sys.stderr)
         for n in lab.cl.jget("get", "nodes")["items"]:
@@ -1061,8 +1451,12 @@ def main(argv):
                 lab.cl.k("uncordon", n["metadata"]["name"], check=False)
         print("summary so far: " + json.dumps(results), file=sys.stderr)
         return 2
-    print("\nSUMMARY: " + ", ".join(f"{k}={'PASS' if v else 'FAIL'}" for k, v in results.items()))
-    return 0 if all(results.values()) else 1
+    finally:
+        lock.release()
+    print("\nSUMMARY: " + ", ".join(f"{k}={'MISS' if v == 'MISS' else 'PASS' if v else 'FAIL'}" for k, v in results.items()))
+    if any(v == "MISS" for v in results.values()) and all(v is True or v == "MISS" for v in results.values()):
+        return keeper_hit.KEEPER_RETURN_CODES["no_hit"]
+    return 0 if all(v is True for v in results.values()) else 1
 
 
 if __name__ == "__main__":
