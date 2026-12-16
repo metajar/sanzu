@@ -28,7 +28,12 @@ case "$*" in
     echo "SQL $sql" >>"$LOG"
     [ -z "${DOWN:-}" ] || exit 210
     case $sql in
-      *"INTERVAL 60 MINUTE"*) echo "2027-01-15 14:00:00" ;;
+      # now is 13:00; per server: name, how many must answer, the default of the setting, the engine of flows_local
+      *toIntervalSecond*) date -u -d "@$((1800018000 + $(echo "$sql" | sed -n 's/.*toIntervalSecond(\([0-9]*\)).*/\1/p')))" '+%Y-%m-%d %H:%M:%S' ;;
+      *engine_full*) [ "${WINDOWS-x}" != fail ] || exit 1
+          case $sql in *"rep != 'ch-9'"*"skip_unavailable_shards = 1"*|*"rep != ''"*"skip_unavailable_shards = 0"*) ;; *) echo "the servers: $sql" >&2; exit 1 ;; esac
+          w() { printf 'ch-%s\t2\t%s\tReplicatedMergeTree(...) ORDER BY x SETTINGS index_granularity = 8192, replicated_deduplication_window = 250000%s\n' "$1" "$2" "${3:+, replicated_deduplication_window_seconds = $3}"; }
+          set -f; for x in ${WINDOWS-1:3600:3600 2:3600:3600}; do IFS=:; set -- $x; unset IFS; w "$1" "$2" "${3:-}"; done ;;
       # the hours given are 1800000000 and +1 h; now is +5 h
       *timezone*) printf '%s\t%s\t%s\t1\t%s\t%s\tUTC\n' "${FIRST:-1800000000}" "${SAME:-1}" "${END:-1800003600}" "${NOW:-1800018000}" "${OPEN:-1800018000}" ;;
       *) echo "unexpected SQL: $sql" >&2; exit 1 ;;
@@ -202,7 +207,22 @@ SH2
         fresh; part 0 50 50 0:-9000 30:10; part 1 - 0; part 2 41 50 0:-9000 30:3500 40:5399 41:5400
         run 0 "past ($m)" "CONNECT=rel-connect-1\n" $C --from "$F" --to "$T"
         row "partition committed needed past"; row "0 50 50 yes"; row "1 - 0 yes"; row "2 41 41 yes"
-        says "allowed from 2027-01-15 14:00:00 (UTC)"
+        says "allowed from 2027-01-15 14:00:00 (UTC), 60 minutes from now, if"
+        # the deduplication window: SERVER:DEFAULT[:SET IN THE TABLE]
+        window() { run 0 "window $1 ($m)" "WINDOWS=$1" $C --from "$F" --to "$T"; says "allowed from 2027-01-15 $2 (UTC), $3, if"; }
+        window "1:3600:600 2:3600:600" 14:00:00 "60 minutes from now"
+        window "1:3600:7200 2:3600:7200" 15:00:00 "2 h from now, the deduplication window of flows_local"
+        window "1:3600 2:3600" 14:00:00 "60 minutes from now"
+        window "1:10800 2:10800" 16:00:00 "3 h from now, the deduplication window of flows_local"
+        window "1:10800:3600 2:10800:3600" 14:00:00 "60 minutes from now"
+        window "1:3600:3600 2:3600:7200" 15:00:00 "2 h from now, the deduplication window of flows_local"
+        window "1:3600:5430 2:3600" 14:30:30 "91 minutes from now, the deduplication window of flows_local"
+        for w in fail "" "1:3600:3600" "1:3600:3600 2:" "1:3600:3600 2:x"; do
+            run 5 "window not readable: $w ($m)" "WINDOWS=$w" $C --from "$F" --to "$T"
+            says "deduplication window of sanzu.flows_local.*cannot be read on every server"
+            ! grep -q "allowed from" "$tmp/err" || fail "$_what: a time is printed"
+        done
+        run 0 "past, a server is lost ($m)" X=1 $C --from "$F" --to "$T" --dropped-replica ch-9
         run 1 "one record short ($m)" X=1 $C --from "$F" --to "$T" --margin-minutes 31; row "2 41 50 no"; says "NOT YET.*partition: 2"
         commit 2 40; run 1 "one offset short ($m)" MEMBERS=2 $C --from "$F" --to "$T"; row "2 40 41 no"
         commit 2 -; run 1 "nothing committed ($m)" X=1 $C --from "$F" --to "$T"; row "2 - 41 no"

@@ -7,7 +7,8 @@
 #   - rows of a table the views fill were deleted and NOT rebuilt from raw, while Connect writes or replays that day
 #   - after a restore; after a replica was lost with data on it
 # Not needed for the rebuild of a rollup from raw (docs/rollups.md), which deletes and inserts again, if the hours
-# have ended, every partition's committed offset is past their last record, and 60 minutes have gone by since:
+# have ended, every partition's committed offset is past their last record, and 60 minutes (or the
+# deduplication window of flows_local, if that is longer) have gone by since:
 # clickhouse/replay_offsets.sh --caught-up checks the first two and prints the time. Otherwise rebuild with Connect at 0, then raise.
 # Do the delete first, with Connect at 0, then run this, then start Connect. Until --wait-minutes have passed
 # Connect runs but holds: it inserts nothing, then goes on from Kafka.
