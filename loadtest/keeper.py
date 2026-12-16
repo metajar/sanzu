@@ -28,7 +28,6 @@ SCRIPT = ("wget -qO- -T 5 http://127.0.0.1:9363/metrics | grep '^ClickHouseProfi
 CHILDREN = ("SELECT s.zookeeper_path AS path, s.replica_name AS replica, (SELECT numChildren FROM system.zookeeper WHERE path = "
             "(SELECT replica_path FROM system.replicas WHERE database = 'sanzu' AND table = 'flows_local') AND name = 'parts') AS n "
             "FROM system.replicas AS s WHERE database = 'sanzu' AND table = 'flows_local' FORMAT JSONEachRow")
-BAD = (OSError, RuntimeError, ValueError, KeyError, IndexError, subprocess.SubprocessError)
 TIMEOUT_S = 15
 
 
@@ -59,7 +58,7 @@ def read(exec_, servers, keeper="clickhouse-keeper", last=False):
     def counters():
         try:
             out.update(parse(_run(exec_, keeper, ["sh", "-c", SCRIPT])), wall=time.time())
-        except BAD as e:
+        except Exception as e:
             out["errors"].append("%s: %s %s" % (keeper, type(e).__name__, e))
 
     if last:
@@ -69,7 +68,7 @@ def read(exec_, servers, keeper="clickhouse-keeper", last=False):
             x = json.loads(_sql(exec_, s, CHILDREN))
             shard = re.search(r"/tables/([^/]+)/", x["path"])
             out["parts"]["%s/%s" % (shard.group(1) if shard else x["path"], x["replica"])] = int(x["n"])
-        except BAD as e:
+        except Exception as e:
             out["parts"][s] = None
             out["errors"].append("%s: %s %s" % (s, type(e).__name__, e))
     if not last:
@@ -114,7 +113,7 @@ def by_path(exec_, servers, d):
             for x in map(json.loads, _sql(exec_, s, sql).splitlines()):
                 k = (x["path"], x["op"], x["component"])
                 tot[k] = tot.get(k, 0) + x["n"]
-        except BAD as e:
+        except Exception as e:
             d["errors"].append("aggregated_zookeeper_log of %s: %s %s" % (s, type(e).__name__, e))
             return None
     lists = sum(n for (p, op, c), n in tot.items()

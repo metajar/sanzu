@@ -377,8 +377,11 @@ def main():
             "?" if ttq is None else "%.0fs" % ttq,
             " ".join("%s:%.1f" % (k, v) for k, v in cores.items())))
         if phase == "produce" and running and len(kp) < 2 and s["t"] >= kp_at[len(kp)]:
-            k = keeper.read(COMPOSE + ["exec", "-T"], fsync.REPLICAS, last=bool(kp))
-            kp.append((k, sum_series(connect_metrics(), "sanzu_sink_inserts_total")))
+            try:
+                k = keeper.read(COMPOSE + ["exec", "-T"], fsync.REPLICAS, last=bool(kp))
+                kp.append((k, sum_series(connect_metrics(), "sanzu_sink_inserts_total")))
+            except Exception as e:  # the run must survive a failing Keeper reading
+                log("keeper reading: %s" % e)
         if phase == "produce" and not running and t0 - t_start > 5:
             t_stop = time.time()
             phase = "drain"
@@ -493,10 +496,15 @@ def main():
         except Exception as e:
             exact["inserts_error"] = str(e)
     kp_d = kp_paths = None
+    kp_text = "n/a: no two readings in this run"
     if len(kp) == 2:
-        n = kp[1][1] - kp[0][1]
-        kp_d = keeper.between(kp[0][0], kp[1][0], n if n > 0 else None)
-        kp_paths = keeper.by_path(COMPOSE + ["exec", "-T"], fsync.REPLICAS, kp_d)
+        try:
+            n = kp[1][1] - kp[0][1]
+            kp_d = keeper.between(kp[0][0], kp[1][0], n if n > 0 else None)
+            kp_paths = keeper.by_path(COMPOSE + ["exec", "-T"], fsync.REPLICAS, kp_d)
+            kp_text = keeper.text(kp_d, kp_paths)
+        except Exception as e:
+            kp_text = "n/a: %s" % e
     load_end = host_load()
     loads = [s["load"] for s in steady if s["load"] is not None]
     try:
@@ -667,7 +675,7 @@ def main():
             L.append("query_log %s rows %s; " % (r, x["query_log_rows"]) + "; ".join(
                 "%s/%s n=%s cpu=%ss" % (u["user"], u["query_kind"], u["n"], u["cpu_s"])
                 for u in x["by_user_kind"][:6]))
-    for line in (keeper.text(kp_d, kp_paths) if kp_d else "n/a: the run was too short for two readings").splitlines():
+    for line in kp_text.splitlines():
         L.append("keeper            " + line)
     pp = rep["partitions"]
     L.append("partitions        %d/%d non-empty, min %d max %d mean %.1f, skew max/mean %s (K5)" % (

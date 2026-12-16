@@ -29,6 +29,7 @@ if svc == "keeper":
     for i, c in enumerate(os.environ["NAMES"].split()): print("ClickHouseProfileEvents_%s %d" % (c, k * (i + 1)))
     print("ClickHouseProfileEvents_KeeperRequestTotal 999999\nstart %s\npeak 300\nlimit max\nanon 200" % os.environ["START"])
 elif svc == "ch3": sys.exit("service is not running")
+elif svc == "ch4": print(json.dumps({"path": "/clickhouse/tables/01/sanzu/flows_local", "replica": svc, "n": None}))
 elif "system.replicas" in sql: print(json.dumps({"path": "/clickhouse/tables/01/sanzu/flows_local", "replica": svc, "n": "7"}))
 elif "aggregated_zookeeper_log" in sql:
     p = "sanzu/flows_local/replicas/*/parts"
@@ -70,6 +71,9 @@ with tempfile.TemporaryDirectory() as tmp:
         check(word in keeper.text(d) and "operations n/a" in keeper.text(d), True, what + ": the text says why")
     c = keeper.read([os.path.join(tmp, "missing")], ("ch1",))
     check((c["counters"], len(c["errors"])), (None, 2), "no docker at all: no exception")
+
+    c, _ = read(10, servers=("ch4",))
+    check((c["parts"], len(c["errors"])), ({"ch4": None}, 1), "no such node: no figure, no exception")
 
     keeper.TIMEOUT_S = 0.2
     open(exe, "w").write("#!/bin/sh\nexec sleep 5\n")
