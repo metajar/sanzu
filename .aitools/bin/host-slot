@@ -10,7 +10,7 @@ KIND  live    a live stack under test (one at a time)
 The slot is free again when COMMAND ends, however it ends. Exit code: that of COMMAND, 75 if the slot stayed taken for --wait
 minutes (default 120). Nested calls: a slot that an enclosing call holds is not taken again, `heavy` inside `live` waits as
 usual, `live` or `timing` inside `heavy` is refused (it could block for ever). A waiting `timing` goes first: what
-starts after it waits until it has its slots; nested calls are let through. Locks are advisory: they only bind who uses this tool.
+starts after it waits until it has its slots; nested calls are let through. Everybody else: first come, first served. Locks are advisory: they only bind who uses this tool.
 """
 import argparse, fcntl, os, signal, subprocess, sys, time
 
@@ -25,6 +25,31 @@ def lockdir():
     d = os.path.join(common, "sanzu-host-slots")
     os.makedirs(d, exist_ok=True)
     return d
+
+
+def take_ticket(d, k):
+    """A locked file <time>-<pid>.<kind>: the place in the queue for slot k. Its lock ends with this process."""
+    name = os.path.join(d, f"{time.time_ns():020d}-{os.getpid()}.{k}")
+    t = open(name + ".new", "w")
+    fcntl.flock(t, fcntl.LOCK_EX)
+    os.rename(name + ".new", name)  # visible only once locked, so nobody takes it for a dead one
+    return name, t
+
+
+def is_first(d, k, mine):
+    for n in sorted(f for f in os.listdir(d) if f.endswith("." + k)):
+        path = os.path.join(d, n)
+        if path == mine:
+            return True
+        try:
+            with open(path) as f:
+                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)  # free: its waiter is gone
+                os.unlink(path)
+        except BlockingIOError:
+            return False
+        except FileNotFoundError:
+            pass
+    return True
 
 
 def main():
@@ -44,6 +69,9 @@ def main():
                 except BlockingIOError:
                     f.seek(0)
                     print(f"{k}: {f.read().strip()}")
+            n = sum(f.endswith("." + k) for f in os.listdir(d))
+            if n:
+                print(f"{k}: {n} in the queue")
         return 0
     cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
     if not a.kind or not cmd:
@@ -70,8 +98,11 @@ def main():
     for k in need:
         f = open(os.path.join(d, k), "a+")
         told = False
+        ticket = None if outer or first else take_ticket(d, k)
         while True:
             try:
+                if ticket and not is_first(d, k, ticket[0]):
+                    raise BlockingIOError
                 if gate and not first:
                     fcntl.flock(gate, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 try:
@@ -87,8 +118,12 @@ def main():
                     told = True
                 if time.monotonic() >= end:
                     print(f"host-slot: {k} still taken, command not started", file=sys.stderr)
+                    if ticket:
+                        os.unlink(ticket[0])
                     return 75
                 time.sleep(2)
+        if ticket:
+            os.unlink(ticket[0])
         f.truncate(0)
         f.write(f"{a.kind} since {time.strftime('%H:%M', time.gmtime())} UTC, pid {os.getpid()}, {os.getcwd()}: {' '.join(cmd)[:120]}\n")
         f.flush()
