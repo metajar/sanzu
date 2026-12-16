@@ -4,12 +4,13 @@
 Usage:
   tests/k8s/replay-drill.sh --from 'YYYY-MM-DD HH:00' --to 'YYYY-MM-DD HH:00'      dry run (default): the plan and the gates
                                                                                    below, all read-only; no backup, nothing written
-  tests/k8s/replay-drill.sh --from ... --to ... --yes-delete-raw --reset-script PATH             the real run
+  tests/k8s/replay-drill.sh --from ... --to ... --yes-delete-raw                                  the real run
 
 --from / --to: whole hours that have ended (--to exclusive), two at most, in the ClickHouse server's time zone.
-The real run needs BOTH --yes-delete-raw and --reset-script PATH (the group reset shipped with the sink fix; this script
-has no reset of its own) and refuses to start without either, or when clickhouse/raise_generation.sh or
-clickhouse/verify_rollups.sh is not in the tree (--scripts-dir). The dry run says what is missing and goes on.
+The real run needs --yes-delete-raw and refuses to start when clickhouse/raise_generation.sh, verify_rollups.sh or
+replay_offsets.sh is not in the tree (--scripts-dir). The dry run says what is missing and goes on.
+The group reset is the sink's clickhouse/replay_offsets.sh (texts and exit codes of am/lead-sink-handoff-race at 148658c):
+it takes an hour, not offsets. This script follows the runbook's order and never passes --accept-deleted.
 
 Nothing is changed unless all of these gates hold; each is printed:
   1 every exporter_address in the hours, in raw, is in --own-exporters (default 192.168.1.219): else exit 4, named
@@ -18,7 +19,7 @@ Nothing is changed unless all of these gates hold; each is printed:
     kafka_offset of those hours, and at least 6 h of retention are left for the oldest hour
   3 verify_rollups.sh --helm for those hours gives 0
   4 no HPA on Connect, all Connect replicas Ready, replication queues empty, no read-only replica, every node's disk < 85 %
-  5 raise_generation.sh --helm with Connect running gives exit 3 and raises nothing
+  5 raise_generation.sh --helm with Connect running gives exit 3 and raises nothing (the dry run uses --check)
 The real run then makes the BACKUP, with proof that it can be read (not in the dry run: it creates two databases and an S3 copy): per shard, raw and the five targets for those hours are copied into a
 new plain-MergeTree database drill_<stamp>, BACKUP DATABASE to the named collection sanzu_backup, RESTORE under a second
 name drill_<stamp>_r, and row count and a checksum of the source, the copy and the restored copy are compared
@@ -26,10 +27,14 @@ name drill_<stamp>_r, and row count and a checksum of the source, the copy and t
 only after a fully passed run; the S3 copy stays and its name is printed.
 The run (real only): Connect to 0 and no sanzu_ingest INSERT on any replica; DELETE the hours from raw and the five
 targets (mutations_sync = 2), 0 rows left on every replica; raise_generation.sh --helm --reason (default wait) and
---check; group reset (--reset-script); Connect back; wait for lag 0; compare:
+--check; replay_offsets.sh --apply; Connect back; wait for the end offsets of the start; compare. BEFORE the delete, with
+Connect at 0, replay_offsets.sh (without --apply) prints its plan: only exit 0 goes on, and every target must be at or below
+the first offset of the hours and never above the committed offset; any other exit leaves nothing deleted and Connect back.
+After --apply the group is read back and must equal the script's targets. Then:
   the same (partition, offset) set in those hours as before, each once, on every replica; their sanzu_unit >> 32 is
   the new generation; rows outside the hours unchanged; no INSERT of sanzu_ingest finished between the raise and
-  usable_from; verify_rollups.sh --helm gives 0; clickhouse/audit/provenance.py 0 missing, 0 duplicates.
+  usable_from; verify_rollups.sh --helm gives 0; clickhouse/audit/provenance.py 0 missing, 0 duplicates;
+  replay_offsets.sh --caught-up (a check of its own: run once the wait is over and 30 minutes have passed since --to; exit 0).
 If anything fails after the first DELETE, Connect STAYS at 0: the script prints what is done, what is left, and the
 backup's name; Connect is never started without a completed raise.
 Exit status: 0 all passed; 1 a comparison failed after the replay; 2 refused to start or the run itself failed before
@@ -56,6 +61,7 @@ import keeper_hit  # noqa: E402
 TARGETS = ("flows_local", "flows_1m_local", "flows_5m_local", "flows_1h_local", "flows_distinct_5m_local",
            "flows_distinct_1h_local")
 NO_PARTITION = 65535
+CAUGHT_UP_MARGIN = 1800   # replay_offsets.sh --caught-up looks 30 minutes past --to
 EXIT = {"ok": 0, "compare": 1, "refused": 2, "foreign": 4, "gate": 5, "backup": 6, "after_delete": 7}
 
 
@@ -98,11 +104,6 @@ def check_args(a, scripts_present, now_ts):
     if e:
         errs.append(e)
     if a.yes_delete_raw:
-        if not a.reset_script:
-            errs.append("--yes-delete-raw needs --reset-script PATH: the group reset shipped with the sink fix. This script has "
-                        "no reset of its own (a reset by time can move a partition that lags forward and lose rows)")
-        elif not os.access(a.reset_script, os.X_OK):
-            errs.append(f"--reset-script {a.reset_script} is not an executable file")
         if scripts_present:
             errs.append(f"the real run needs {', '.join(scripts_present)} (--scripts-dir): not in the tree")
     return errs
@@ -138,8 +139,9 @@ def kafka_gate(oldest, minoff, retention_h, from_ts, now_ts, min_left_h=6):
 
 
 def reset_shown(committed, before, targets):
-    """After the reset: every partition of the range has a committed offset equal to the target (a missing one starts
-    wherever auto.offset.reset says), and every other partition is unchanged."""
+    """After replay_offsets.sh --apply: every partition the script set (all with a target, also those outside the range:
+    the script moves a partition that has nothing to replay back too) holds exactly its target; a missing committed offset
+    is a failure; every partition without a target is unchanged."""
     if any(committed.get(p) != t for p, t in targets.items()):
         return False
     return all(committed.get(p) == o for p, o in before.items() if p not in targets)
@@ -151,10 +153,51 @@ def disk_pct(summary):
     return 100.0 * fs["usedBytes"] / fs["capacityBytes"]
 
 
-def reset_targets(committed, minoff):
-    """Per partition of the range: the group's offset after the reset = the smaller of what it has committed and the
-    first offset of the hours. Never forward of the committed offset (a partition that lags would lose rows)."""
-    return {p: min(committed.get(p, m), m) for p, m in minoff.items()}
+REPLAY_HEADER = ["partition", "committed", "log_start", "log_end", "target", "read_again"]
+
+
+def parse_replay_table(out):
+    """The table replay_offsets.sh prints on stdout (plan and --apply): a header, then a line per partition, tab
+    separated, '-' = none. -> {partition: {committed, log_start, log_end, target, read_again}} (None for '-').
+    Anything else raises ValueError."""
+    lines = [l for l in out.splitlines() if l.strip()]
+    if not lines or lines[0].split("\t") != REPLAY_HEADER:
+        raise ValueError(f"not the table of replay_offsets.sh (header {lines[0]!r})" if lines else "no table on stdout")
+    rows = {}
+    for l in lines[1:]:
+        f = l.split("\t")
+        if len(f) != len(REPLAY_HEADER) or not all(x == "-" or x.isdigit() for x in f):
+            raise ValueError(f"bad line in the table: {l!r}")
+        v = [None if x == "-" else int(x) for x in f]
+        if v[0] is None or v[0] in rows:
+            raise ValueError(f"bad or repeated partition in: {l!r}")
+        rows[v[0]] = dict(zip(REPLAY_HEADER[1:], v[1:]))
+    return rows
+
+
+def check_replay_plan(rows, minoff):
+    """The plan of replay_offsets.sh against what raw shows. For every partition of the range: a target, at or below the
+    first offset of the hours (the script may go earlier: its margin; those rows are found stored), never above the
+    committed offset, and with no committed offset the oldest record. -> list of problems."""
+    bad = []
+    for p, first in sorted(minoff.items()):
+        r = rows.get(p)
+        if r is None:
+            bad.append(f"partition {p}: not in the plan")
+        elif r["target"] is None:
+            bad.append(f"partition {p}: the plan gives no target, but raw holds rows of the hours there")
+        elif r["target"] > first:
+            bad.append(f"partition {p}: target {r['target']} is above the first offset of the hours {first}: rows would not be read again")
+        elif r["committed"] is not None and r["target"] > r["committed"]:
+            bad.append(f"partition {p}: target {r['target']} is above the committed offset {r['committed']}")
+        elif r["committed"] is None and r["target"] != r["log_start"]:
+            bad.append(f"partition {p}: no committed offset, so the target must be the oldest record {r['log_start']}, not {r['target']}")
+    return bad
+
+
+def plan_targets(rows):
+    """{partition: target} of every partition the script will set (every one with a target)."""
+    return {p: r["target"] for p, r in rows.items() if r["target"] is not None}
 
 
 def backup_proof(results):
@@ -275,12 +318,12 @@ class Backend:
         args = ["--check"] if check else ["--reason", reason]
         return self.run_script("raise_generation.sh", args)
 
-    def reset_group(self, script, targets):
-        """The one place that calls the reset script. Its arguments are an assumption (see the report)."""
-        offsets = ",".join(f"{p}:{o}" for p, o in sorted(targets.items()))
-        p = subprocess.run([script, "--namespace", self.a.namespace, "--release", self.a.release, "--group", self.a.group,
-                            "--topic", self.a.topic, "--offsets", offsets], capture_output=True, text=True, timeout=900)
-        return p.returncode, (p.stdout + p.stderr).strip()
+    def replay_offsets(self, mode, frm, to):
+        """clickhouse/replay_offsets.sh: mode 'plan' (no --apply), 'apply' or 'caught_up'. -> (rc, stdout, stderr).
+        Never --accept-deleted."""
+        args = {"plan": ["--from", frm], "apply": ["--from", frm, "--apply"],
+                "caught_up": ["--caught-up", "--from", frm, "--to", to]}[mode]
+        return self.run_script("replay_offsets.sh", args)
 
     # -- backup
     def columns(self, pod, table):
@@ -449,11 +492,12 @@ class Drill:
             f"gates 1-5 for {a.frm} .. {a.to} (exporters, Kafka offsets and retention, verify_rollups, cluster state, raise refused)",
             f"backup: copy the hours of raw and the five targets into drill_{self.stamp} per shard, BACKUP to S3 "
             f"sanzu_backup/drill_{self.stamp}/, RESTORE as drill_{self.stamp}_r, compare count and checksum",
-            f"scale deploy/{a.connect_deploy} to 0, wait for the pods, no sanzu_ingest INSERT",
+            f"scale deploy/{a.connect_deploy} to 0, wait for the pods, no sanzu_ingest INSERT; read everything again; "
+            "replay_offsets.sh plan (exit 0 only, targets checked)",
             "ALTER TABLE ... DELETE the hours from raw and the five targets (mutations_sync = 2), 0 rows left on every replica",
             "raise_generation.sh --helm --reason (default wait), --check",
-            f"group reset by {a.reset_script or '--reset-script PATH'} (never forward of the committed offset)",
-            "scale Connect back, wait for lag 0",
+            "replay_offsets.sh --apply (after the raise; its plan was checked before the delete, only exit 0 goes on)",
+            "scale Connect back, wait for the end offsets of the start, then 30 minutes after --to: replay_offsets.sh --caught-up",
             "compare: (partition, offset) set, new generation, rows outside, no INSERT before usable_from, verify_rollups, provenance",
         ]:
             self.log("  " + step)
@@ -568,8 +612,8 @@ class Drill:
     def run(self):
         """The real run. Raises Stop; the caller prints the state."""
         a, b = self.a, self.b
-        self.state["left"] = ["scale Connect to 0", "delete the hours", "raise the generation", "reset the group",
-                              "start Connect", "wait for lag 0", "compare"]
+        self.state["left"] = ["scale Connect to 0", "plan the group reset", "delete the hours", "raise the generation",
+                              "reset the group", "start Connect", "wait for the end offsets", "compare"]
         self.log("Connect to 0")
         b.scale_connect(0)
         try:
@@ -584,6 +628,8 @@ class Drill:
             self.done("scale Connect to 0")
             self.recheck()
             self.before_snapshot()
+            self.plan_reset()
+            self.done("plan the group reset")
             self.log("delete the hours from raw and the five targets (mutations_sync = 2)")
             self.deleted = True
             b.delete_hours(a.frm, a.to)
@@ -610,7 +656,7 @@ class Drill:
             b.scale_connect(self.state["connect_before"])
             self.done("start Connect")
             self.wait_lag()
-            self.done("wait for lag 0")
+            self.done("wait for the end offsets")
         except Stop as s:
             if self.deleted and s.code != EXIT["after_delete"]:
                 s.code = EXIT["after_delete"]
@@ -626,21 +672,56 @@ class Drill:
                 except Exception as e:  # noqa: BLE001
                     self.log(f"!! Connect could not be scaled back to {self.state['connect_before']}: {e}")
 
+    def plan_reset(self):
+        """BEFORE the delete, Connect at 0: the plan of replay_offsets.sh. Only exit 0 goes on; 3 (the group still has a
+        member: a killed Connect leaves one for about a minute) is tried again for a few minutes; 4 means Kafka can no
+        longer give the rows back. Nothing is deleted yet, so any stop here puts Connect back."""
+        a, b = self.a, self.b
+        for _ in range(10):
+            rc, out, err = b.replay_offsets("plan", a.frm, a.to)
+            if rc != 3:
+                break
+            self.log(f"replay_offsets.sh plan: exit 3 (a member of the group is still there): {err[-200:]}; trying again")
+            self.sleep(20)
+        if rc != 0:
+            raise Stop(f"replay_offsets.sh plan exit {rc} (4: Kafka cannot give the rows back; 3: the group has a member; "
+                       f"5: it could not check): {err[-400:]}. Nothing deleted", EXIT["gate"])
+        try:
+            rows = parse_replay_table(out)
+        except ValueError as e:
+            raise Stop(f"replay_offsets.sh plan: {e}", EXIT["gate"])
+        bad = check_replay_plan(rows, self.minoff)
+        self.add("replay_offsets.sh plan exits 0; every target is at or below the first offset of the hours and never above "
+                 "the committed offset", not bad, f"first offsets of the hours {dict(sorted(self.minoff.items()))}; plan {rows}"
+                 + (f"; {bad}" if bad else ""))
+        if bad:
+            raise Stop("the plan of replay_offsets.sh does not fit the rows: " + "; ".join(bad) + ". Nothing deleted", EXIT["gate"])
+        self.plan_rows = rows
+
     def reset_group(self):
-        """The group reset: one function, one call to --reset-script. Never forward of the committed offset."""
+        """After the raise: replay_offsets.sh --apply. Exit 6 or anything else but 0 leaves Connect at 0. The group is
+        then read back and compared with the script's own targets (partitions outside the range can move back too)."""
         a, b = self.a, self.b
         before = b.kafka()["committed"]
-        targets = reset_targets(before, self.minoff)
-        rc, out = b.reset_group(a.reset_script, targets)
+        rc, out, err = b.replay_offsets("apply", a.frm, a.to)
         if rc != 0:
-            raise Stop(f"--reset-script exit {rc}: {out[-300:]}. Do NOT start Connect until the group is reset", EXIT["after_delete"])
+            raise Stop(f"replay_offsets.sh --apply exit {rc}: {err[-300:]}. Do NOT start Connect: the group may be half set "
+                       "(6: run it again)", EXIT["after_delete"])
+        try:
+            rows = parse_replay_table(out)
+        except ValueError as e:
+            raise Stop(f"replay_offsets.sh --apply: {e}. Do NOT start Connect", EXIT["after_delete"])
+        targets = plan_targets(rows)
+        if targets != plan_targets(self.plan_rows):
+            raise Stop(f"the targets of --apply {targets} differ from those of the plan {plan_targets(self.plan_rows)}. "
+                       "Do NOT start Connect", EXIT["after_delete"])
         for _ in range(12):
             committed = b.kafka()["committed"]
             if reset_shown(committed, before, targets):
                 break
             self.sleep(5)
         else:
-            raise Stop(f"after the reset the group does not hold the planned offsets: committed {committed}, planned "
+            raise Stop(f"after --apply the group does not hold the script's targets: committed {committed}, targets "
                        f"{targets}, others before {before}. Do NOT start Connect", EXIT["after_delete"])
         self.log(f"group reset to {targets}")
 
@@ -674,7 +755,8 @@ class Drill:
         self.add("the rows of the hours carry the new generation (sanzu_unit >> 32)",
                  all(g == [self.new_gen] for g in after["gens"].values()),
                  f"sanzu_unit >> 32 per replica {after['gens']}; before {self.before['gens']}; raised {self.new_gen}")
-        self.add("rows outside the hours unchanged", after["outside"] == self.before["outside"],
+        self.add("rows outside the hours unchanged (also those read again because of the script's 10 minute margin)",
+                 after["outside"] == self.before["outside"],
                  f"before {self.before['outside']}, after {after['outside']}")
         n = b.ingest_finished_between(self.t_raise, self.usable_from)
         self.add("no sanzu_ingest INSERT finished between the raise and usable_from", n == 0,
@@ -683,7 +765,21 @@ class Drill:
         self.add("verify_rollups.sh --helm gives 0", rc == 0, f"exit {rc}")
         ok, detail = b.provenance(a.frm, a.to)
         self.add("provenance.py: 0 missing, 0 duplicates", ok, detail)
+        self.caught_up()
         return all(c[1] for c in self.checks)
+
+    def caught_up(self):
+        """replay_offsets.sh --caught-up is a check of its own, with Connect running: once our wait for the end offsets
+        is over and 30 minutes have passed since --to (its margin: a record of the last hour can carry a later Kafka
+        time), it must exit 0. If the 30 minutes are not over we wait for them. Test D is its only lab run."""
+        a, b = self.a, self.b
+        due = parse_hour(a.to) + CAUGHT_UP_MARGIN
+        while self.now() < due:
+            self.log(f"   --caught-up needs 30 minutes after --to: {int(due - self.now())} s to wait")
+            self.sleep(min(60, max(1, due - self.now())))
+        rc, out, err = b.replay_offsets("caught_up", a.frm, a.to)
+        self.add("replay_offsets.sh --caught-up gives 0 (every partition is past the hours)", rc == 0,
+                 f"exit {rc}; {out.strip()[-400:]}" + ("" if rc == 0 else f" {err[-200:]}"))
 
     # -- state --------------------------------------------------------------------------------------
     def print_state(self, msg):
@@ -703,7 +799,8 @@ class Drill:
             if n == 0 or (n is None and "start Connect" not in self.state["done"]):
                 self.log("Connect IS AT 0 and stays there. Do not start it before a raise has completed "
                          f"(raise_generation.sh --helm --namespace {self.a.namespace} --release {self.a.release} --check), "
-                         f"then the group reset, then {cmd}. The records are still in Kafka; the deleted rows are also in "
+                         f"then replay_offsets.sh --helm --namespace {self.a.namespace} --release {self.a.release} --from '{self.a.frm}' "
+                         f"(plan, then --apply), then {cmd}. The records are still in Kafka; the deleted rows are also in "
                          "the drill database.")
             else:
                 self.log(f"Connect is RUNNING with {n} replica(s): the raise and the group reset were done and it was started; "
@@ -724,7 +821,7 @@ class Drill:
                     return EXIT["ok"]
                 self.log("dry run: the gates passed; nothing was written (no backup, no scale, no delete; gate 5 used "
                          "--check). --backup-only adds the backup proof; the real run needs --yes-delete-raw and "
-                         "--reset-script.")
+                         "replay_offsets.sh in --scripts-dir.")
                 return EXIT["ok"]
             self.backup()
             self.run()
@@ -764,15 +861,13 @@ def build_parser(chaos):
     ap.add_argument("--from", dest="frm", required=True, help="first hour, 'YYYY-MM-DD HH:00' (server time zone)")
     ap.add_argument("--to", required=True, help="end of the range, exclusive, a whole hour that has ended; two hours at most")
     ap.add_argument("--yes-delete-raw", action="store_true", help="the real run: DELETE the hours from raw and five tables")
-    ap.add_argument("--reset-script", default="", help="the consumer-group reset shipped with the sink fix (required "
-                                                        "with --yes-delete-raw)")
     ap.add_argument("--own-exporters", default="192.168.1.219", help="comma list of exporter addresses that may be in the hours")
     ap.add_argument("--release", default="sanzu", help="Helm release name (for the sink's scripts)")
     ap.add_argument("--chi", default="", help="ClickHouseInstallation name, if not the release's")
     ap.add_argument("--secret", default="", help="Secret with admin-password, if not <release>-clickhouse-users")
     ap.add_argument("--ch-cluster", default="sanzu", help="ClickHouse cluster name (ON CLUSTER)")
     ap.add_argument("--scripts-dir", default=os.path.join(ROOT, "clickhouse"),
-                    help="where raise_generation.sh and verify_rollups.sh are")
+                    help="where raise_generation.sh, verify_rollups.sh and replay_offsets.sh are")
     ap.add_argument("--backup-only", action="store_true",
                     help="the gates and the backup proof, without a delete (writes drill_<stamp> and an S3 copy)")
     ap.add_argument("--replay-timeout", type=int, default=7200, help="seconds to wait for lag 0 after Connect is back")
@@ -780,7 +875,7 @@ def build_parser(chaos):
 
 
 def missing_scripts(a):
-    return [n for n in ("raise_generation.sh", "verify_rollups.sh") if not os.access(os.path.join(a.scripts_dir, n), os.X_OK)]
+    return [n for n in ("raise_generation.sh", "verify_rollups.sh", "replay_offsets.sh") if not os.access(os.path.join(a.scripts_dir, n), os.X_OK)]
 
 
 def main(argv=None, make_backend=None, kube=None, now=time.time, sleep=time.sleep):

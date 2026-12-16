@@ -518,9 +518,16 @@ class FakeBackend:
         self.exporters_ = ["::ffff:192.168.1.219"]
         self.no_offset = 0
         self.minoff = {0: 1000, 1: 2000}
-        self.oldest = {0: 10, 1: 20}
-        self.committed = {0: 9000, 1: 9500}
-        self.end = {0: 9500, 1: 9800}
+        self.oldest = {0: 10, 1: 20, 2: 5}
+        self.committed = {0: 9000, 1: 9500, 2: 700}     # partition 2 holds no rows of the hours
+        self.end = {0: 9500, 1: 9800, 2: 800}
+        self.time_first = {0: 900, 1: 1900, 2: 500}     # first record at/after --from, less the script's margin
+        self.plan_rc = 0
+        self.plan_rc_seq = []
+        self.apply_rc = 0
+        self.apply_time_first = None
+        self.caught_rc = 0
+        self.raised = False
         self.src_now = (10, 99)
         self.minoff_after_stop = None
         self.stuck = False
@@ -532,7 +539,6 @@ class FakeBackend:
         self.bad_backup = False
         self.raise_rc = 0
         self.check_rc = 0
-        self.reset_rc = 0
         self.replayed = False
         self.sig_before = {"0-0": (100, 100, 555), "0-1": (100, 100, 555)}
         self.sig_after = None
@@ -597,18 +603,49 @@ class FakeBackend:
             return self.check_rc, "", "check failed" if self.check_rc else ""
         if self.raise_rc:
             return self.raise_rc, "", "a replica does not show it"
+        self.raised = True
         return 0, "1797380000", ""
 
     def sink_generation(self): return 1797380000, NOW + 900
 
-    def reset_group(self, script, targets):
-        self.rec("reset", dict(targets))
-        self.replayed = True
-        for p, o in targets.items():
-            self.committed[p] = o
-        for p in (self.reset_drops or []):
-            self.committed.pop(p, None)
-        return self.reset_rc, "reset"
+    def table(self):
+        """The table of replay_offsets.sh: target = the earlier of the committed offset and the first record at/after
+        --from less the margin; no committed offset: the oldest record."""
+        rows = ["\t".join(["partition", "committed", "log_start", "log_end", "target", "read_again"])]
+        for p in sorted(self.oldest):
+            c = self.committed.get(p)
+            t = self.oldest[p] if c is None else min(c, self.time_first[p])
+            rows.append("\t".join([str(p), "-" if c is None else str(c), str(self.oldest[p]), str(self.end[p]), str(t),
+                                    "-" if c is None else str(c - t)]))
+        return "\n".join(rows) + "\n"
+
+    def replay_offsets(self, mode, frm, to):
+        """clickhouse/replay_offsets.sh as documented: 3 while Connect or another member of the group runs, 4 Kafka cannot
+        give the rows back, 5 could not check, 6 the reset was sent but the read-back differs."""
+        self.rec({"plan": "plan", "apply": "apply", "caught_up": "caught_up"}[mode],
+                 self.raised if mode == "apply" else self.connect)
+        if mode == "caught_up":
+            return self.caught_rc, self.table(), "" if self.caught_rc == 0 else "not yet"
+        if self.connect > 0:
+            return 3, "", "Connect is running"
+        rc = self.plan_rc_seq.pop(0) if (mode == "plan" and self.plan_rc_seq) else (self.plan_rc if mode == "plan" else 0)
+        if rc:   # the script prints its table before it refuses (4) or before the read-back fails (6)
+            return rc, (self.table() if rc == 4 else ""), f"replay_offsets: ERROR status {rc}"
+        saved = self.time_first
+        if mode == "apply" and self.apply_time_first:
+            self.time_first = self.apply_time_first
+        out = self.table()
+        self.time_first = saved
+        if mode == "apply":
+            self.replayed = True
+            for l in out.splitlines()[1:]:
+                f = l.split("\t")
+                self.committed[int(f[0])] = int(f[4])
+            for p in (self.reset_drops or []):
+                self.committed.pop(p, None)
+            if self.apply_rc:
+                return self.apply_rc, out, "the offsets read back differ"
+        return 0, out, ""
 
     def signature(self, frm, to):
         return dict(self.sig_after or self.sig_before) if self.replayed else dict(self.sig_before)
@@ -631,9 +668,7 @@ def drill_args(rd, *extra):
 def make_drill(env, fake=None, real=True):
     rd = env.mod("replay_drill")
     fake = fake or FakeBackend()
-    reset = tempfile.NamedTemporaryFile(delete=False)
-    os.chmod(reset.name, 0o755)
-    a = drill_args(rd, *(["--yes-delete-raw", "--reset-script", reset.name] if real else []))
+    a = drill_args(rd, *(["--yes-delete-raw"] if real else []))
     lines = []
     d = rd.Drill(a, fake, lines.append, now=lambda: NOW, sleep=lambda s: None)
     d.log_lines = lines
@@ -646,8 +681,12 @@ def d_happy_path_order(env):
     eq(d.execute(), 0, "\n".join(x for x in [str(f.calls)]))
     n, c = f.names(), f.calls
     real_raise = c.index(("raise", 0))
-    ok(n.index("backup") < c.index(("scale", 0)) < n.index("delete") < real_raise < n.index("reset"), n)
-    ok(n.index("reset") < c.index(("scale", 2)), "Connect started after the reset")
+    ok(n.index("backup") < c.index(("scale", 0)) < n.index("plan") < n.index("delete") < real_raise < n.index("apply"), n)
+    ok(n.index("apply") < c.index(("scale", 2)), "Connect started after the reset")
+    eq(c[n.index("plan")], ("plan", 0), "the plan ran with Connect at 0")
+    eq(c[n.index("apply")], ("apply", True), "--apply ran after the raise")
+    ok(n.index("caught_up") > c.index(("scale", 2)), "--caught-up ran after Connect was back")
+    ok(n.index("raise_check") < n.index("apply"), "--check before --apply")
     eq(f.connect, 2, "Connect back at its count")
     ok("drop_dbs" in n, "drill databases dropped after a full pass")
     eq(c[n.index("raise")], ("raise", 2), "gate 5: the first raise call ran with Connect running")
@@ -659,7 +698,8 @@ def d_dry_run_changes_nothing(env):
     rd, d, f, a = make_drill(env, real=False)
     eq(d.execute(), 0)
     n = f.names()
-    ok("delete" not in n and "reset" not in n and "scale" not in n and "backup" not in n and "drop_dbs" not in n, n)
+    ok("delete" not in n and "plan" not in n and "apply" not in n and "scale" not in n and "backup" not in n
+       and "drop_dbs" not in n, n)
     ok(("raise", 0) not in f.calls and ("raise", 2) not in f.calls, "no real raise call at all: gate 5 used --check")
     ok(("raise_check", 2) in f.calls, "gate 5 ran with --check")
     ok(any(l.startswith("PLAN") or "PLAN" in l for l in d.log_lines), "the plan is printed")
@@ -704,21 +744,24 @@ def d_backup_checksum_differs_stops_before_delete(env):
 
 
 @test
-def d_without_reset_script_refuses(env):
+def d_real_run_needs_replay_offsets_in_the_tree(env):
     rd = env.mod("replay_drill")
     a = drill_args(rd, "--yes-delete-raw")
-    errs = rd.check_args(a, [], NOW)
-    ok(any("no reset of its own" in e for e in errs), errs)
-    a2 = drill_args(rd)   # a dry run needs no reset script
-    eq(rd.check_args(a2, ["raise_generation.sh"], NOW), [])
-    ok(rd.check_args(drill_args(rd, "--yes-delete-raw", "--reset-script", "/bin/true"), ["raise_generation.sh"], NOW),
-       "the real run refuses when the sink's scripts are not in the tree")
-    with tempfile.TemporaryDirectory() as d:  # main() end to end: exit 2, nothing contacted
-        with contextlib.redirect_stderr(io.StringIO()):
-          rc = rd.main(["--from", "2026-12-16 08:00", "--to", "2026-12-16 10:00", "--yes-delete-raw", "--results", d],
-                     make_backend=lambda a: (_ for _ in ()).throw(AssertionError("contacted the cluster")),
-                     kube=FakeKube(), now=lambda: NOW)
+    ok(rd.check_args(a, ["replay_offsets.sh"], NOW), "the real run refuses without the script")
+    eq(rd.check_args(a, [], NOW), [])
+    eq(rd.check_args(drill_args(rd), ["raise_generation.sh", "replay_offsets.sh"], NOW), [], "the dry run goes on")
+    with tempfile.TemporaryDirectory() as sd, tempfile.TemporaryDirectory() as d:
+        for n in ("raise_generation.sh", "verify_rollups.sh"):
+            open(os.path.join(sd, n), "w").close()
+            os.chmod(os.path.join(sd, n), 0o755)
+        with contextlib.redirect_stderr(io.StringIO()) as err:   # main() end to end: exit 2, nothing contacted
+            rc = rd.main(["--from", "2026-12-16 08:00", "--to", "2026-12-16 10:00", "--yes-delete-raw", "--results", d,
+                          "--scripts-dir", sd],
+                         make_backend=lambda a: (_ for _ in ()).throw(AssertionError("contacted the cluster")),
+                         kube=FakeKube(), now=lambda: NOW)
     eq(rc, 2)
+    ok("replay_offsets.sh" in err.getvalue(), err.getvalue())
+    ok(not any(x.dest in ("reset_script",) for x in rd.build_parser(rd.load_chaos())._actions), "no --reset-script any more")
 
 
 @test
@@ -737,17 +780,19 @@ def d_failure_after_delete_leaves_connect_at_0(env):
     eq(d.execute(), 7)
     eq(f.connect, 0, "Connect stays at 0")
     n = f.names()
-    ok("delete" in n and "reset" not in n, n)
+    ok("delete" in n and "apply" not in n, n)
     eq([c for c in f.calls if c[0] == "scale"], [("scale", 0)], "never scaled up again")
     ok(any("Connect IS AT 0" in l for l in d.log_lines), "the state is printed")
 
 
 @test
-def d_reset_failure_after_delete_leaves_connect_at_0(env):
-    rd, d, f, a = make_drill(env)
-    f.reset_rc = 1
-    eq(d.execute(), 7)
-    eq(f.connect, 0)
+def d_apply_exit_6_leaves_connect_at_0(env):
+    for rc in (6, 5, 3):
+        rd, d, f, a = make_drill(env)
+        f.apply_rc = rc    # the fake has set the right offsets all the same: only the exit status says no
+        eq(d.execute(), 7, f"apply exit {rc}")
+        eq(f.connect, 0, f"apply exit {rc}")
+        ok(("scale", 2) not in f.calls)
 
 
 @test
@@ -760,10 +805,96 @@ def d_failure_before_delete_puts_connect_back(env):
 
 
 @test
-def d_reset_is_never_forward(env):
+def d_plan_must_fit_the_rows(env):
     rd = env.mod("replay_drill")
-    eq(rd.reset_targets({0: 500, 1: 9500}, {0: 1000, 1: 2000}), {0: 500, 1: 2000},
-       "a partition that lags (committed 500) is not moved forward to 1000")
+    T = "partition\tcommitted\tlog_start\tlog_end\ttarget\tread_again\n"
+    rows = rd.parse_replay_table(T + "0\t9000\t10\t9500\t900\t8100\n1\t-\t20\t9800\t20\t-\n2\t700\t5\t800\t-\t-\n")
+    eq(rows[1]["committed"], None)
+    eq(rows[0]["target"], 900)
+    eq(rows[2]["target"], None)
+    eq(rd.check_replay_plan(rows, {0: 1000, 1: 2000}), [], "earlier than our first offset is right")
+    ok(rd.check_replay_plan(rows, {0: 800}), "target 900 above the first offset 800")
+    ok(rd.check_replay_plan(rows, {2: 5}), "no target for a partition of the range")
+    ok(rd.check_replay_plan(rows, {7: 5}), "partition missing from the plan")
+    ok(rd.check_replay_plan({0: dict(committed=500, log_start=10, log_end=900, target=600, read_again=0)}, {0: 1000}),
+       "target above the committed offset")
+    ok(rd.check_replay_plan({0: dict(committed=None, log_start=10, log_end=900, target=15, read_again=None)}, {0: 1000}),
+       "no committed offset: the target is the oldest record")
+    for bad in ("", "x\ty\n", T + "0\t1\t2\n", T + "0\tx\t1\t2\t3\t4\n", T + "0\t1\t1\t2\t1\t0\n0\t1\t1\t2\t1\t0\n"):
+        try:
+            rd.parse_replay_table(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted {bad!r}")
+
+
+@test
+def d_plan_stops_before_the_delete(env):
+    for rc in (3, 4, 5):
+        rd, d, f, a = make_drill(env)
+        f.plan_rc = rc
+        eq(d.execute(), 5, f"plan exit {rc}")
+        n = f.names()
+        ok("delete" not in n and "apply" not in n and ("raise", 0) not in f.calls, n)
+        eq(f.connect, 2, f"plan exit {rc}: Connect is put back")
+        eq(n.count("plan"), 10 if rc == 3 else 1, "only exit 3 is tried again")
+
+
+@test
+def d_apply_with_other_targets_than_the_plan_stops(env):
+    rd, d, f, a = make_drill(env)
+    f.apply_time_first = {0: 800, 1: 1900, 2: 500}   # the script plans something else the second time
+    eq(d.execute(), 7)
+    eq(f.connect, 0)
+
+
+@test
+def d_plan_exit_3_is_tried_again(env):
+    rd, d, f, a = make_drill(env)
+    f.plan_rc_seq = [3, 3]     # a killed Connect leaves a member of the group for about a minute
+    eq(d.execute(), 0)
+    eq(f.names().count("plan"), 3)
+
+
+@test
+def d_target_above_the_first_offset_stops(env):
+    rd, d, f, a = make_drill(env)
+    f.time_first = {0: 1500, 1: 1900, 2: 500}   # partition 0: target 1500, first offset of the hours 1000
+    eq(d.execute(), 5)
+    ok("delete" not in f.names() and f.connect == 2)
+
+
+@test
+def d_outside_partition_moving_back_is_part_of_the_reset(env):
+    rd, d, f, a = make_drill(env)
+    eq(d.execute(), 0)       # partition 2 (not in the range) went from 700 back to 500: the script's target, not "unchanged"
+    eq(f.committed[2] <= 800, True)
+    rd2 = env.mod("replay_drill")
+    ok(rd2.reset_shown({0: 900, 1: 1900, 2: 500}, {0: 9000, 1: 9500, 2: 700}, {0: 900, 1: 1900, 2: 500}))
+    ok(not rd2.reset_shown({0: 900, 1: 1900, 2: 700}, {0: 9000, 1: 9500, 2: 700}, {0: 900, 1: 1900, 2: 500}),
+       "the script's target for an outside partition must be what the group holds")
+
+
+@test
+def d_caught_up_is_a_check_of_its_own(env):
+    rd, d, f, a = make_drill(env)
+    f.caught_rc = 1
+    eq(d.execute(), 1)
+    ok(any("--caught-up" in n and not ok_ for n, ok_, _ in d.checks), d.checks)
+    ok("drop_dbs" not in f.names(), "databases kept")
+
+
+@test
+def d_caught_up_waits_for_30_minutes_after_to(env):
+    rd, d, f, a = make_drill(env)
+    t = [rd.parse_hour("2026-12-16 10:00") + 600]      # the replay was over 10 minutes after --to
+    slept = []
+    d.now = lambda: t[0]
+    d.sleep = lambda s: (slept.append(s), t.__setitem__(0, t[0] + s))
+    f.minoff = f.minoff
+    eq(d.execute(), 0)
+    ok(sum(slept) >= 1200, f"waited {sum(slept)} s")
+    ok(t[0] >= rd.parse_hour("2026-12-16 10:00") + 1800, "--caught-up was run after the 30 minutes")
 
 
 @test
@@ -829,8 +960,9 @@ def d_sources_changed_after_connect_stopped_stops_before_the_delete(env):
 def d_offsets_are_read_again_after_connect_stopped(env):
     rd, d, f, a = make_drill(env)
     f.minoff_after_stop = {0: 500, 1: 2000}   # a late row with a smaller offset
-    eq(d.execute(), 0)
-    eq([c[1] for c in f.calls if c[0] == "reset"][0], {0: 500, 1: 2000}, "the reset uses the new first offsets")
+    f.time_first = {0: 700, 1: 1900, 2: 500}  # fits the old first offset (1000), not the new one (500)
+    eq(d.execute(), 5, "the plan is checked against the offsets read after Connect stopped")
+    ok("delete" not in f.names())
 
 
 @test
@@ -1061,6 +1193,7 @@ def r_sigterm_is_handled_like_ctrl_c(env):
 def context_must_be_the_current_one(env):
     kh = env.kh
     ok(kh.context_refusal("lab", "other"), "different context refused")
+    ok("replay_offsets.sh" in kh.context_refusal("lab", "other"), "the message names every script that uses the current one")
     eq(kh.context_refusal("lab", "lab"), None)
     eq(kh.context_refusal("", "other"), None, "no --context: the current one is used everywhere")
 
@@ -1219,17 +1352,44 @@ mutant("retention is not checked", "replay_drill",
        [("if left < min_left_h:", "if False:")], ["d_too_little_retention_stops"])
 mutant("the backup is not compared", "replay_drill",
        [('if not (r["src"] == r["copy"] == r["restored"]):', "if False:")], ["d_backup_checksum_differs_stops_before_delete"])
-mutant("D starts without --reset-script", "replay_drill",
-       [("if not a.reset_script:", "if False:")], ["d_without_reset_script_refuses"])
+mutant("the real run starts without replay_offsets.sh in the tree", "replay_drill",
+       [('"verify_rollups.sh", "replay_offsets.sh") if', '"verify_rollups.sh") if')], ["d_real_run_needs_replay_offsets_in_the_tree"])
 mutant("Connect is scaled back after a failure after the delete", "replay_drill",
        [("if not self.deleted:  # nothing was deleted", "if True:  # nothing was deleted")],
-       ["d_failure_after_delete_leaves_connect_at_0", "d_reset_failure_after_delete_leaves_connect_at_0"])
+       ["d_failure_after_delete_leaves_connect_at_0", "d_apply_exit_6_leaves_connect_at_0"])
 mutant("a failed raise does not stop Connect from starting", "replay_drill",
        [("if rc != 0 or not out.isdigit():", "if False:"), ("self.new_gen = int(out)", "self.new_gen = int(out or 0)")],
        ["d_failure_after_delete_leaves_connect_at_0"])
-mutant("the reset may move a partition forward", "replay_drill",
-       [("return {p: min(committed.get(p, m), m) for p, m in minoff.items()}", "return dict(minoff)")],
-       ["d_reset_is_never_forward"])
+mutant("a target above the committed offset goes on", "replay_drill",
+       [('elif r["committed"] is not None and r["target"] > r["committed"]:', "elif False:")], ["d_plan_must_fit_the_rows"])
+mutant("a target above the first offset goes on", "replay_drill",
+       [('elif r["target"] > first:', "elif False:")], ["d_plan_must_fit_the_rows", "d_target_above_the_first_offset_stops"])
+mutant("the plan of replay_offsets.sh is skipped", "replay_drill",
+       [('            self.plan_reset()\n            self.done("plan the group reset")', '            self.done("plan the group reset")')],
+       ["d_happy_path_order", "d_plan_stops_before_the_delete", "d_target_above_the_first_offset_stops"])
+mutant("plan exit 4 goes on", "replay_drill",
+       [('        if rc != 0:\n            raise Stop(f"replay_offsets.sh plan exit', '        if rc not in (0, 4):\n            raise Stop(f"replay_offsets.sh plan exit')],
+       ["d_plan_stops_before_the_delete"])
+mutant("plan exit 3 is not tried again", "replay_drill",
+       [("            if rc != 3:\n                break", "            break")], ["d_plan_exit_3_is_tried_again", "d_plan_stops_before_the_delete"])
+mutant("--apply runs before the raise", "replay_drill",
+       [('            t_raise = self.now()\n            rc, out, err = b.raise_generation("replay drill: raw hours deleted")',
+         '            self.reset_group()\n            t_raise = self.now()\n            rc, out, err = b.raise_generation("replay drill: raw hours deleted")')],
+       ["d_happy_path_order"])
+mutant("apply exit 6 starts Connect", "replay_drill",
+       [('        if rc != 0:\n            raise Stop(f"replay_offsets.sh --apply exit', '        if rc not in (0, 6):\n            raise Stop(f"replay_offsets.sh --apply exit')],
+       ["d_apply_exit_6_leaves_connect_at_0"])
+mutant("apply with other targets than the plan goes on", "replay_drill",
+       [("        if targets != plan_targets(self.plan_rows):", "        if False:")], ["d_apply_with_other_targets_than_the_plan_stops"])
+mutant("the read-back only looks at the partitions of the range", "replay_drill",
+       [("        targets = plan_targets(rows)\n        if targets !=", "        targets = {p: t for p, t in plan_targets(rows).items() if p in self.minoff}\n        if False and targets !=")],
+       ["d_outside_partition_moving_back_is_part_of_the_reset"])
+mutant("--caught-up is not a check", "replay_drill",
+       [('is past the hours)", rc == 0,', 'is past the hours)", True,')], ["d_caught_up_is_a_check_of_its_own"])
+mutant("--caught-up does not wait for the 30 minutes", "replay_drill",
+       [("        while self.now() < due:", "        while False:")], ["d_caught_up_waits_for_30_minutes_after_to"])
+mutant("the context message leaves out replay_offsets.sh", "keeper_hit",
+       [("verify_rollups.sh, replay_offsets.sh) use", "verify_rollups.sh) use")], ["context_must_be_the_current_one"])
 mutant("the replay drill ignores the lock", "replay_drill",
        [("        lock.acquire()\n    except (keeper_hit.LockBusy, chaos.RunError) as e:", "        pass\n    except (keeper_hit.LockBusy, chaos.RunError) as e:")],
        ["d_lock_refuses_second_run"])
