@@ -225,6 +225,62 @@ for samples, want in ((holds(["visibility"] * 40, late), ({"visibility": 195}, [
     got = f.judge_alerts(samples)
     check((got[0], got[1], len(got[2])) == want, "judge_alerts: %r, want %r" % (got, want))
 
+# delete-and-replay: the records as laid out in Kafka, and what each kind of reset reads again
+HOUR0 = 1765800000 - 1765800000 % 3600
+free, f.free_boundary = f.free_boundary, lambda hour: hour + 300
+ds2 = f.Dataset(1, 30, 12 * 24 * 40, hour=HOUR0, dated=True)
+f.free_boundary = free
+f.DATASETS.remove(ds2)
+log_of = {p: [] for p in range(f.PARTITIONS)}  # in the order they are produced: the lagging ones last
+for i in [i for i in range(ds2.n) if not ds2.lags(i)] + [i for i in range(ds2.n) if ds2.lags(i)]:
+    log_of[ds2.part_of(i)].append(i)
+check(all(log_of.values()) and all(ds2.kafka_ms(a) <= ds2.kafka_ms(b) for l in log_of.values() for a, b in zip(l, l[1:])),
+      "dated: every partition has records, their Kafka times rise")
+check(all(ds2.window[0] <= ds2.time_of(i) < ds2.window[1] and ds2.time_of(i) < HOUR0 + 3600 for i in range(ds2.n)), "dated: the window")
+first_at = lambda p, ms: next((o for o, i in enumerate(log_of[p]) if ds2.kafka_ms(i) >= ms), len(log_of[p]))  # noqa: E731
+committed = {p: len(l) for p, l in log_of.items()}
+committed[f.LAGGING] = sum(not ds2.lags(i) for i in log_of[f.LAGGING])
+in_raw = {i for i in range(ds2.n) if not ds2.lags(i) and ds2.time_of(i) < HOUR0}  # what the delete leaves
+
+
+def after(reset):
+    return set(range(ds2.n)) - in_raw - {i for p, l in log_of.items() for i in l[reset[p]:]}
+
+
+target = {p: min(committed[p], first_at(p, (HOUR0 - 600) * 1000)) for p in log_of}
+check(not after(target), "delete-and-replay: the script's reset reads everything again")
+check(all(first_at(p, (HOUR0 - 600) * 1000) > 0 for p in log_of), "no partition starts at the wanted time (exit 4)")
+hand = {p: first_at(p, (ds2.boundary - 60) * 1000) for p in log_of}
+gone = after(hand)
+check({i for i in gone if ds2.lags(i)} and {i for i in gone if not ds2.lags(i)} and hand[f.LAGGING] > committed[f.LAGGING],
+      "delete-and-replay: a reset by hand loses records of both kinds")
+check(gone == {i for i in range(ds2.n) if ds2.kafka_ms(i) < (ds2.boundary - 60) * 1000 and (ds2.lags(i) or ds2.time_of(i) >= HOUR0)},
+      "delete-and-replay: the records expected to be lost")
+# the audit sees a gap only behind a stored record of the same partition
+check(all(log_of[p][0] in in_raw for p in log_of), "delete-and-replay: every partition starts with a stored record")
+hour_first = {p: next(o for o, i in enumerate(l) if ds2.time_of(i) >= HOUR0) for p, l in log_of.items()}
+table = "partition\tcommitted\tlog_start\tlog_end\ttarget\tread_again\n" + "".join(
+    "%d\t%d\t0\t%d\t%d\t%d\n" % (p, committed[p], len(log_of[p]), t, committed[p] - t) for p, t in target.items())
+check(f.plan_problems(f.replay_table(table), committed[f.LAGGING], hour_first) == [], "the script's plan is right")
+for change, want in (({f.LAGGING: hand[f.LAGGING]}, "lagging partition"), ({0: hour_first[0] + 1}, "partition 0 goes")):
+    plan = f.replay_table(table)
+    for p, o in change.items():
+        plan[p]["target"] = o
+    check(want in " ".join(f.plan_problems(plan, committed[f.LAGGING], hour_first)), "plan_problems: %s" % change)
+check(f.replay_table("partition\tcommitted\tneeded\tpast\n3\t-\t5\tno\n") == {3: {"committed": None, "needed": 5, "past": "no"}},
+      "replay_table: none and text")
+check("no table" in (failure(lambda: f.replay_table("")) or ""), "replay_table: nothing printed")
+for code, want in ((0, None), (4, "exit 4")):
+    with tempfile.TemporaryDirectory() as tmp:
+        real_replay, f.REPLAY, real_hour, f.server_hour = f.REPLAY, tmp + "/r.sh", f.server_hour, lambda t: "2026-12-16 12:00"
+        with open(f.REPLAY, "w") as fh:
+            fh.write("#!/bin/sh\necho \"$*\" >%s/args\necho partition\nexit %d\n" % (tmp, code))
+        os.chmod(f.REPLAY, 0o755)
+        got = failure(lambda: f.replay_offsets(0, "--apply"))
+        check(got is None if want is None else want in (got or ""), "replay_offsets exit %d: %r" % (code, got))
+        check(open(tmp + "/args").read() == "--docker --project %s --from 2026-12-16 12:00 --apply\n" % f.prefix(), "its arguments")
+        f.REPLAY, f.server_hour = real_replay, real_hour
+
 # duplicates anywhere in raw: none, lasting ones, and ones that go away
 f.ch = lambda *a, **k: "3\t10\n"
 check(f.duplicate_positions() == 3 and f.DUPLICATE_COUNTS[-1]["rows"] == 10, "the whole-table count and its record")
