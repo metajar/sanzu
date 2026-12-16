@@ -208,7 +208,8 @@ class Drill:
 
     def oldest_recent_raw(self, since):
         """Epoch of time_received of the oldest raw row in a part written since `since` (Connect behind), over the shards;
-        None if there is none. Parts rewritten by a merge count too: the range can only get longer. Read before the stop."""
+        None if there is none. Only inserted parts count (level = 0), not merged ones: a row that a merge has already
+        rewritten is not seen, so this can under-read. Read before the stop."""
         best = None
         for (shard, replica), pod in sorted(self.lab.ch_ready_pods().items()):
             if replica != min(r for (sh, r) in self.lab.ch_ready_pods() if sh == shard):
@@ -393,8 +394,7 @@ class Drill:
         log(f"3. scale {a.connect_deploy} to 0, TRUNCATE + RESTORE")
         cl.k("-n", cl.ns, "scale", f"deploy/{a.connect_deploy}", "--replicas=0")
         self.scaled_down = True
-        self.wait_no_connect()
-        self.gone_ts = now()   # the pods are gone: an INSERT cut off can be this late
+        self.wait_stopped()
         self.wait_queues()
         # From here on the rollups are incomplete: Connect starts only after a completed raise (step 4b). hold_connect is
         # cleared by raise_generation() alone.
@@ -449,6 +449,18 @@ class Drill:
                 return
             time.sleep(3)
         raise RunError("Connect pods still present 300s after scale to 0")
+
+    def wait_stopped(self):
+        """Until the last Connect pod is gone and no sanzu_ingest INSERT runs on any replica. Sets gone_ts: the stop is an
+        interval, and an INSERT that was cut off can belong to the hour in which it ends."""
+        self.wait_no_connect()
+        t = now()
+        while any(int(self.ch(pod, "SELECT count() FROM system.processes WHERE user = 'sanzu_ingest'")[0][0])
+                  for pod in self.lab.ch_ready_pods().values()):
+            if now() - t >= 120:
+                raise RunError("a sanzu_ingest INSERT is still running on a replica 120s after Connect was gone")
+            time.sleep(5)
+        self.gone_ts = now()
 
     def wait_queues(self):
         t = now()
@@ -531,7 +543,7 @@ def refusal(a, script):
     return None
 
 
-def main():
+def main(argv=None, make_drill=None, make_streamer=None):
     ap = chaos.build_parser(positional=False)
     ap.add_argument("--dry-run", action="store_true", help="default: the plan and the read-only checks only")
     ap.add_argument("--yes-destroy-rollups", action="store_true",
@@ -549,14 +561,14 @@ def main():
     ap.add_argument("--margin", type=int, default=300, help="seconds before a bucket's end that count as late rows")
     ap.add_argument("--advance-wait", type=int, default=60, help="seconds to watch that ingestion advances")
     ap.add_argument("--lag-ok", type=int, default=3000, help="records of lag that count as caught up")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     a.gen = ""
     a.dry_run = not a.yes_destroy_rollups
     a.tmpdir = os.environ.get("TMPDIR", "/tmp")
     os.makedirs(a.results, exist_ok=True)
     mode = "dry-run" if a.dry_run else "drill"
     prefix = os.path.join(a.results, f"k8s-restore-drill-{chaos.stamp()}-{mode}")
-    d = Drill(a)
+    d = (make_drill or Drill)(a)
     d.scaled_down = False
     d.hold_connect = False
     d.step = "-"
@@ -577,12 +589,12 @@ def main():
     rc = 0
     try:
         log(f"===== restore drill ({mode}) =====")
-        streamer = chaos.LogStreamer(d.cl, prefix + "-connect", a.connect_selector)
+        streamer = (make_streamer or chaos.LogStreamer)(d.cl, prefix + "-connect", a.connect_selector)
         streamer.start()
         d.preflight()
         d.plan()
         if not a.dry_run and not a.no_stop_hours:
-            for l in keeper_hit.stop_hours_announcement(now(), 900):   # the backup job and the counts come first
+            for l in keeper_hit.stop_hours_announcement(now(), 900):   # a guess: the backup job and the counts come first
                 log(l)
         if a.dry_run:
             cutoff = int(now()) - a.margin

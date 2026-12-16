@@ -366,8 +366,8 @@ class Backend:
 
     def oldest_recent_raw(self, since):
         """Epoch of time_received of the oldest raw row in a part written since `since` (Connect behind: old rows that
-        arrived lately), over the shards; None if there is none. Parts rewritten by a merge count too: the range can only
-        get longer. Read before Connect is stopped."""
+        arrived lately), over the shards; None if there is none. Only inserted parts count (level = 0), not merged ones:
+        a row that a merge has already rewritten is not seen, so this can under-read. Read before Connect is stopped."""
         best = None
         for shard in self.shards():
             r = self.cl.ch(self.pods()[(shard, 0)],
@@ -652,7 +652,7 @@ class Drill:
             else:
                 raise Stop("a sanzu_ingest INSERT is still running on a replica after 2 minutes", EXIT["gate"])
             self.done("scale Connect to 0")
-            self.gone_ts = self.now()   # the pods are gone: an INSERT cut off can be this late
+            self.gone_ts = self.now()   # pods gone and no INSERT running: an INSERT cut off can be this late
             self.recheck()
             self.before_snapshot()
             self.plan_reset()
@@ -973,7 +973,7 @@ def main(argv=None, make_backend=None, kube=None, now=time.time, sleep=time.slee
         d = Drill(a, b, log, now, sleep)
         log(f"===== replay drill ({mode}) {a.frm} .. {a.to} =====")
         if a.yes_delete_raw and not a.no_stop_hours:
-            for l in keeper_hit.stop_hours_announcement(now(), 1800):   # the backup proof comes first: about half an hour
+            for l in keeper_hit.stop_hours_announcement(now(), 1800):   # a guess: the backup proof comes first
                 log(l)
         try:
             rc = d.execute()

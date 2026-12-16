@@ -1480,6 +1480,82 @@ def r_exit_status_and_last_lines(env):
 
 
 @test
+def d_stop_across_a_full_hour(env):
+    rd, d, f, a = make_drill(env)
+    d.now, d.sleep = fake_clock(rd.parse_hour("2026-12-16 10:00") + 3590)       # told to stop at 10:59:50
+    gone = f.wait_connect_gone
+    running = [1, 1, 0]
+    f.wait_connect_gone = lambda timeout=300: (d.sleep(20), gone())[1]
+    f.ingest_running = lambda: running.pop(0) if running else 0               # the last INSERT ends at 11:00:20
+    eq(d.execute(), 0)
+    eq((rd.keeper_hit.hour_text(d.stop_ts), d.gone_ts - d.stop_ts), ("2026-12-16 10:00", 30))
+    args = [c for c in f.calls if c[0] == "stop_script" and c[1] == "verify_rollups.sh"][0][2]
+    ok("2026-12-16 09:00" in args and "2026-12-16 12:00" in args, f"from the hour before 10:59:50, to the end of 11:00: {args}")
+    ok(d.now() >= rd.parse_hour("2026-12-16 12:00") + 1800, "waits for the hour in which the stop ended")
+
+
+@test
+def r_stop_across_a_full_hour(env):
+    rdl, d, calls = restore_drill_obj(env)
+    clock, nap = fake_clock(calendar.timegm((2026, 12, 16, 10, 59, 50)))
+    old = rdl.now, rdl.time
+    running = [1, 1, 0]
+    try:
+        rdl.now, rdl.time = clock, types.SimpleNamespace(sleep=nap)
+        d.wait_no_connect = lambda: nap(20)
+        d.lab.ch_ready_pods = lambda: {(0, 0): "p0"}
+        d.ch = lambda pod, sql, *a, **k: [[str(running.pop(0) if running else 0)]]
+        d.wait_stopped()
+        eq(d.gone_ts, calendar.timegm((2026, 12, 16, 11, 0, 20)), "after the pods AND the last INSERT")
+    finally:
+        rdl.now, rdl.time = old
+
+
+def run_restore_main(env, audit):
+    """restore_drill.main() as a DRY RUN (no --yes-destroy-rollups) on a fake Drill: nothing is contacted."""
+    import signal
+    rdl = env.mod("restore_drill")
+
+    class FakeDrill:
+        def __init__(self, a):
+            assert a.dry_run, "this test never asks for the real drill"
+            self.a, self.checks, self.info = a, [("x", True, "")], {}
+            self.cl = types.SimpleNamespace(k=FakeKube(), ns=a.namespace)
+
+        def raise_script(self): return "/nonexistent/raise_generation.sh"
+        def preflight(self): pass
+        def plan(self): pass
+        def audit(self, *a, **k): audit(self)
+        def claims(self, logs): pass
+        def resume_connect(self): pass
+
+    stream = types.SimpleNamespace(start=lambda: None, stop=lambda: [])
+    old = signal.getsignal(signal.SIGTERM)
+    out = io.StringIO()
+    try:
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out):
+            rc = rdl.main(["--results", tmp], make_drill=FakeDrill, make_streamer=lambda *a: stream)
+            text = "".join(open(os.path.join(tmp, n)).read() for n in os.listdir(tmp) if n.endswith(".txt"))
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    return rc, text
+
+
+@test
+def r_main_exits_3_when_a_rebuild_is_needed(env):
+    rc, text = run_restore_main(env, lambda d: setattr(d, "rebuild_needed", True))
+    eq(rc, 3)
+    ok("REBUILD NEEDED" in text, text[-400:])
+
+
+@test
+def r_main_says_the_skip(env):
+    rc, text = run_restore_main(env, lambda d: setattr(d, "skipped", "SKIPPED (--no-stop-hours): run later"))
+    eq(rc, 0)
+    ok("SKIPPED (--no-stop-hours): run later" in text, text[-400:])
+
+
+@test
 def r_real_drill_needs_the_scripts_of_the_last_step(env):
     rdl = env.mod("restore_drill")
     a = types.SimpleNamespace(dry_run=False, no_stop_hours=False)
@@ -1851,6 +1927,15 @@ mutant("the announced end is the stop itself", "keeper_hit",
        [("    end = stop_due(stop)\n", "    end = stop\n")], ["stop_step_announcement_recommends_minute_40"])
 mutant("the rebuild statements are not printed", "keeper_hit",
        [("        sql = rebuild_sql(doc, t)\n", "        sql = None\n")], ["stop_rebuild_prints_the_documented_statements"])
+
+
+mutant("replay: the end of the stop is taken when Connect is told to stop", "replay_drill",
+       [("self.gone_ts = self.now()", "self.gone_ts = self.stop_ts")], ["d_stop_across_a_full_hour"])
+mutant("restore: the end of the stop does not wait for the INSERTs", "restore_drill",
+       [("        self.wait_no_connect()\n        t = now()\n", "        self.wait_no_connect()\n        self.gone_ts = now()\n        return\n        t = now()\n")],
+       ["r_stop_across_a_full_hour"])
+mutant("restore main drops the final status", "restore_drill",
+       [("    rc, last = finish(rc, d.checks, d)", "    rc, last = rc, []")], ["r_main_exits_3_when_a_rebuild_is_needed", "r_main_says_the_skip"])
 
 
 # ----------------------------------------------------------------------------------------------------------
