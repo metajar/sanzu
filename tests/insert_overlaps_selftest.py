@@ -77,6 +77,8 @@ def met(b_start, first=p(A, 10.05, 21, early) + p(A, 10.9, 21, late)):
 
 
 check((met(10.5), met(10.01), met(10.95), met(30)), ([[402.0, True]], [[892.0, False]], [], []), "met")
+check(o.by_kind({"met": [[1, 5, 9, True], [1, 15, 9, False]], "wrong_at": [[1, 15, "t", "short"]]}, [(1, "join"), (10, "kill")]),
+      {"join": [1, 1, 0], "kill": [1, 0, 1]}, "by_kind")
 check(len(met(10.5, [])), 1, "met: the first one wrote nothing, its end counts")
 # raw was created, a rollup by nobody; the same token on another shard is another token
 got, r = nested([q(A, 10, 21), q(B, 20, 16), q(A[:-1] + "2", 10, 5, token=TOKEN.replace("s1of1", "s2of2"))],

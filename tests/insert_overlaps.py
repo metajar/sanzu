@@ -170,6 +170,16 @@ def meetings(used):
     return out
 
 
+def by_kind(o, begins):
+    """{kind of change: [pairs that met, of them with raw's part already there, wrong rollups]}. begins: [(time, kind)] of
+    the changes; what happened belongs to the last change that had begun when the (second) INSERT arrived."""
+    out = {}
+    for at, cell in [(m[1], 0) for m in o["met"]] + [(m[1], 1) for m in o["met"] if m[3]] + [(w[1], 2) for w in o["wrong_at"]]:
+        kind = max([(b, k) for b, k in begins if b <= at], default=(0, "before the first change"))[1]
+        out.setdefault(kind, [0, 0, 0])[cell] += 1
+    return out
+
+
 def classify(queries, parts, since=0, until=float("inf"), several=None):
     """The figures, from what collect() returns. A token counts if one of its INSERTs started in the window. The list
     `several` gets every token with more than one INSERT: its INSERTs, with the time of each part created or dropped."""
@@ -191,7 +201,7 @@ def classify(queries, parts, since=0, until=float("inf"), several=None):
            "inserts_by_address": {a: sum(i["address"] == a for i in sent) for a in sorted({i["address"] for i in sent})},
            "sent_again_by_the_same_process": 0, "two_processes": 0, "different_rows": 0, "split": 0,
            "equal_rows_split": 0, "same_process_split": 0, "rollup_without_a_part": 0, "created_twice": 0,
-           "not_decidable": 0, "met": [], "wrong": {}, "split_flows": {}, "split_tokens": [], "other_tokens": []}
+           "not_decidable": 0, "met": [], "wrong": {}, "wrong_at": [], "split_flows": {}, "split_tokens": [], "other_tokens": []}
     # how long after raw the rollup parts of one INSERT that created all six came: the gap another INSERT can get into
     whole = [i["made"] for i in sent if set(i["made"]) == set(TABLES)]
     out["raw_to_first_rollup_ms"] = spread([1000 * (min(m[t] for t in ROLLUPS) - m[RAW]) for m in whole])
@@ -243,6 +253,7 @@ def classify(queries, parts, since=0, until=float("inf"), several=None):
                        if r["flows_against_raw"]] + [(t, "without a part") for t in lacking]:
             of = out["wrong"].setdefault(t, {"short": 0, "over": 0, "without a part": 0})
             of[how] += 1
+            out["wrong_at"].append([int(token.split(":")[1]), round(used[1]["start"], 3), t, how])
         listed = out["split_tokens" if kind == "split" else "other_tokens"]
         if len(listed) < LISTED:
             listed.append(entry)
@@ -293,8 +304,8 @@ def text(o):
     out.append("INSERTs of two processes with one token that met (the second arrived before the first one's last rollup part): "
                "%d, in %d of them raw's part was already there%s" % (
                    len(o["met"]), sum(m[3] for m in o["met"]), "" if o["met"] else ": THE CASE WAS NOT TESTED"))
-    out.append("wrong rollups among the tokens with several INSERTs: %s (by row counts: equal counts with other rows do not "
-               "show)" % ("; ".join("%s %s" % (t, ", ".join("%s %d" % kv for kv in n.items() if kv[1]))
+    out.append("wrong rollups among the tokens with several INSERTs: %s (by row counts: equal counts with other rows show "
+               "only in a comparison of bytes and packets)" % ("; ".join("%s %s" % (t, ", ".join("%s %d" % kv for kv in n.items() if kv[1]))
                                     for t, n in sorted(o["wrong"].items())) or "0"))
     if o["sink_tokens_under_other_ids"] or o["rows_sources_differ"] or o["rows_from"]["unknown"] or o["raw_parts_of_unlogged_queries"] or o.get("restarted"):
         out.append("limits: row count unknown for %d INSERTs, part_log and read_rows disagree for %d, raw parts of unlogged "

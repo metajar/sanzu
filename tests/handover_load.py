@@ -124,13 +124,9 @@ def so_far(since):
     """The figure the run is for, while it runs: without overlaps in time it tests nothing."""
     try:
         o = insert_overlaps.evaluate(f.rows, f.system_on, f.REPLICAS, since, time.time())
-        kinds = [(b, k) for b, k in begins]
-        by = {}
-        for m in o["met"]:
-            k = max([x for x in kinds if x[0] <= m[1]], default=(0, "before"))[1]
-            by[k] = by.get(k, 0) + 1
-        f.log("so far: %d tokens of two processes, %d pairs of INSERTs met %s, split %d, wrong %s" % (
-            o["two_processes"], len(o["met"]), by or "", o["split"], o["wrong"] or 0))
+        by = insert_overlaps.by_kind(o, begins)
+        f.log("so far: %d tokens of two processes, %d pairs of INSERTs met, split %d, wrong %s; per kind of change [met, with "
+              "raw's part there, wrong rollups]: %s" % (o["two_processes"], len(o["met"]), o["split"], o["wrong"] or 0, by or "none"))
         return by
     except Exception as e:  # a figure: it never ends the run
         f.log("so far: could not be counted: %s" % str(e)[:200])
@@ -204,6 +200,21 @@ def drained(ends):
     return all(c.get(p, 0) >= e for p, e in ends.items())
 
 
+def buckets_differ(table):
+    """[(replica, buckets of one exporter that differ from raw, flows, bytes, packets raw holds more)] of a rollup."""
+    out = []
+    size = f.BUCKET_SIZE[table]
+    for r in f.REPLICAS:
+        side = ("SELECT exporter_address e, toUnixTimestamp(time_received) - toUnixTimestamp(time_received) %% %d b, toInt64(%s) f, "
+                "toInt64(sum(bytes)) y, toInt64(sum(packets)) p FROM remote('%s', sanzu.%s) GROUP BY e, b")
+        got = f.rows("SELECT countIf(d != (0, 0, 0)), sum(d.1), sum(d.2), sum(d.3) FROM (SELECT (a.f - z.f, a.y - z.y, a.p - z.p) d "
+                     "FROM (%s) a FULL OUTER JOIN (%s) z USING (e, b))" % (
+                         side % (size, "count()", r, "flows_local"), side % (size, "sum(flow_count)", r, table + "_local")))[0]
+        if int(got[0]):
+            out.append([r] + [int(x) for x in got])
+    return out
+
+
 def compare():
     """Problems of the whole raw table against Kafka and against what was made from it. Connect is idle."""
     bad = []
@@ -220,7 +231,8 @@ def compare():
 
     def differing():
         return ([(t, h, "flows", raw, roll) for t in f.ROLLUPS for h, raw, roll in f.rollup_diff(t, 6)]
-                + list(f.sketch_diff("1")))
+                + list(f.sketch_diff("1"))
+                + [(t, "all", "buckets, flows, bytes, packets on %s" % d[0], d[1:], "differ") for t in f.ROLLUPS for d in buckets_differ(t)])
     first = differing()
     if first:  # a part still on its way to the replica is there 30 s later
         time.sleep(30)
@@ -285,7 +297,7 @@ def main():
                                                           os.path.join(f.LOG_DIR, "fsync%s.overlaps" % FSYNC))
             report["handovers"] = h = insert_overlaps.with_backlog(
                 report["overlaps"]["handovers"]["each"], [b for b, _ in begins], lags.stop() if lags else [], RATE / f.PARTITIONS)
-            report["met_by_kind"] = so_far(t0 - 10)
+            report.update(met_by_kind=so_far(t0 - 10), begins=begins)
             if not report["overlaps"]["met"]:
                 bad.append("no two INSERTs with one token met in time: 0 wrong rollups would say nothing")
             if h["with_backlog"] < MIN_HANDOVERS:
