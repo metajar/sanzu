@@ -561,11 +561,12 @@ class Dataset:
         realistic, rising with the offset order so each partition crosses the day boundary once, with a
         +-2 s collector-skew jitter (interleaving) around it; alternate (midnight-alt): the day changes on
         every record of a partition, the worst case for claims (one claim = one day partition). dated: rising, a
-        quarter 40 to 30 minutes before the hour, a quarter 25 to 15 minutes before it, half around the boundary."""
+        quarter 40 to 30 minutes before the hour, a quarter 15 to 5 minutes before it (replay_offsets.sh starts 10 minutes
+        before: rows that are still in raw are read again), half around the boundary."""
         if self.dated:
             q = self.n // 4
             if i < 2 * q:
-                return self.hour - (2400 if i < q else 1500) + i % q * 600 // q
+                return self.hour - (2400 if i < q else 900) + i % q * 600 // q
             return self.boundary - 120 + (i - 2 * q) * 240 // (self.n - 2 * q)
         if self.midnight and not self.alternate:
             return self.boundary - 100 + i * 200 // self.n + (i * 7919 % 5) - 2  # inside self.window
@@ -1749,7 +1750,8 @@ def fault_rebalance(ds, info, meter, leave=None):
     info["stored_at_fault"] = wait_part_stored(ds)
     name, url = start_clone(meter, "join")
     wait_clone_consuming(url)
-    info["window"] = {"second_connect_fetched": clone_metric(url, "input_received", "flows_raw")}
+    info["window"] = {"second_connect_fetched": clone_metric(url, "input_received", "flows_raw"),
+                      "second_connect_ip": container_ip(name)}
     still_inserting(ds, info, "at_the_join")
     if leave:
         wait("not 30% stored before the leave", lambda: ds.stored() >= ds.n * 0.3, 120, every=0.5)
@@ -2498,8 +2500,10 @@ def reset_by_hand(ds, hour, where, lag_from, note, bad):
     test puts everything back: the hour is deleted again by the caller, the lagging partition set back here."""
     at = ds.boundary - 60
     raise_generation("insert_faults delete-and-replay: control, reset by hand", 0)
-    kafka_tool("kafka-consumer-groups.sh --bootstrap-server kafka:9092 --group sanzu-connect --topic flows-raw "
-               "--reset-offsets --to-datetime %s --execute" % time.strftime("%Y-%m-%dT%H:%M:%S.000", time.gmtime(at)))
+    said = kafka_tool("kafka-consumer-groups.sh --bootstrap-server kafka:9092 --group sanzu-connect --topic flows-raw "
+                      "--reset-offsets --to-datetime %s --execute 2>&1" % time.strftime("%Y-%m-%dT%H:%M:%S.000", time.gmtime(at)))
+    if "Error" in said:  # the tool ends with 0 all the same
+        raise Fail("delete-and-replay: the reset by hand failed: %s" % said.strip()[-400:])
     moved = committed_offsets().get(LAGGING, 0)
     start_connect()
     wait_lag_low(1)
@@ -2520,9 +2524,9 @@ def reset_by_hand(ds, hour, where, lag_from, note, bad):
             len(lost), {k: len(v) for k, v in want.items()}))
     if moved <= lag_from:
         bad.append("delete-and-replay: the reset by hand did not move the lagging partition forward (%d to %d)" % (lag_from, moved))
-    if not found[1]:
-        bad.append("delete-and-replay: the provenance audit finds nothing wrong after a reset by hand that lost %d records"
-                   % len(lost))
+    if found[0]["unexplained"] != len(lost):
+        bad.append("delete-and-replay: after a reset by hand that lost %d records the provenance audit names %s as "
+                   "unexplained" % (len(lost), found[0]["unexplained"]))
     stop_connect()
     set_group_offsets({LAGGING: lag_from})
 
@@ -2588,6 +2592,11 @@ def fault_delete_and_replay(ds, info):
         if wrong:
             raise Fail("delete-and-replay: the group is not where the script says, {partition: (target, committed)}: %s" % wrong)
         note["targets"] = {p: x["target"] for p, x in plan.items()}
+        # the script starts some minutes before the hour: these are in raw and must not be stored twice
+        note["read_again_although_stored"] = sum(ds.time_of(i) < hour and not ds.lags(i) and o >= note["targets"].get(p, o + 1)
+                                                 for i, (p, o) in ds.offset.items())
+        if not note["read_again_although_stored"]:
+            bad.append("delete-and-replay: no record before the hour is read again: the script's margin was not tested")
         since, started = utc_now(), server_time()
         if started > usable - 600:
             raise Fail("delete-and-replay: only %d s left until usable_from: the hold cannot be shown" % (usable - started))
@@ -3218,10 +3227,12 @@ def hit_line(fault, ds, info, note):
                 left(w.get("stored_before_the_delay")))
     if fault in REBALANCE_FAULTS:
         when = "before_the_leave" if "stored_before_the_leave" in w else "at_the_join"
-        # None: the logs could not be read; then what the second Connect fetched has to do
-        met = ((note.get("overlaps") or {}).get("handovers") or {}).get("n")
+        # INSERTs of the second Connect, by its address (a change of process alone proves nothing: start_backlog restarts
+        # the first one). None: the logs could not be read; then what the second one fetched has to do
+        by, ip = (note.get("overlaps") or {}).get("inserts_by_address"), w.get("second_connect_ip")
+        met = None if by is None or not ip else sum(n for a, n in by.items() if a.endswith(":" + ip) or a == ip)
         return (unstored(w.get("stored_" + when)) and get("second_connect_fetched") > 0 and met != 0,
-                "%s %s, second Connect fetched %d, %s changes of the Connect that writes a partition" % (
+                "%s %s, second Connect fetched %d and sent %s INSERTs" % (
                     left(w.get("stored_" + when)), when.replace("_", " "), get("second_connect_fetched"),
                     "an unknown number of" if met is None else met))
     if fault in ("replica-down-wait", "replica-down-timeout"):

@@ -145,6 +145,7 @@ def classify(queries, parts, since=0, until=float("inf"), several=None):
            "sink_tokens_under_other_ids": sum(not i["process"] and bool(SINK_TOKEN.match(i["token"])) for i in inserts.values()), "handovers": handovers(sent),
            "rows_from": {k: sum(i["rows_from"] == k for i in sent) for k in ("part_log", "read_rows", "unknown")},
            "rows_sources_differ": sum(i["sources_differ"] for i in sent),
+           "inserts_by_address": {a: sum(i["address"] == a for i in sent) for a in sorted({i["address"] for i in sent})},
            "sent_again_by_the_same_process": 0, "two_processes": 0, "different_rows": 0, "split": 0,
            "equal_rows_split": 0, "same_process_split": 0, "rollup_without_a_part": 0, "created_twice": 0,
            "not_decidable": 0, "split_flows": {}, "split_tokens": [], "other_tokens": []}

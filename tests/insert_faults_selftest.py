@@ -136,12 +136,13 @@ for fault, window, note, want in (
         ("rebalance-join", {"stored_at_the_join": 500, "second_connect_fetched": 0}, {}, False),
         ("rebalance-join", {"stored_at_the_join": 500, "second_connect_fetched": 5}, {}, True),
         ("rebalance-join", {"stored_at_the_join": 500, "second_connect_fetched": 5}, {"overlaps": {"error": "x"}}, True),
-        ("rebalance-join", {"stored_at_the_join": 500, "second_connect_fetched": 5}, {"overlaps": {"handovers": {"n": 0}}}, False),
+        ("rebalance-join", {"stored_at_the_join": 500, "second_connect_fetched": 5, "second_connect_ip": "10.0.0.9"},
+         {"overlaps": {"inserts_by_address": {"::ffff:10.0.0.4": 7, "::ffff:110.0.0.9": 1}}}, False),
         # unstored at the join, all stored before the leave
         ("rebalance-leave-kill", {"stored_at_the_join": 500, "stored_before_the_leave": 1000, "second_connect_fetched": 5},
-         {"overlaps": {"handovers": {"n": 9}}}, False),
-        ("rebalance-leave-graceful", {"stored_at_the_join": 100, "stored_before_the_leave": 400, "second_connect_fetched": 5},
-         {"overlaps": {"handovers": {"n": 9}}}, True),
+         {}, False),
+        ("rebalance-leave-graceful", {"stored_at_the_join": 100, "stored_before_the_leave": 400, "second_connect_fetched": 5,
+          "second_connect_ip": "10.0.0.9"}, {"overlaps": {"inserts_by_address": {"::ffff:10.0.0.4": 7, "::ffff:10.0.0.9": 1}}}, True),
         ("group-reset", {"connect_own_rows_total": {"already_stored": 999}}, {}, False)):
     got = f.hit_line(fault, ds1, {"window": window, "stored_at_fault": 600}, note)
     check(got[0] is want, "hit_line %s: %r" % (fault, got))
@@ -248,6 +249,8 @@ def after(reset):
 
 
 target = {p: min(committed[p], first_at(p, (HOUR0 - 600) * 1000)) for p in log_of}
+check(any(ds2.time_of(i) < HOUR0 and not ds2.lags(i) for p, l in log_of.items() for i in l[target[p]:]),
+      "delete-and-replay: the margin reads rows again that raw still holds")
 check(not after(target), "delete-and-replay: the script's reset reads everything again")
 check(all(first_at(p, (HOUR0 - 600) * 1000) > 0 for p in log_of), "no partition starts at the wanted time (exit 4)")
 hand = {p: first_at(p, (ds2.boundary - 60) * 1000) for p in log_of}
