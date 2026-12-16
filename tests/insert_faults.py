@@ -3592,6 +3592,30 @@ def judge_exactly_once(fault, ds, part, note, info):
     return bad
 
 
+def keeper_reading(last=False):
+    """Keeper's counters (loadtest/keeper.py, which does not raise), or None where that file is not there yet."""
+    try:
+        import keeper
+    except ImportError:
+        return None
+    return keeper.read(COMPOSE + ["exec", "-T"], REPLICAS, last=last)
+
+
+def keeper_load(before):
+    """What Keeper did since `before`, as figures; a reading that fails never fails a fault."""
+    if before is None:
+        return None
+    try:
+        import keeper
+        d = keeper.between(before, keeper_reading(last=True))
+        for line in keeper.text(d).splitlines():
+            log("Keeper: " + line)
+        return {k: d.get(k) for k in ("operations", "parts_end", "mem", "errors")}
+    except Exception as e:
+        log("Keeper's load could not be read: %s" % e)
+        return {"error": str(e)[:300]}
+
+
 def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, attempt=1, last=True):
     """Run one attempt of a fault and judge it. Returns (the new reconciliation baseline, or None to stop the run;
     why the attempt missed, or None). A miss is a problem only on the last attempt; a violation always is."""
@@ -3644,6 +3668,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
     info = {"fault": fault}
     if MODE == "exactly-once":
         info["duplicates_before"] = duplicate_positions()
+    info["load_before"], keeper_before = host_load(), keeper_reading()
     sink_before = meter.begin_fault()
     dlq_before = sum(end_offsets("flows-dlq").values())
     log_since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -3708,6 +3733,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
                 except Exception as e:
                     info["overlaps"] = {"error": str(e)[:300]}
                     log("%s: overlaps: could not be counted: %s" % (fault, e))
+            info["keeper"] = keeper_load(keeper_before)
             if "after_drain" in info:  # before after_fault, which would rebuild a wrong rollup
                 info["violations"] += info["after_drain"]()
         info["claim_waiting"] = claim_waiting_warnings(log_since)
@@ -3784,6 +3810,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         bad += ["%s: %s on %s differs from raw" % (fault, r["table"], r["replica"])
                 for r in part if r.get("equals_raw") is False]
     note["seconds"] = round(time.time() - t0)
+    note["host_load"] = {"before": info["load_before"], "after": host_load()}
+    note["keeper"] = info.get("keeper")
     if "drain_seconds" in info:
         note["drain_seconds"] = info["drain_seconds"]
     if since_ch_crash is not None:
