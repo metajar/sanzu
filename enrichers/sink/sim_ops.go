@@ -495,7 +495,7 @@ func (f *fakeCH) dupPowerLossUnitReuse(id identity) bool {
 	for _, k := range ks {
 		lost := f.truth.diskLostTok[k]
 		switch f.truth.reuseRule[k] {
-		case "replica_silent_or_just_back", "query_log_lost_everywhere", "query_log_crash", failedRowGone:
+		case "replica_silent_or_just_back", "query_log_lost_everywhere", "query_log_crash": // the log was lost or its server silent
 			lostReused = lostReused || lost
 		}
 	}

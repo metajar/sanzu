@@ -1462,6 +1462,19 @@ func TestPowerLossUnitReusedDuplicateIsStrict(t *testing.T) {
 		{"no row of the reused unit lost with the disk", func(f *fakeCH) { delete(f.truth.diskLostTok, bkey{0, day, tok(2)}) }, false, 3},
 		{"the reuse was excused by evidence, not by a lost log", func(f *fakeCH) { f.truth.reuseRule[bkey{0, day, tok(2)}] = "" }, false, 3},
 		{"the same unit number twice", func(f *fakeCH) {}, false, 2},
+		{"the unit lost one of two rows, it still shows the other", func(f *fakeCH) {
+			k := bkey{0, day, tok(2)}
+			f.truth.diskLostTok = nil
+			f.parts = append(f.parts, &fpart{id: 9, shard: 0, day: day, token: tok(2), inKeeper: true, rows: []frow{{0, 31, 102, ""}}})
+			f.markDiskLostUnits([]bkey{k})
+		}, false, 3},
+		{"every part of the unit gone with the disk, marked", func(f *fakeCH) {
+			f.truth.diskLostTok = nil
+			f.parts = f.parts[1:]
+			f.markDiskLostUnits([]bkey{{0, day, tok(2)}})
+			f.parts = append([]*fpart{{id: 1, shard: 0, day: day, token: tok(2), inKeeper: true, rows: []frow{{0, 40, 101, ""}}}}, f.parts...)
+		}, true, 3},
+		{"the reuse was excused by failedRowGone: the log answered", func(f *fakeCH) { f.truth.reuseRule[bkey{0, day, tok(2)}] = failedRowGone }, false, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeR(newVClock(), 1, 1, 1, faultCfg{rollups: 1})

@@ -94,6 +94,7 @@ func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
 		crashed[rep] = true
 	}
 	var kept []*fpart
+	var lostToks []bkey // tokens of which this loss took a raw part's only copy
 	for _, p := range f.parts {
 		if !p.inKeeper || len(p.rows) == 0 {
 			kept = append(kept, p)
@@ -181,10 +182,7 @@ func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
 			if j == 0 {
 				f.disk.onlyCopy++
 				f.diskOnlyCopyLog(p)
-				if f.truth.diskLostTok == nil {
-					f.truth.diskLostTok = map[bkey]bool{}
-				}
-				f.truth.diskLostTok[k] = true // this token's raw part lost its only copy
+				lostToks = append(lostToks, k)
 				for _, row := range p.rows {
 					id := identity{row.p, row.o, row.t}
 					gone[id] = true
@@ -205,6 +203,7 @@ func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
 		}
 	}
 	f.parts = kept
+	f.markDiskLostUnits(lostToks)
 	// the crashed replicas' query_log rows of the last seconds
 	for _, rep := range reps {
 		f.logs.queries = filterQueries(f.logs.queries, func(q queryRow) bool {
@@ -377,4 +376,22 @@ func (f *fakeCH) rebuiltHour(hour int64) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.truth.rebuilt[hour]
+}
+
+// markDiskLostUnits: of the tokens that lost a raw part's only copy just now, those of which NO raw part is left: every
+// raw row the unit had then is gone with the disk. A unit that still shows a row does not count (the sink can see that
+// its number is used). Caller holds f.mu.
+func (f *fakeCH) markDiskLostUnits(toks []bkey) {
+next:
+	for _, k := range toks {
+		for _, p := range f.parts {
+			if p.inKeeper && p.shard == k.shard && p.day == k.day && p.token == k.token && len(p.rows) > 0 {
+				continue next
+			}
+		}
+		if f.truth.diskLostTok == nil {
+			f.truth.diskLostTok = map[bkey]bool{}
+		}
+		f.truth.diskLostTok[k] = true
+	}
 }
