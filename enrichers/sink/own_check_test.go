@@ -240,3 +240,30 @@ func TestOwnCheckFalseAlarms(t *testing.T) {
 		}
 	})
 }
+
+// The rollup holds another INSERT's rows, and the log row that says so is lost. The heal takes the part for missing,
+// its re-send is dropped and looks like a repair. The check of that re-send finds the part's creator unknown.
+func TestOwnCheckAfterAHealThatWasDropped(t *testing.T) {
+	e := newOwnEnv(t)
+	blk := testBlock(0, 1, 0, 20, t0)
+	r := InsertRequest{Token: ceToken(0), Unit: 1, Day: ceDay}
+	for i := range blk.Rows {
+		r.Rows = append(r.Rows, &blk.Rows[i])
+	}
+	r.QueryID = QueryID{Process: "cc", Seq: 1, Weights: []int{1}, Rows: rowSetOf(r.Rows)}.String()
+	e.inGap(func() { e.other(t, 15) })
+	if err := e.f.Insert(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	e.f.logs.mvParts = nil
+	e.write(t, 1, 0, 20)
+	if e.f.rollup[0][identity{0, 20, t0}] != 0 || e.m.healCount(HealOK) != 1 {
+		t.Fatalf("rollup has row 20 %d times, healed %d; want a rollup that stays short and a heal", e.f.rollup[0][identity{0, 20, t0}], e.m.healCount(HealOK))
+	}
+	e.after(time.Minute)
+	e.want(t, "after the first read", 0, 0, 1)
+	for range 10 {
+		e.after(time.Minute)
+	}
+	e.want(t, "after 11 min", 0, 1, 0)
+}
