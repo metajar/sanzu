@@ -242,7 +242,7 @@
   TRUNCATE TABLE sanzu.flows_5m_local ON CLUSTER '&lt;cluster&gt;' SYNC;
   TRUNCATE TABLE sanzu.flows_1h_local ON CLUSTER '&lt;cluster&gt;' SYNC;
   RESTORE TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER '&lt;cluster&gt;'
-    FROM S3(sanzu_backup, '&lt;yyyymmddThhmmssZ&gt;/')"</code></pre>
+    FROM S3(sanzu_backup, '&lt;yyyymmddThhmmssZ&gt;/') SETTINGS allow_different_table_def=1"</code></pre>
 <p><code>&lt;cluster&gt;</code> is <code>clickhouse.cluster</code> (default <code>sanzu</code>) and <code>&lt;chi&gt;</code> is the ClickHouseInstallation name (<code>clickhouse.name</code>, by default the release name).</p>
 <p>Replication fills the other replicas, and the rows show in <code>sanzu.flows_5m</code> and <code>sanzu.flows_1h</code> straight away. All commands, also for the rebuild and the check, are in <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a> under Backups. <code>tests/k8s/restore-drill.sh</code> runs this order as a drill; it passed on the k3s lab with a backup a few minutes old (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-restore-drill.md">results</a>).</p>
 <p>To check a backup without touching <code>sanzu.*</code>, restore into a scratch database whose tables have their own Keeper path, with <code>allow_different_table_def=1</code>; <code>RESTORE ... AS</code> another name alone is expected to fail with <code>REPLICA_ALREADY_EXISTS</code>. The tested recipe is in <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a> under Backups.</p>

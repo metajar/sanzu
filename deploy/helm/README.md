@@ -633,8 +633,9 @@ If the damaged hours are all younger than 15 days, raw still has them: [rebuild 
      TRUNCATE TABLE sanzu.flows_5m_local ON CLUSTER '<cluster>' SYNC;
      TRUNCATE TABLE sanzu.flows_1h_local ON CLUSTER '<cluster>' SYNC;
      RESTORE TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER '<cluster>'
-       FROM S3(sanzu_backup, '<yyyymmddThhmmssZ>/')"
+       FROM S3(sanzu_backup, '<yyyymmddThhmmssZ>/') SETTINGS allow_different_table_def=1"
    ```
+   The setting lets a backup from before an upgrade in: 0.2.0 added columns to both tables, and they stay empty in the restored rows. Without it such a `RESTORE` fails after the tables are already empty.
    Replication fills the other replicas.
 5. **Rebuild the newer hours from raw**, for `flows_5m` and for `flows_1h`, with the [rebuild block](../../docs/rollups.md#rebuild-a-rollup-from-raw). It deletes the range before it inserts, so nothing counts twice.
    - From the start of the hour in which the backup began, to the end of the current hour. If Connect was behind when the backup ran, start at the oldest hour it was still writing.

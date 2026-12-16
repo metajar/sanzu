@@ -371,7 +371,7 @@ class Drill:
             f"1. kubectl create job --from=cronjob/{self.a.backup_cronjob}, wait up to {self.a.backup_timeout}s, take the backup id from its log",
             "2. record flows_5m / flows_1h / raw counts per bucket on every replica",
             f"3. kubectl scale deploy/{self.a.connect_deploy} --replicas=0; TRUNCATE TABLE sanzu.flows_5m_local, flows_1h_local ON CLUSTER '{getattr(self, 'cluster', '?')}' SYNC; "
-            "RESTORE TABLE ... FROM S3(sanzu_backup, '<backup id>/')",
+            "RESTORE TABLE ... FROM S3(sanzu_backup, '<backup id>/') SETTINGS allow_different_table_def=1",
             "4. rebuild whole hours (hour of the backup .. hour of now) of flows_5m and flows_1h from raw: docs/rollups.md rebuild block, "
             "on one replica per shard after SYSTEM SYNC REPLICA sanzu.flows_local",
             f"4b. {RAISE_SCRIPT} --helm --namespace {self.cl.ns} --release {self.a.release} --reason 'rollup restore drill' "
@@ -426,7 +426,7 @@ class Drill:
         sql = (f"TRUNCATE TABLE sanzu.flows_5m_local ON CLUSTER '{self.cluster}' SYNC;\n"
                f"TRUNCATE TABLE sanzu.flows_1h_local ON CLUSTER '{self.cluster}' SYNC;\n"
                f"RESTORE TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER '{self.cluster}' "
-               f"FROM S3(sanzu_backup, '{backup_id}/')")
+               f"FROM S3(sanzu_backup, '{backup_id}/') SETTINGS allow_different_table_def=1")
         t_trunc = now()
         out = self.admin(self.replicas()[(0, 0)], sql)
         log(f"   TRUNCATE + RESTORE done in {now() - t_trunc:.0f}s: {out.strip()[:300]}")

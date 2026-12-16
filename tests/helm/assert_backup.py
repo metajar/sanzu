@@ -31,6 +31,10 @@ for what, text in (("README Backups", readme[readme.index("## Backups (PRD S10)"
                    ("templates/clickhouse/backup.yaml", tpl)):
     t.ok("allow_different_table_def" in text, f"{what}: scratch restore must document allow_different_table_def=1")
     t.ok("scratch" in text, f"{what}: scratch-database restore not documented")
+# A backup from before an upgrade has another table definition. Without the setting RESTORE refuses it, after the TRUNCATEs.
+for f in ("deploy/helm/README.md", "pubhtml/architecture/kubernetes.html", "tests/k8s/restore_drill.py"):
+    stmts = re.findall(r"RESTORE TABLE sanzu\.flows_5m_local.*?FROM S3\(sanzu_backup, [^)]*\)([^\n]*)", lib.repo_file(f).decode(), re.S)
+    t.ok(stmts and all("SETTINGS allow_different_table_def=1" in x for x in stmts), f"{f}: a RESTORE without allow_different_table_def=1")
 t.ok("DROP DATABASE scratch_restore ON CLUSTER" in readme and "SYNC" in readme[readme.index("DROP DATABASE scratch_restore"):][:90],
      "README Backups: scratch cleanup (DROP DATABASE ... ON CLUSTER ... SYNC) not documented")
 t.done()
