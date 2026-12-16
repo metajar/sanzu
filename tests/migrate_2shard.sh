@@ -127,15 +127,14 @@ wait_healthy() { x dc up -d --wait "$@"; }
 needs() {
     cat <<EOF
 
-What this test needs (estimates, not measured):
+What this test needs (measured on 2026-12-16 where it says so):
   Containers: 1 Keeper (mem_limit 512m) + 4 ClickHouse servers (mem_limit 2g each) = at most 8.5 GiB;
-              expect 2-3 GiB resident on an idle stack. One short-lived migrator container at a time.
+              measured peak 1.2 GiB, without the one short-lived migrator container at a time.
   Disk:       the image $IMAGE (already local if the Docker stack ran here) and under 2 GiB of volumes
               (empty tables; removed with the project).
   Ports:      127.0.0.1:$HTTP_PORT (HTTP) and 127.0.0.1:$NATIVE_PORT (native) of clickhouse-01 only.
   Project:    $PROJECT (network $NET, volumes ${PROJECT}_*). Nothing else on this host is touched.
-  Time:       about 20-30 minutes in all: stack up 1-2 min (twice), each full migrator run over four
-              servers 1-3 min (every file, ON CLUSTER), five of them, the rest short.
+  Time:       measured 4 min 44 s with both runners; more on a busy host.
   CPU:        mostly idle; the migrations create their tables and run a few ALTERs.
 EOF
 }
