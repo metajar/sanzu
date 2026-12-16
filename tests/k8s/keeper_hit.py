@@ -494,13 +494,6 @@ def judge_verify(rc, out):
             "why": f"{len(short)} difference(s), every rollup below raw: rebuild needed"}
 
 
-def allowed_from(stderr):
-    """The time replay_offsets.sh --caught-up (at 6325894) names at exit 0: "... is allowed from <time> (<tz>), 60 minutes
-    from now ...". "" if the text is not there."""
-    m = re.search(r"allowed from (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \(([^)]*)\)", stderr)
-    return f"{m.group(1)} {m.group(2)}" if m else ""
-
-
 REBUILD_BUCKET = {"flows_1m": "toStartOfMinute", "flows_5m": "toStartOfFiveMinute", "flows_1h": "toStartOfHour"}
 
 
@@ -525,13 +518,15 @@ def rebuild_sql(doc, table):
     return m.group(1).replace(base, f"{table}_local").replace(fn, f"{buckets[table]}(").rstrip()
 
 
-def rebuild_text(judge, frm, to, ns, release, not_before="", doc=""):
+def rebuild_text(judge, frm, to, ns, release, doc=""):
     """What to run for the hours and tables that are short. Nothing is run here."""
     per = {}
     for hour, _replica, table, _exp, _vals in judge["short"]:
         per.setdefault(table, set()).add(hour)
     lines = ["REBUILD NEEDED (not run by this script): rebuild from raw, docs/rollups.md#rebuild-a-rollup-from-raw, "
-             "deploy/helm/README.md \"Real restore\" step 9" + (f", not before {not_before}" if not_before else "") + ":"]
+             "deploy/helm/README.md \"Real restore\" step 9. Every rebuild needs Connect stopped and the generation raised:",
+             f"  1. kubectl -n {ns} scale deploy/{release}-connect --replicas=0, and wait until no INSERT by sanzu_ingest runs",
+             "  2. rebuild:"]
     for t in sorted(per):
         lines.append(f"  table {t}: hours {', '.join(sorted(per[t]))}")
         sql = rebuild_sql(doc, t)
@@ -548,7 +543,9 @@ def rebuild_text(judge, frm, to, ns, release, not_before="", doc=""):
         if t in SKETCH_BUCKET:
             lines.append("    then, on every replica: SYSTEM REFRESH VIEW sanzu.distinct_reconcile_mv, and check that the newest "
                          "rows no longer differ")
-    lines.append(f"  then: clickhouse/verify_rollups.sh --helm --namespace {ns} --release {release} --from '{frm}' --to '{to}'")
+    lines.append(f"  3. clickhouse/raise_generation.sh --helm --namespace {ns} --release {release} --reason 'rollup rebuild'; only after "
+                 "exit 0 scale Connect back")
+    lines.append(f"  4. clickhouse/verify_rollups.sh --helm --namespace {ns} --release {release} --from '{frm}' --to '{to}'")
     return lines
 
 
@@ -610,7 +607,6 @@ def stop_hours_step(stop_ts, oldest_ts, now, sleep, script, add, log, ns, releas
         log(f"   --caught-up: not yet ({err.strip()[-120:]})")
         sleep(60)
     add("hours around the stop: replay_offsets.sh --caught-up gives 0", True, f"{frm} .. {to}")
-    not_before = allowed_from(err) or "the time replay_offsets.sh --caught-up printed"
     rc, out, err = script("verify_rollups.sh", ["--from", frm, "--to", to])
     j = judge_verify(rc, out)
     for r in j["short"] + j["high"]:
@@ -619,7 +615,7 @@ def stop_hours_step(stop_ts, oldest_ts, now, sleep, script, add, log, ns, releas
         add("hours around the stop: verify_rollups.sh gives 0", True, f"{frm} .. {to}")
     elif j["status"] == "rebuild":
         log("  " + j["why"])
-        for l in rebuild_text(j, frm, to, ns, release, not_before, doc):
+        for l in rebuild_text(j, frm, to, ns, release, doc):
             log("  " + l)
     else:
         add("hours around the stop: verify_rollups.sh gives 0 (or only shortfalls)", False, j["why"] + f" {err.strip()[-200:]}")

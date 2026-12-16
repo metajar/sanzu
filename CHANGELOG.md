@@ -42,7 +42,7 @@ meanwhile (48 h by default). Two changes are one-way. Upgrading from 0.1.1: foll
 - A partition waits instead of risking a duplicate, without a timeout. Kafka's retention is then your deadline (Known limitations).
 - A row older than the raw retention minus 2 days goes to the DLQ with the reason `expired`. The chart refuses a longer Kafka retention.
 - A row with a field that the table lacks is held until the migration is applied; before, it was stored without the value.
-- After you delete raw or rollup rows by hand, restore a backup, lose a replica's data or change the number of shards, run
+- After you delete raw or rollup rows by hand, rebuild a rollup, restore a backup, lose a replica's data or change the number of shards, run
   `clickhouse/raise_generation.sh` with Connect stopped ([runbook](docs/operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)).
 - goflow2 queues at most 1,500 packets per listener and counts what it drops (`goflow2.queueSize`); before, it grew until it was killed.
 - goflow2 waits for a Kafka broker to come back (`acks=all`, up to about 3 minutes) and takes up to 90 s to stop.
@@ -177,7 +177,8 @@ New, with defaults: `clickhouse.coldStorage.*`, `clickhouse.antiAffinity`, `clic
 - **Changing the number of shards needs Connect stopped and a raise** ([steps](docs/operations-runbook.md#changing-the-shard-layout)). Replicas can be added at any time.
 - **A rollup can differ from raw** after a write fails inside ClickHouse, or when two Connect instances write one partition at once, for example in a
   rebalance. Connect repairs it or counts it where it can; `SanzuRollupMismatch` reports it about 30
-  minutes after the hour. Run the provenance audit, then rebuild the hour from raw ([docs/rollups.md](docs/rollups.md#rebuild-a-rollup-from-raw)).
+  minutes after the hour. Run the provenance audit, then rebuild the hour from raw: Connect stopped, and the generation raised before it
+  starts again ([docs/rollups.md](docs/rollups.md#rebuild-a-rollup-from-raw)).
 - An interrupted DLQ replay can leave a rollup short by a row, and is not counted ([check](docs/dlq-replay.md)).
 - **At-least-once mode still stores rows twice after a crash of Connect**, in raw and rollups alike.
 - The provenance audit does not see what never reached Kafka, nor the edges of its time window.

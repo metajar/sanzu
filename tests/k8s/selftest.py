@@ -597,7 +597,7 @@ class FakeBackend:
         self.rec("stop_script", name, tuple(args))
         if name == "replay_offsets.sh":
             rc = self.stop_caught_seq.pop(0) if self.stop_caught_seq else 0
-            return rc, "", "not yet" if rc else ALLOWED
+            return rc, "", "not yet" if rc else PAST
         return self.stop_verify_rc, self.stop_verify_out, ""
     def retention_hours(self): return self.retention
     def cluster_state(self): return dict(self.state)
@@ -1257,8 +1257,7 @@ def r_only_the_hold_of_the_raise_is_excused(env):
 
 
 
-ALLOWED = ("replay_offsets: PAST: every partition has passed.\nreplay_offsets: A rebuild of rollups for these hours while Connect "
-           "runs is allowed from 2026-12-16 11:40:00 (UTC), 60 minutes from now, if no DLQ replay is started before it is done.")
+PAST = "replay_offsets: PAST: every partition has passed."
 VHDR = "hour\treplica\ttable\texporter\traw_minus_table_1\traw_minus_table_2\traw_minus_table_3\n"
 SHORT = VHDR + "2026-12-16 10:00\t0-0\tflows_1m\t192.168.1.219\t3\t300\t4\n2026-12-16 10:00\t0-0\tflows_distinct_5m\t192.168.1.219\t2\t1\t0\n"
 DOUBLE = VHDR + "2026-12-16 10:00\t0-0\tflows_5m\t192.168.1.219\t-3\t-300\t-4\n"
@@ -1291,8 +1290,10 @@ def stop_verify_is_judged_by_sign(env):
     for rc in (2, 4, 5):
         eq(kh.judge_verify(rc, "")["status"], "fail", f"exit {rc}: not checked")
     eq(kh.judge_verify(1, "garbage")["status"], "fail")
-    txt = "\n".join(kh.rebuild_text(j, "2026-12-16 09:00", "2026-12-16 11:00", "sanzu", "sanzu", "11:40"))
+    txt = "\n".join(kh.rebuild_text(j, "2026-12-16 09:00", "2026-12-16 11:00", "sanzu", "rel"))
     ok("flows_1m" in txt and "flows_distinct_5m" in txt and "2026-12-16 10:00" in txt and "verify_rollups.sh" in txt, txt)
+    at = [txt.find(x) for x in ("scale deploy/rel-connect --replicas=0", "table flows_1m", "raise_generation.sh", "verify_rollups.sh")]
+    ok(-1 not in at and at == sorted(at), f"stop Connect, rebuild, raise, check, in this order: {at}")
 
 
 def run_stop_step(kh, t_stop, now0, verify_rc=0, verify_out="", caught=(0,), behind=None):
@@ -1444,11 +1445,9 @@ def d_stop_hours_share_the_wait_with_to(env):
 @test
 def stop_rebuild_prints_the_documented_statements(env):
     kh = env.kh
-    eq(kh.allowed_from(ALLOWED), "2026-12-16 11:40:00 UTC")
-    eq(kh.allowed_from("something else"), "")
     doc = open(os.path.join(os.path.dirname(os.path.dirname(HERE)), "docs", "rollups.md")).read()
     j = kh.judge_verify(1, SHORT)
-    txt = "\n".join(kh.rebuild_text(j, "a", "b", "ns", "r", "", doc))
+    txt = "\n".join(kh.rebuild_text(j, "a", "b", "ns", "r", doc))
     ok("INSERT INTO sanzu.flows_1m_local" in txt and "--param_from='2026-12-16 10:00:00' --param_to='2026-12-16 11:00:00'" in txt, txt[:600])
     sql = kh.rebuild_sql(doc, "flows_1h")
     ok("flows_1h_local" in sql and "toStartOfHour(" in sql and "flows_1m_local" not in sql, sql[:300])
@@ -1460,7 +1459,7 @@ def stop_rebuild_of_the_sketch_tables(env):
     rows = VHDR + "".join(f"2026-12-16 10:00\t0-0\t{t}\t192.168.1.219\t2\t1\t0\n" for t in ("flows_distinct_5m", "flows_distinct_1h"))
     j = kh.judge_verify(1, rows)
     rollups, both = ROLLUP_BLOCK, BOTH_BLOCKS
-    txt = "\n".join(kh.rebuild_text(j, "a", "b", "ns", "r", "", both))
+    txt = "\n".join(kh.rebuild_text(j, "a", "b", "ns", "r", both))
     ok("no rebuild block" not in txt, txt)
     ok("INSERT INTO sanzu.flows_distinct_5m_local" in txt and "INSERT INTO sanzu.flows_distinct_1h_local" in txt, txt)
     hour = kh.rebuild_sql(both, "flows_distinct_1h")
@@ -1468,7 +1467,7 @@ def stop_rebuild_of_the_sketch_tables(env):
     ok("toStartOfFiveMinutes(" in kh.rebuild_sql(both, "flows_distinct_5m"), "the 5m table as written")
     ok("distinct_reconcile_mv" in txt, "the refresh the document asks for")
     ok("flows_distinct" not in kh.rebuild_sql(both, "flows_1h"), "the rollups still come from their own block")
-    txt = "\n".join(kh.rebuild_text(j, "a", "b", "ns", "r", "", rollups))     # no sketch block in the document
+    txt = "\n".join(kh.rebuild_text(j, "a", "b", "ns", "r", rollups))     # no sketch block in the document
     ok("no rebuild block for flows_distinct_5m" in txt and "no rebuild block for flows_distinct_1h" in txt, txt)
     ok("INSERT INTO" not in txt and "distinct_reconcile_mv" not in txt, txt)
 

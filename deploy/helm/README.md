@@ -660,7 +660,7 @@ If the damaged hours are all younger than 15 days, raw still has them: [rebuild 
      clickhouse/replay_offsets.sh --helm --namespace <ns> --release <release> --caught-up \
        --from '<the hour before the stop, YYYY-MM-DD HH:00>' --to '<the hour after the stop, YYYY-MM-DD HH:00>'
      ```
-   - Then run `clickhouse/verify_rollups.sh --helm --namespace <ns> --release <release>` with the same `--from` and `--to`. If Connect was behind when you stopped it, begin both at the oldest hour it was still writing. Exit 0: done. Exit 1: [rebuild from raw](../../docs/rollups.md#rebuild-a-rollup-from-raw) the hours and tables it names, not before the time that the first command printed, and run it again.
+   - Then run `clickhouse/verify_rollups.sh --helm --namespace <ns> --release <release>` with the same `--from` and `--to`. If Connect was behind when you stopped it, begin both at the oldest hour it was still writing. Exit 0: done. Exit 1: [rebuild from raw](../../docs/rollups.md#rebuild-a-rollup-from-raw) the hours and tables it names, with Connect at 0: stop it as in step 3, rebuild, raise the generation (step 7), start Connect (step 8), and run this check again. No rebuild while Connect runs.
 
 `flows_1m` (7 days), the distinct-address sketches and raw are not in the backup, and this does not touch them.
 

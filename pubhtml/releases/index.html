@@ -188,7 +188,7 @@
 <h3 id="v020-known-limitations">Known limitations</h3>
 <ul>
   <li>At-least-once mode still double counts after a crash.</li>
-  <li>A rollup can differ from raw after a write fails inside ClickHouse, or when two Connect instances write one partition at once. The reconciliation reports it; a rebuild from raw fixes it.</li>
+  <li>A rollup can differ from raw after a write fails inside ClickHouse, or when two Connect instances write one partition at once. The reconciliation reports it; a rebuild from raw fixes it, with Connect stopped and the generation raised before it starts again.</li>
   <li>The provenance audit sees nothing before Kafka, so a clean audit does not prove that nothing was lost.</li>
   <li>MetalLB layer 2: deleting the collector pod behind the VIP loses 0.30&ndash;0.45&nbsp;s of flows (3 runs), and in 1 of 5 failovers a test generator that restarted with a new source port was blackholed until it paused. BGP, Cilium, a DaemonSet behind MetalLB, a node failure and throughput through the VIP are untested.</li>
   <li>The sizing figures are still 0.1.1's and describe the at-least-once pipeline.</li>
