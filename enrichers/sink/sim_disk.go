@@ -277,6 +277,14 @@ func (f *fakeCH) ack(proc int, rows []Row) {
 			f.truth.acked[id] = map[int]time.Time{}
 		}
 		f.truth.acked[id][proc] = now
+		if f.truth.ackOrd == nil {
+			f.truth.ackOrd = map[identity]map[int]int{}
+		}
+		if f.truth.ackOrd[id] == nil {
+			f.truth.ackOrd[id] = map[int]int{}
+		}
+		f.truth.order++
+		f.truth.ackOrd[id][proc] = f.truth.order
 	}
 }
 
