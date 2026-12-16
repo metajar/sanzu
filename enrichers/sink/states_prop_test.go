@@ -260,7 +260,8 @@ type statesSim struct {
 	server   inflight
 	lateRNG  *rand.Rand // lateSender
 	lateTok  map[string]bool
-	ghostRNG *rand.Rand // ghostTwin
+	ghostRNG *rand.Rand             // ghostTwin
+	goneAt   map[identity]time.Time // when the operator deleted a row of s.gone
 	loops    sync.WaitGroup
 	draining atomic.Bool // the last event is over: every shard takes INSERTs
 	ended    chan struct{}
@@ -512,9 +513,7 @@ func (s *statesSim) poll(p *proc, part int32, gen int, pos int64) {
 			s.fake.ack(p.w.id, blk.Rows)
 			s.fake.delivered(blk.Rows, readAt)
 			s.mu.Lock()
-			for _, r := range blk.Rows {
-				delete(s.gone, identity{r.Partition, r.Offset, r.Time})
-			}
+			s.ackedRows(blk.Rows, readAt)
 			for _, f := range res.Failures {
 				s.failed[identity{part, blk.Rows[f.Index].Offset, 0}] = true
 			}
