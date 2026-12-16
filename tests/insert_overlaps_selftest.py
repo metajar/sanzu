@@ -76,7 +76,7 @@ def met(b_start, first=p(A, 10.05, 21, early) + p(A, 10.9, 21, late)):
     return [m[2:] for m in o.classify([q(A, 10, 21, ms=1000), q(B, b_start, 16)], first)["met"]]
 
 
-check((met(10.5), met(10.01), met(10.95), met(30)), ([[402.0, True]], [[892.0, False]], [], []), "met")
+check((met(10.5), met(10.01), met(10.95), met(30)), ([[402.0, True, True]], [[892.0, False, True]], [], []), "met")
 cut = p(A, 10.05, 21, early) + p(A, 20, 21, early + late[:1], error=o.DEDUPLICATED) + p(A, 20, 21, late[1:])
 r = o.classify([q(A, 10, 21)], cut)
 check((r["rollup_without_a_part"], r["maker_not_logged"], r["wrong"], o.starved([q(A, 10, 21)], cut)), (0, 0, {}, []), "one INSERT: nothing")

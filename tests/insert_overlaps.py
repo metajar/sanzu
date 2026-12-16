@@ -161,12 +161,12 @@ def with_backlog(each, changes, lags, least, fresh=20):
 def meetings(used):
     """Pairs of INSERTs of two processes with one token (used: in the order they reached the server) that met: the second
     arrived before the first had written its last rollup part (or ended, if it wrote none). Only these can split. Each:
-    [arrival of the second, ms it came before that moment, did raw's part exist by then]."""
+    [arrival of the second, ms it came before that moment, did raw's part exist by then, were both on the same server]."""
     out = []
     for n, a in enumerate(used):
         at = {t: x for m in (a["made"], a["dropped"]) for t, x in m.items()}
         last = max([at[t] for t in ROLLUPS if t in at], default=a["start"] + a["ms"] / 1e3)
-        out += [[round(b["start"], 3), round(1000 * (last - b["start"]), 1), at.get(RAW, float("inf")) <= b["start"]]
+        out += [[round(b["start"], 3), round(1000 * (last - b["start"]), 1), at.get(RAW, float("inf")) <= b["start"], a["host"] == b["host"]]
                 for b in used[n + 1:] if b["process"] != a["process"] and b["start"] < last]
     return out
 
@@ -310,8 +310,8 @@ def text(o):
                o["not_decidable"], o["equal_rows_split"], o["same_process_split"], o["sent_again_by_the_same_process"],
                o["rollup_without_a_part"], o["maker_not_logged"], o["created_twice"])]
     out.append("INSERTs of two processes with one token that met (the second arrived before the first one's last rollup part): "
-               "%d, in %d of them raw's part was already there%s" % (
-                   len(o["met"]), sum(m[3] for m in o["met"]), "" if o["met"] else ": THE CASE WAS NOT TESTED"))
+               "%d (%d on the same server), in %d of them raw's part was already there (%d on the same server)%s" % (
+                   len(o["met"]), sum(m[4] for m in o["met"]), sum(m[3] for m in o["met"]), sum(m[3] and m[4] for m in o["met"]), "" if o["met"] else ": THE CASE WAS NOT TESTED"))
     out.append("wrong rollups among the tokens with several INSERTs: %s (by row counts: equal counts with other rows show "
                "only in a comparison of bytes and packets)" % ("; ".join("%s %s" % (t, ", ".join("%s %d" % kv for kv in n.items() if kv[1]))
                                     for t, n in sorted(o["wrong"].items())) or "0"))
