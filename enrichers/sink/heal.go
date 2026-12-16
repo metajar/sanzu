@@ -393,7 +393,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 			s.healCount(ci, HealWindowShort, "the INSERT is "+age.Round(time.Second).String()+" old: its deduplication record may expire before the re-send ends", o)
 			continue
 		}
-		if why := s.spanShort(ctx, ci.shard); why != "" {
+		if why := s.spanShort(ctx, ci.shard, s.cfg.Now().Sub(o.At)); why != "" {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}

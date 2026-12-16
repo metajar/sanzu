@@ -152,8 +152,10 @@ func (s *Sink) refreshSpans(ctx context.Context, shard int) {
 }
 
 // spanShort is checked before an identical re-send on the shard: a non-empty reason when some table's
-// count window may evict the record the re-send relies on before the re-send is done.
-func (s *Sink) spanShort(ctx context.Context, shard int) string {
+// count window may evict the record the re-send relies on before the re-send is done. age: how old the record is
+// already. A retry of an INSERT that this process has just sent passes 0: spanMargin holds its whole reach. A heal's
+// record can be 10 minutes old and more, and has to last for the re-send's identical_retry_timeout on top.
+func (s *Sink) spanShort(ctx context.Context, shard int, age time.Duration) string {
 	sb, ok := s.be.(SpanBackend)
 	if !ok {
 		return ""
@@ -167,7 +169,8 @@ func (s *Sink) spanShort(ctx context.Context, shard int) string {
 			return fmt.Sprintf("reading the deduplication record counters (Keeper) failed and no estimate of the last %s exists: %v", spanStale, err)
 		}
 	}
-	m := s.spanMargin()
+	// without windowCleanupMax for the age: a heal that only this would push over the window is still sent
+	m := max(s.spanMargin(), age+s.cfg.IdenticalRetryTimeout+clockSkew)
 	// A burst that is over by now leaves a low rate but a young count edge: when count eviction may have run
 	// (a table near its count window), the edge itself decides. Below that no record was evicted by count: a
 	// record evicted by count leaves at least the window's number of newer records, all still held (younger).

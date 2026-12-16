@@ -577,7 +577,7 @@ func (s *Sink) sendIdentical(ctx context.Context, ci claimInfo, req InsertReques
 			b = s.cfg.BackoffMax
 		}
 		// the retry relies on every table still holding the first attempt's record (span.go)
-		if why := s.spanShort(ctx, ci.shard); why != "" {
+		if why := s.spanShort(ctx, ci.shard, 0); why != "" {
 			if ctx.Err() != nil {
 				return 0, ctx.Err()
 			}
