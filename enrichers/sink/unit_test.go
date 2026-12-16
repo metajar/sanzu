@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -622,6 +623,13 @@ func (c *logCapture) Handle(_ context.Context, r slog.Record) error {
 	c.recs = append(c.recs, b.String())
 	c.mu.Unlock()
 	return nil
+}
+
+// lines: what was logged so far. A goroutine of the sink may still log, also after Close.
+func (c *logCapture) lines() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.recs)
 }
 func (c *logCapture) WithAttrs([]slog.Attr) slog.Handler { return c }
 func (c *logCapture) WithGroup(string) slog.Handler      { return c }
