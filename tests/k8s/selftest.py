@@ -11,6 +11,7 @@ all tests pass and every mutant is caught; 1 otherwise.
 import os
 import sys
 import tempfile
+import time
 import types
 import traceback
 
@@ -681,12 +682,26 @@ def drill_args(rd, *extra):
     return a
 
 
+def fake_clock(start, limit=2000):
+    """(now, sleep): sleep moves the clock, nothing really waits. More than `limit` sleeps means a wait that never ends:
+    the test fails instead of spinning and filling the memory with log lines."""
+    t, n = [start], [0]
+
+    def sleep(s):
+        n[0] += 1
+        if n[0] > limit:
+            raise AssertionError("a wait does not end (too many sleeps)")
+        t[0] += s
+    return (lambda: t[0]), sleep
+
+
 def make_drill(env, fake=None, real=True):
     rd = env.mod("replay_drill")
     fake = fake or FakeBackend()
     a = drill_args(rd, *(["--yes-delete-raw"] if real else []))
     lines = []
-    d = rd.Drill(a, fake, lines.append, now=lambda: NOW, sleep=lambda s: None)
+    now_, sleep_ = fake_clock(NOW)
+    d = rd.Drill(a, fake, lines.append, now=now_, sleep=sleep_)
     d.log_lines = lines
     return rd, d, fake, a
 
@@ -907,7 +922,7 @@ def d_caught_up_waits_for_30_minutes_after_to(env):
     slept = []
     d.now = lambda: t[0]
     d.sleep = lambda s: (slept.append(s), t.__setitem__(0, t[0] + s))
-    f.minoff = f.minoff
+    a.no_stop_hours = True     # only the wait for --to is left
     eq(d.execute(), 0)
     ok(sum(slept) >= 1200, f"waited {sum(slept)} s")
     ok(t[0] >= rd.parse_hour("2026-12-16 10:00") + 1800, "--caught-up was run after the 30 minutes")
@@ -1270,12 +1285,19 @@ def run_stop_step(kh, t_stop, now0, verify_rc=0, verify_out="", caught=(0,), beh
     logs = []
 
     def script(name, args):
+        if len(calls) > 200:
+            raise AssertionError("--caught-up is asked for without end")
         calls.append((name, clock[0]))
         if name == "replay_offsets.sh":
             rc = caught[min(len([c for c in calls if c[0] == name]) - 1, len(caught) - 1)]
             return rc, "", "not yet" if rc else "after 11:40"
         return verify_rc, verify_out, ""
-    st = kh.stop_hours_step(t_stop, behind, lambda: clock[0], lambda s_: (slept.append(s_), clock.__setitem__(0, clock[0] + s_)),
+    def nap(s_):
+        if len(slept) > 2000:
+            raise AssertionError("a wait does not end (too many sleeps)")
+        slept.append(s_)
+        clock[0] += s_
+    st = kh.stop_hours_step(t_stop, behind, lambda: clock[0], nap,
                             script, lambda n, o, d: checks.append((n, o, d)), logs.append, "sanzu", "sanzu")
     return st, calls, checks, logs, slept, clock
 
@@ -1388,11 +1410,18 @@ def d_stop_hours_share_the_wait_with_to(env):
     slept = []
     d.now = lambda: t[0]
     d.sleep = lambda s_: (slept.append(s_), t.__setitem__(0, t[0] + s_))
+    asked = []
+    real = f.replay_offsets
+
+    def watch(mode, frm, to):
+        if mode == "caught_up":
+            asked.append(t[0])
+        return real(mode, frm, to)
+    f.replay_offsets = watch
     eq(d.execute(), 0)
-    first_caught = f.names().index("caught_up")
-    ok(t[0] >= rd.keeper_hit.stop_due(d.stop_ts), "the later of the two")
-    ok(sum(slept) >= 4800, f"one wait up to 11:30, not two: {sum(slept)}")
-    ok(sum(slept) < 7200, f"not two waits one after the other: {sum(slept)}")
+    ok(asked and asked[0] >= rd.keeper_hit.stop_due(d.stop_ts),
+       "one wait, for the later of the two: --caught-up of --to is not asked before the hour of the stop + 30 minutes")
+    ok(4800 <= sum(slept) < 7200, f"waited up to 11:30 once: {sum(slept)}")
 
 
 @test
@@ -1435,6 +1464,7 @@ def r_stop_hours_step_in_the_restore_drill(env):
 @test
 def r_real_drill_refuses_without_the_script(env):
     rdl, d, calls = restore_drill_obj(env)
+    d.a.no_stop_hours = True     # only the raise script is asked for here
     ok(rdl.refusal(d.a, "/nonexistent/raise_generation.sh"), "the real drill must refuse")
     d.a.dry_run = True
     eq(rdl.refusal(d.a, "/nonexistent/raise_generation.sh"), None, "the dry run goes on")
