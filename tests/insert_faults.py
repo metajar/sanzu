@@ -1029,9 +1029,22 @@ def detached_reason(k):
 UNKNOWN_STATUS = "Unknown status of part"
 
 
-def insert_of(parts, since):
+def rows_of(parts):
+    """{(replica, table, part): (partition, unit index)} of raw parts, from their rows: for a part that no log names."""
+    out = {}
+    for r in {k[0] for k in parts}:
+        names = tuple(k[2] for k in parts if k[0] == r and k[1] == "flows_local")
+        for n, p, u in rows("SELECT _part, any(kafka_partition), max(bitAnd(sanzu_unit, 4294967295)) FROM remote('%s', "
+                            "sanzu.flows_local) WHERE _part IN (%s) GROUP BY _part" % (
+                                r, ", ".join("'%s'" % n for n in names))) if names else ():
+            out[r, "flows_local", n] = (int(p), int(u) - 1)  # the rows carry the token's unit index + 1
+    return out
+
+
+def insert_of(parts, since, cells=None):
     """{(replica, table, part): its INSERT as ClickHouse logged it: query id, token, error code, and whether the server
-    wrote UNKNOWN_STATUS for the part}; and all the lines with UNKNOWN_STATUS since `since`: [replica, time, part, query id]."""
+    wrote UNKNOWN_STATUS for the part; a raw part that no log names is given, by cells = rows_of(), to the first INSERT on its
+    replica for its partition and unit}; and all the lines with UNKNOWN_STATUS since `since`: [replica, time, part, query id]."""
     lines, out, inserts = [], {}, {}
     for r in REPLICAS:
         system_on(r, "SYSTEM FLUSH LOGS")
@@ -1040,21 +1053,40 @@ def insert_of(parts, since):
             "remote('%s', system.text_log) WHERE event_date >= toDate(toDateTime(%d)) AND event_time >= toDateTime(%d) AND "
             "message LIKE '%%%s%%' AND query_id != '' AND logger_name != 'TCPHandler' AND NOT message LIKE '%%text_log%%' "
             "GROUP BY part, query_id ORDER BY 1" % (UNKNOWN_STATUS, r, since, since, UNKNOWN_STATUS))]
-        for qid, init, token, code, ms in rows(
-                "SELECT query_id, initial_query_id, Settings['insert_deduplication_token'], exception_code, query_duration_ms FROM "
+        for qid, init, token, code, ms, at in rows(
+                "SELECT query_id, initial_query_id, Settings['insert_deduplication_token'], exception_code, query_duration_ms, "
+                "toUnixTimestamp64Micro(query_start_time_microseconds) FROM "
                 "remote('%s', system.query_log) WHERE event_time >= toDateTime(%d) AND query_kind = 'Insert' AND type != "
                 "'QueryStart' AND (user = 'sanzu_ingest' OR initial_user = 'sanzu_ingest')" % (r, since)):
-            inserts[qid] = dict(query=init or qid, token=token, code=int(code), ms=int(ms))
+            # by server too: an INSERT whose connection breaks goes to the next server under the same id
+            inserts[r, qid] = dict(query=init or qid, token=token, code=int(code), ms=int(ms), start=int(at) / 1e6)
     for k in parts:
         of = [q for q, in rows("SELECT DISTINCT query_id FROM remote('%s', system.part_log) WHERE event_type = 'NewPart' AND "
                                "database = 'sanzu' AND table = '%s' AND part_name = '%s' AND event_time >= toDateTime(%d) AND "
                                "query_id != ''" % (k + (since,)))]
         said = [q for r, _, part, q in lines if r == k[0] and part == k[2] and (not of or q in of)]
         q = next(iter(of + said), None)
-        i = dict(inserts.get(q) or {"query": q, "token": None, "code": None, "ms": None})
-        i["token"] = i["token"] or (inserts.get(i["query"]) or {}).get("token")
+        i = dict(inserts.get((k[0], q)) or {"query": q, "token": None, "code": None, "ms": None})
+        if q is None and k in (cells or {}):
+            cell = re.compile(r":%d:d\d+:g\d+:u%d:" % cells[k])
+            i = dict(min((x for (r, _), x in inserts.items() if r == k[0] and cell.search(x["token"] or "")),
+                         key=lambda x: x["start"], default=i))
+        i["token"] = i["token"] or next((x["token"] for (_, n), x in inserts.items() if n == i["query"] and x["token"]), None)
         out[k] = dict(i, unknown_status_logged=bool(said))
     return out, lines
+
+
+def lasting(look, times=4, every=10):
+    """The rows (table, hour, raw flows, rollup flows) of rollup_diff that every one of `times` looks shows with the same sign:
+    live traffic is always short for a moment, between the raw part and the rollup parts of one INSERT."""
+    seen = []
+    for n in range(times):
+        if n:
+            time.sleep(every)
+        seen.append({x[:2]: x for x in look()})
+        if not seen[-1]:
+            return []
+    return [x for k, x in sorted(seen[-1].items()) if all(k in s and (s[k][2] > s[k][3]) == (x[2] > x[3]) for s in seen)]
 
 
 def way(i):
@@ -1155,6 +1187,7 @@ def fault_keeper_outage(ds, info, meter):
                 eo_lib.failpoint(system_on, r, "rmt_delay_commit_part", on=False)
         time.sleep(max(0, stopped + KEEPER_OUTAGE_S - time.time()))
         alone = only_on_one_replica(active_parts())
+        cells = rows_of(alone)  # now: ClickHouse takes the parts out seconds after Keeper is back
     finally:
         run(["docker", "start", keeper])
         back = time.time()
@@ -1206,7 +1239,7 @@ def fault_keeper_outage(ds, info, meter):
             bad.append("keeper-outage: a partition is still held 120 s after the drain")
         samples = info["hold_watch"].stop()
         # per part left behind: by which error, how it ended, and what the sink did about its partition
-        inserts, lines = insert_of(unlisted, since)
+        inserts, lines = insert_of(unlisted, since, cells)
         connect_log = waiting_lines(log_since, message="")
         w["unknown_status_lines"] = len(lines)
         for r, at, part, q in lines[:20]:
@@ -1233,9 +1266,9 @@ def fault_keeper_outage(ds, info, meter):
         w["ways"] = dict(collections.Counter(x["way"] for x in kind2))
         # a rollup may be short only where the sink counted it (docs/delivery.md), and by no more
         queries, parts, _ = insert_overlaps.collect(rows, system_on, REPLICAS, since, int(time.time()))
-        starved = {tuple(re.match(r"[^:]+:(\d+):d(\d+):", t).groups()) for t in insert_overlaps.starved(queries, parts)}
+        starved = {tuple(re.match(r"[^:]+:(\d+):d(\d+):", t).groups()) for t in insert_overlaps.starved(queries, parts, time.time() - 60)}
         counted = counted_cells("\n".join(connect_log))
-        short = [(t,) + x for t in ROLLUPS for x in rollup_diff(t, 12)]
+        short = lasting(lambda: [(t,) + tuple(x) for t in ROLLUPS for x in rollup_diff(t, 12)])
         w["rollups_short"], w["starved_cells"], w["counted_cells"] = short, sorted(starved), {"%s d%s" % c: v for c, v in counted.items()}
         bad += ["keeper-outage: " + x for x in uncounted_shortfall(short, starved, counted)]
         log("keeper-outage: rollups against raw %s; cells whose INSERT left a rollup without a part %s; counted by the sink %s" % (

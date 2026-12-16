@@ -71,6 +71,7 @@ check((got, r["not_decidable"]), ((1, 0, 0), 1), "log lost")
 got, r = nested([q(B, 20, 16)], p(A, 10.05, 21) + p(B, 20.05, 16, error=389))
 check(r["raw_parts_of_unlogged_queries"], 1, "a raw part whose query is not logged")
 check(o.starved([q(A, 10, 21)], p(A, 10.05, 21, early)), [TOKEN], "starved")
+check(o.starved([q(A, 10, 21)], p(A, 10.05, 21, early), before=9), [], "starved: may still be writing")
 check(o.starved([q(A, 10, 21), q(B, 20, 21)], p(A, 10.05, 21, early) + p(B, 20, 21, late)), [], "starved: the other INSERT filled it")
 def met(b_start, first=p(A, 10.05, 21, early) + p(A, 10.9, 21, late)):
     return [m[2:] for m in o.classify([q(A, 10, 21, ms=1000), q(B, b_start, 16)], first)["met"]]

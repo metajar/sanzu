@@ -115,11 +115,13 @@ def merge(queries, parts):
     return inserts, unknown
 
 
-def starved(queries, parts):
-    """Tokens whose raw part was created while some rollup got no part from any INSERT of the token."""
-    made = {}
-    for i in merge(queries, parts)[0].values():
-        if i["process"]:
+def starved(queries, parts, before=float("inf")):
+    """Tokens whose raw part was created while some rollup got no part from any INSERT of the token. A token with an INSERT
+    that started after `before` is left out: it may still be writing."""
+    made, inserts = {}, [i for i in merge(queries, parts)[0].values() if i["process"]]
+    running = {i["token"] for i in inserts if i["start"] > before}
+    for i in inserts:
+        if i["token"] not in running:
             # dropped as a duplicate: some part of this token is there, see maker_not_logged
             made.setdefault(i["token"], set()).update(i["made"], [t for t in i["dropped"] if t != RAW])
     return sorted(t for t, tables in made.items() if RAW in tables and tables != set(TABLES))

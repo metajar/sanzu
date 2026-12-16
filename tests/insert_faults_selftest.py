@@ -234,6 +234,9 @@ for short, starved, want in (([], {c3}, 0), ([("t", 1, 500, 400)], {c3}, 0), ([(
                              ([("t", 1, 500, 400)], {c3, c4}, 1), ([("t", 1, 500, 400)], set(), 2), ([("t", 1, 400, 500)], {c3}, 1)):
     got = f.uncounted_shortfall(short, starved, cells)
     check(len(got) == want, "uncounted_shortfall %r %r: %r" % (short, starved, got))
+looks = iter([[("t", 1, 50, 40), ("t", 2, 9, 5)], [("t", 2, 9, 5)], [("t", 2, 9, 5), ("t", 1, 60, 50)], [("t", 2, 9, 5)]])
+check(f.lasting(lambda: next(looks), every=0) == [("t", 2, 9, 5)], "lasting: only what every look shows")
+check(f.lasting(lambda: [], every=0) == [], "lasting: nothing")
 check([f.way(dict(code=c, unknown_status_logged=u))[:3] for c, u in ((319, True), (159, False), (None, False), (210, False))]
       == ["319", "159", "the", "ano"], "way")
 
