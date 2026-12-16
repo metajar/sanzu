@@ -648,7 +648,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   ends). In exactly-once mode an identical retry heals it where it completes, and after a hard stop the next owner heals it
   when it can prove the row set; otherwise the sink counts it (`sanzu_sink_rollups_unverified_total`) when it can. Rollups stay
   short only if Connect is down for more than 10 minutes after a hard stop during an unknown INSERT, or the heal cannot prove
-  the row set (counted). Triage: run the provenance audit first; 0 duplicate pairs and
+  the row set (counted), or a DLQ replay was interrupted after ClickHouse stored the row and before the rollups got it (the replay neither heals nor
+  counts: only `SanzuRollupMismatch`, for hours up to 48 to 49 hours back, and `clickhouse/verify_rollups.sh` show it; [delivery.md](docs/delivery.md#residuals)). Triage: run the provenance audit first; 0 duplicate pairs and
   nothing missing means raw is right, rebuild all three rollups from raw (docs/rollups.md). It can be one rollup, two
   or all three.
 - The provenance audit sees nothing before Kafka (UDP loss, flows the collector's producer dropped), nor at a
