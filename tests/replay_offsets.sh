@@ -36,7 +36,11 @@ case "$*" in
   ps*service=clickhouse-0[12]*) case "$*" in *project=right*) echo c0ffee ;; esac ;;
   ps*service=kafka*) echo "${KAFKA-k4fka}" ;;
   ps*service=connect*) printf '%b' "${CONNECT:-}" ;;
-  ps*network=right_default*) printf 'right-kafka-1 apache/kafka:4\n%b' "${NETWORK:-}" ;;
+  # as Docker lists it: the stack's own Connect is on the network too, with Compose's labels
+  ps*network=right_default*) printf 'right-kafka-1 apache/kafka:4 1/False\n%b' "${NETWORK:-}"
+      [ -z "${CONNECT:-}" ] || printf 'right-connect-1 sanzu-connect:0.2.0 1/False\n' ;;
+  *"get kafkatopics.kafka.strimzi.io flows-raw "*) [ -z "${NORET:-}" ] || exit 1; printf '{"min.insync.replicas":2,"retention.ms":%s%s}' "${RETMS:-172800000}" "${RETBYTES:+,\"retention.bytes\":$RETBYTES}" ;;
+  *"get kafkas.kafka.strimzi.io kc "*) printf '{"num.partitions":1}' ;;
   *spec.replicas*) printf %s "${REPLICAS:-0}" ;;
   *containers*env*) printf 'KAFKA_BROKERS=%s\nKAFKA_SASL_USER=rel-connect-user\nKAFKA_TOPIC_RAW=flows-raw\nKAFKA_CONSUMER_GROUP=sanzu-connect\n' "${BROKERS-kc-kafka-bootstrap.ns.svc:9093}" ;;
   *"get deployment"*) echo deployment.apps/rel-connect ;;
@@ -95,8 +99,15 @@ case "$*" in
      echo "sanzu-connect   other-topic       0          5   9     4   -  -  -" ;;
 esac
 SH2
+    cat >"$tmp/kbin/kafka-configs.sh" <<'SH2'
+#!/bin/sh
+[ -z "${NORET:-}" ] || { echo "Error while executing config command"; exit 1; }
+echo "All configs for topic flows-raw are:"
+echo "  retention.bytes=${RETBYTES:--1} sensitive=false synonyms={DEFAULT_CONFIG:log.retention.bytes=-1}"
+echo "  retention.ms=${RETMS:-172800000} sensitive=false synonyms={DYNAMIC_TOPIC_CONFIG:retention.ms=172800000}"
+SH2
     chmod +x "$tmp/bin/docker" "$tmp/bin/kubectl" "$tmp/kbin/"*
-    unset COMPOSE_PROJECT_NAME DOWN KDOWN FIRST SAME END NOW OPEN KAFKA CONNECT NETWORK REPLICAS BROKERS SASL GETFAIL SKIP MISSING GROUPFAIL NOGROUP STATE MEMBERS LOSTRESET 2>/dev/null || true
+    unset COMPOSE_PROJECT_NAME DOWN KDOWN FIRST SAME END NOW OPEN KAFKA CONNECT NETWORK REPLICAS BROKERS SASL GETFAIL SKIP MISSING GROUPFAIL NOGROUP STATE MEMBERS LOSTRESET NORET RETMS RETBYTES 2>/dev/null || true
     PATH="$tmp/bin:$PATH" LOG="$tmp/log" K="" KBIN="$tmp/kbin"; export PATH LOG K KBIN
     tab=$(printf '\t') nk=0
     H=1800000000 F="2027-01-15 08:00" T="2027-01-15 09:00"   # the hour, as the double of ClickHouse has it
@@ -110,7 +121,8 @@ SH2
     run() { # run WANT_STATUS WHAT VAR=VALUE args...: stdout in $out, stderr in $tmp/err
         _want=$1; _what=$2; _v=$3; shift 3; : >"$LOG"; cp "$K/com" "$tmp/before"; _rc=0
         # shellcheck disable=SC2163  # NAME=VALUE
-        export "$_v"; out=$("$REPLAY" "$@" 2>"$tmp/err") || _rc=$?; unset "${_v%%=*}"
+        export "$_v"; case $_v in NOW=*\ RETMS=*) NOW=${_v%% *}; NOW=${NOW#NOW=} RETMS=${_v##*=}; export NOW RETMS ;; esac
+        out=$("$REPLAY" "$@" 2>"$tmp/err") || _rc=$?; unset "${_v%%=*}"; case $_v in NOW=*) unset RETMS ;; esac
         [ "$_rc" = "$_want" ] || fail "$_what: exit status $_rc, want $_want: $(cat "$tmp/err") $out"
         ! grep -q -- '--to-datetime' "$LOG" || fail "$_what: --to-datetime"
         case " $* " in *" --apply "*) ;; *) ! grep -q reset-offsets "$LOG" || fail "$_what: a reset without --apply" ;; esac
@@ -169,10 +181,20 @@ SH2
         # retention: what was never read is gone; the oldest record left is already of the hour; everything is gone
         for w in "never read|5 50 10:-9000 30:10|10" "the oldest is of the hour|50 50 30:10|30" "emptied|50 50|50"; do
             world; _n=${w%%|*}; _a=${w#*|}; part 8 ${_a%|*}
-            run 4 "retention, $_n ($m)" X=1 $m --from "$F" --apply; says "partition 8: "; says "--accept-deleted"
-            run 0 "accepted, $_n ($m)" X=1 $m --from "$F" --apply --accept-deleted; says "WARN"
+            # now is 5 h after the hour: a retention of 5 h may have deleted records of it, so may a limit in bytes
+            for v in RETMS=18000000 RETBYTES=1000000 NORET=1; do
+                run 4 "retention, $_n, $v ($m)" $v $m --from "$F" --apply; says "partition 8: "; says "--accept-deleted"
+            done
+            run 0 "accepted, $_n ($m)" NORET=1 $m --from "$F" --apply --accept-deleted; says "WARN"
             grep -qx "8 ${w##*|}" "$K/com" || fail "$_what: partition 8 is at $(grep '^8 ' "$K/com"), want ${w##*|}"
         done
+        # never read and deleted is a loss at any age; a quiet partition is none while the hour is younger than 48 h
+        world; part 8 5 50 10:-9000 30:10; run 4 "never read, 48 h kept ($m)" X=1 $m --from "$F"
+        for w in "50 50 30:10|30" "50 50|50"; do for v in X=1 RETMS=-1 RETMS=999999999999; do
+            world; part 8 ${w%|*}; run 0 "quiet partition, $v ($m)" $v $m --from "$F" --apply
+            grep -qx "8 ${w#*|}" "$K/com" || fail "$_what: partition 8 is at $(grep '^8 ' "$K/com")"
+        done; done
+        run 4 "longer than 48 h ago, retention raised ($m)" "NOW=1800172800 RETMS=345600000" $m --from "$F"
         world; part 8 0 0; run 0 "empty, offset 0 committed ($m)" X=1 $m --from "$F" --apply; row "8 0 0 0 0 0"
 
         # --caught-up: the hour from H to H + 3600, and 30 minutes. 0 past; 1 never had a record; 2 one needed record

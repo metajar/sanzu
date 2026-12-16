@@ -46,7 +46,8 @@
 #   1  --caught-up only: not yet
 #   2  usage, or a needed tool is missing
 #   3  Connect, a DLQ replay or another member of the group is running
-#   4  a record that is needed is no longer in Kafka, or Kafka cannot show that it still has all of them
+#   4  a record that is needed is no longer in Kafka, or Kafka cannot show that it still has all of them. Not for a
+#      partition that is merely quiet, as long as --from is younger than the topic's retention (at most 48 h)
 #   5  could not check: a partition cannot be read, the group does not exist, no access
 #   6  the reset was sent, but the offsets read back are not the ones asked for: do NOT start Connect; run it again
 set -eu
@@ -214,14 +215,26 @@ nobody() { # exit 3 unless the group has no member
     [ "${_s##* }" = 0 ] || die "$1" "group '$group' still has ${_s##* } member(s), state ${_s% *}. A killed Connect leaves one for about a minute: wait, then run this again. If it stays, something else uses the group. $nothing"
 }
 nobody 3
+# kept=1: the age alone shows that Kafka has deleted no record of the wanted time. Not when the topic has a limit in bytes or
+# its retention cannot be read. At most 48 h are trusted, the shipped retention: a longer one may have been set only
+# after shorter retention had deleted something. 5 minutes for clocks that differ.
+retention
+kept=0
+case $ret_bytes/$ret_ms in
+    -1/-1) ret_s=172800 ;;
+    -1/[0-9]*) ret_s=$(printf '%s\n' "$ret_ms" | awk '{v = int($1 / 1000); printf "%d", (v > 172800 ? 172800 : v)}') ;;
+    *) ret_s=0 ;;
+esac
+[ "$at" -le $((now - ret_s + 300)) ] || kept=1
 # plan P COMMITTED START END TARGET READ_AGAIN, gone P WHY. AT = START with START above 0: the oldest record left is already
-# of the wanted time, so records of that time may have been deleted before it. The same for an emptied partition.
-plan=$(printf '%s\n' "$facts" | awk '$1 == "part" {
+# of the wanted time, so records of that time may have been deleted before it, unless they are too young for that (kept).
+# The same for an emptied partition.
+plan=$(printf '%s\n' "$facts" | awk -v kept="$kept" '$1 == "part" {
     p = $2; c = $3; s = $4 + 0; e = $5 + 0; at = $6 == "-" ? e : $6 + 0
     cur = c == "-" ? s : c + 0
     target = cur < at ? cur : at
     if (c != "-" && cur < s) print "gone", p, "the records from offset " c " up to " $4 " were never read and are deleted"
-    else if (s > 0 && at == s) print "gone", p, (s == e ? "empty, " : "") "everything before offset " $4 " is deleted, and that may include records of the wanted time"
+    else if (!kept && s > 0 && at == s) print "gone", p, (s == e ? "empty, " : "") "everything before offset " $4 " is deleted, and that may include records of the wanted time"
     if (target < s) target = s
     # %.0f: some awks print a number above 2^31 as 2.1e+09
     again = sprintf("%.0f", cur > target ? cur - target : 0); target = sprintf("%.0f", target)

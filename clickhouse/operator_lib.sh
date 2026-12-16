@@ -81,9 +81,11 @@ connect_up() {
 }
 dlq_up() {
     if [ "$mode" = docker ]; then
-        # make dlq-replay runs the Connect image outside Compose, on the stack's network
-        up=$(docker ps --format '{{.Names}} {{.Image}}' --filter "network=${project}_default") || die 5 "docker ps failed. $nothing"
-        up=$(echo "$up" | sed -n 's/ [^ ]*sanzu-connect[^ ]*$//p')
+        # make dlq-replay runs the Connect image outside Compose, on the stack's network. The stack's own Connect is
+        # there too: only Compose sets container-number (and oneoff=True for a "compose run", which counts)
+        up=$(docker ps --format '{{.Names}} {{.Image}} {{.Label "com.docker.compose.container-number"}}/{{.Label "com.docker.compose.oneoff"}}' \
+            --filter "network=${project}_default") || die 5 "docker ps failed. $nothing"
+        up=$(echo "$up" | awk '$2 ~ /sanzu-connect/ && $3 !~ /^[0-9]+\/False$/ {print $1}')
     else
         pods_up dlq-replay
     fi
@@ -128,6 +130,12 @@ export LOG_DIR="$D/log"'
 export KAFKA_HEAP_OPTS=-Xmx64m
 t() { _x=\$1; shift; /opt/kafka/bin/\$_x --bootstrap-server kafka:9092 \"\$@\" </dev/null; }"
         kafka_sh() { printf '%s\n%s\n' "$_pre" "$1" | docker exec -i "$kafka" sh -s; }
+        # retention: $ret_ms and $ret_bytes of the topic; empty when they cannot be read
+        retention() {
+            _r=$(kafka_sh "t kafka-configs.sh --describe --all --entity-type topics --entity-name $topic 2>&1") || _r=""
+            ret_ms=$(printf '%s\n' "$_r" | sed -n 's/^ *retention\.ms=\(-\{0,1\}[0-9]*\) .*/\1/p' | head -n 1)
+            ret_bytes=$(printf '%s\n' "$_r" | sed -n 's/^ *retention\.bytes=\(-\{0,1\}[0-9]*\) .*/\1/p' | head -n 1)
+        }
     else
         _env=$(k get "$dep" -o 'jsonpath={range .spec.template.spec.containers[*].env[*]}{.name}={.value}{"\n"}{end}') || die 5 "kubectl get $dep failed. $nothing"
         env_of() { printf '%s\n' "$_env" | sed -n "s/^$1=//p" | head -n 1; }
@@ -160,6 +168,15 @@ sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule require
 SANZU_EOF
 t() { _x=\$1; shift; /opt/kafka/bin/\$_x --bootstrap-server $_bs --command-config \"\$D/client.properties\" \"\$@\" </dev/null; }"
         kafka_sh() { printf '%s\n%s\n' "$_pre" "$1" | k exec -i "$kafka" -c kafka -- sh -s; }
+        # Connect's Kafka user may not read the topic's configuration: ask the Strimzi resources. A limit in bytes
+        # there, or in the broker's configuration, counts as unknown; -1 (none) is Kafka's default
+        retention() {
+            ret_ms="" ret_bytes=""
+            _r=$(k get kafkatopics.kafka.strimzi.io "$topic" -o 'jsonpath={.spec.config}') || return 0
+            _b=$(k get kafkas.kafka.strimzi.io "$_kc" -o 'jsonpath={.spec.kafka.config}') || return 0
+            ret_ms=$(printf '%s\n' "$_r" | sed -n 's/.*"retention\.ms": *"\{0,1\}\(-\{0,1\}[0-9]*\).*/\1/p')
+            case $_r$_b in *retention.bytes*) ;; *) ret_bytes=-1 ;; esac
+        }
     fi
     case $topic$group in *[!A-Za-z0-9._-]*) die 2 "topic '$topic' or group '$group' is not a Kafka name" ;; esac
 }
