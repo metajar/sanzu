@@ -82,7 +82,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
     Step 2: scale Connect to 0 (a rolling update would mix old and new tokens and can duplicate). Then upgrade.
     A cluster that ran the pre-release exactly-once sink also applies `0215` and `0216` and materializes `prov_units` at a quiet time before it starts Connect
     ([steps](docs/delivery.md#upgrading-a-cluster-that-ran-the-pre-release-exactly-once-sink)). A fresh install needs none of this; an upgrade
-    from 0.1.1 needs no manual materialize.
+    from 0.1.1 needs no manual materialize. Alert routing or silences on the `reason` label of `SanzuSinkPartitionBlocked` must be changed: the label is gone from the alert.
 
 - Fixed: valid records with a protobuf tag padded to 10 bytes (a non-minimal encoding the spec allows) went to `flows-dlq` with
   `hyperpb: ... variable length integer overflow`. `sanzu_protobuf_check` now re-encodes, with the official runtime, every valid
@@ -431,6 +431,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   table on both replicas, text_log free of debug lines) and `tests/helm_kind.sh`.
 ### Changed
 
+- **`SanzuSinkPartitionBlocked` and its critical twin have no `reason` label any more** (exactly-once mode, unreleased): the alert follows the partition, so a hold that changes its reason stays one alert and its times count from the start of the wait; the reason is in the alert's text. **Whoever routes or silences these alerts on the `reason` label must change that.** The metric `sanzu_sink_partition_blocked_seconds{partition,reason}` keeps its label.
+- **The sink's counters exist at 0 from the start** (exactly-once mode, unreleased): the first count of a process raises its alert (`SanzuSinkUnverified` and the other alerts on single events), and a count that is old when a scrape gap ends no longer raises a false alarm.
 - **The `sanzu_error` of an undecodable record** (DLQ stage `decode`) is now the official protobuf runtime's
   text, the same for every such record: `unmarshalling protobuf message: 'sanzu.FlowEnvelope': proto: cannot
   parse invalid wire-format data`, in Connect and Bento. It was the text of Connect's `hyperpb` decoder, which named

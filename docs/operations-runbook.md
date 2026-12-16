@@ -372,7 +372,7 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 
 **Unreleased: exactly-once delivery mode only** (the `sanzu_sink_*` series come from the `sanzu_clickhouse` output).
 
-**Meaning.** The sink holds one partition of `flows-raw` back for more than 2 minutes (warning), or more than 15 minutes (critical), each held for 1 minute (so it fires after about 3 and 16 minutes). The alert follows the partition and has no `reason` label: a hold that changes its reason stays one alert, and its text names the current reason. `sanzu_sink_partition_blocked_seconds{partition, reason}` says how long the current wait has lasted and why. The other partitions continue.
+**Meaning.** The sink holds one partition of `flows-raw` back for more than 2 minutes (warning), or more than 15 minutes (critical), each held for 1 minute (so it fires after about 3 and 16 minutes). The alert follows the partition and has no `reason` label: a hold that changes its reason stays one alert, and its text names the current reason. The times count from the start of the partition's wait, also when the reason changes. `sanzu_sink_partition_blocked_seconds{partition, reason}` says how long the current wait has lasted and why. The other partitions continue.
 
 | `reason` | What the sink waits for |
 |---|---|
@@ -434,16 +434,31 @@ A silent replica does not make a hole by itself: the sink logs a WARN, counts it
 
 - **How long it takes.** The first read after a start goes back to the start of the day minus 24 h, or to the time from which the current generation may be used (`usable_from`) minus 1 minute, whichever is later. **Measured** with a synthetic log (48 h, 40.4 million rows, 117 INSERTs per second in total) on one server with a 4 GB memory limit on a heavily loaded host (load 48 to 53 on 16 CPUs): 1 shard 12.5 s; 2 shards at the same time 15 to 16 s; 4 shards 22 to 32 s; the longest single query took 3.2 s. **Scaled, not measured:** if each shard has 117 INSERTs per second and one server logs them all, 2 shards about 32 s and 4 shards 90 to 130 s. **On real stacks** the hold after a Connect restart lasted 1.0 s at most (1 and 2 shards), but with logs of only a few thousand rows; no real log of the size above was measured. It is a pause after a start; no data is wrong.
 - **The dependency.** The read asks the servers of all shards. A server of another shard that answers but reads its `system.query_log` slowly delays this shard's first claims.
-- **The alert** is `SanzuSinkPartitionBlocked` (its text names `unit_history` while that is the reason): a warning when the gauge passes 120 s, critical when it passes 900 s (each with `for: 1m`). The hold gauge restarts after each slice only while the slices of one read have taken less than 5 minutes in all; after that it counts on, also when every slice succeeds, until the read is finished. So `SanzuSinkPartitionBlocked` (reason `unit_history`) gives its warning about 8 minutes after such a read starts and goes critical about 21 minutes after: 5 minutes plus the rule's threshold (120 s warning, 900 s critical) plus its `for: 1m` (computed from the code and the rule in `prometheus/rules/sanzu-alerts.yaml`, not measured). Once per read the Connect log has a WARN, "sink: reading the INSERT history (system.query_log) takes long; the claims of the shard wait for it", with `reading_for`, `still_to_read` and `slice`. The same holds when a server that was silent answers again and the sink reads what it missed (up to 48 h back); such reads had no gauge before. If the claim is already held for another reason, that reason and its time stay. Only the partition whose claim does the reading shows the gauge; the other partitions of the shard wait for the same read without one.
+- **The alert** is `SanzuSinkPartitionBlocked` (the alert's text names `unit_history` while that is the reason): a warning when the gauge passes 120 s, critical when it passes 900 s (each with `for: 1m`). The hold gauge restarts after each slice only while the slices of one read have taken less than 5 minutes in all; after that it counts on, also when every slice succeeds, until the read is finished. So `SanzuSinkPartitionBlocked` (reason `unit_history`) gives its warning about 8 minutes after such a read starts and goes critical about 21 minutes after: 5 minutes plus the rule's threshold (120 s warning, 900 s critical) plus its `for: 1m` (computed from the code and the rule in `prometheus/rules/sanzu-alerts.yaml`, not measured). Once per read the Connect log has a WARN, "sink: reading the INSERT history (system.query_log) takes long; the claims of the shard wait for it", with `reading_for`, `still_to_read` and `slice`. The same holds when a server that was silent answers again and the sink reads what it missed (up to 48 h back); such reads had no gauge before. If the claim is already held for another reason, that reason and its time stay. Only the partition whose claim does the reading shows the gauge; the other partitions of the shard wait for the same read without one.
 - **What to do.** Find the slow server: `system.processes` on each server, or the `system.query_log` of `sanzu_ingest` for its queries on `system.query_log`. Then look at that server's disk and at the size of its `system.query_log`.
 
 ## SanzuSinkUnverified
 
-**Unreleased: exactly-once delivery mode only.** Critical, no `for`: `sum by (instance) (increase(sanzu_sink_rollups_unverified_total{job="connect"}[30m])) > 0`. It is about rollups only, and the `kind` label is always `rollups` (from the alert rules).
+**Unreleased: exactly-once delivery mode only.** Critical, no `for`. The expression (from `prometheus/rules/sanzu-alerts.yaml`):
+
+```
+sum by (instance) (
+  increase(sanzu_sink_rollups_unverified_total{job="connect"}[30m]) > 0
+  or
+  (
+    ((sanzu_sink_rollups_unverified_total{job="connect"} unless sanzu_sink_rollups_unverified_total{job="connect"} offset 30m)
+      and on (instance) (up{job="connect"} offset 30m == 1)) + 0
+  )
+  or
+  ((sanzu_sink_rollups_unverified_total{job="connect"} and on (instance) (time() - process_start_time_seconds{job="connect"} < 1800)) + 0)
+) > 0
+```
+
+It also counts the first counts of a fresh process (the counter exists at 0 from the start, and a first count alerts), and it clears 30 minutes after the count, or 30 minutes after the process started if it was counted before the first scrape. An old count seen again after a scrape gap does not fire it. It is about rollups only, and the `kind` label is always `rollups` (from the alert rules).
 
 **Meaning.** An INSERT stored rows in raw but the sink could not repeat it identically until ClickHouse acknowledged it within `sink.identicalRetryTimeout` (10 min by default), so a rollup (`flows_1m`, `flows_5m`, `flows_1h`) may be short of rows that raw holds (`sanzu_sink_rollups_unverified_total`).
 
-**Impact on accuracy.** Raw is right and a rollup may understate. It is not silent: this alert is the sink saying so.
+**Impact on accuracy.** Raw is right and a rollup may understate. It is not silent for the cases the sink counts: this alert is the sink saying so. It is still silent for residual (i) in [delivery.md](delivery.md) (no process that took over asks for the claim within 10 minutes after a hard stop), where the sink neither heals nor counts; `SanzuRollupMismatch` is the only signal there.
 
 **Check.** `SanzuRollupMismatch` reports it within about 30 minutes; see its entry below.
 
