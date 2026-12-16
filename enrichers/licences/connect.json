@@ -9,10 +9,10 @@
     {"module": "github.com/hashicorp/go-uuid", "licence": "MPL-2.0", "reason": "unmodified; its source is named in the index"},
     {"module": "github.com/hashicorp/golang-lru/v2", "licence": "MPL-2.0", "reason": "unmodified; its source is named in the index"},
     {"module": "github.com/hashicorp/golang-lru/arc/v2", "licence": "MPL-2.0", "reason": "unmodified; its source is named in the index"},
-    {"module": "github.com/apache/arrow/go/arrow", "licence": "composite", "reason": "LICENSE.txt is Apache-2.0 followed by the terms of the third-party code Arrow includes"},
+    {"module": "github.com/apache/arrow/go/arrow", "licence": "composite", "sha256": "b9bb118a7b522be9463470835c0a50451255b4e8dd350465c366a1656128f622", "reason": "LICENSE.txt is Apache-2.0 followed by the terms of the third-party code Arrow includes"},
     {"module": "github.com/apache/arrow/go/arrow", "licence": "BSL-1.0", "reason": "named in that composite file, for third-party code Arrow includes"},
     {"module": "github.com/apache/arrow/go/arrow", "licence": "CC", "reason": "named in that composite file, for benchmark data Arrow includes"},
-    {"module": "github.com/apache/thrift", "licence": "composite", "reason": "LICENSE is Apache-2.0 followed by the terms of the third-party files Thrift includes"},
+    {"module": "github.com/apache/thrift", "licence": "composite", "sha256": "c866aafb79e8d5885eabb9d44a0105c8fcca35d26c5088025b131a908458a8af", "reason": "LICENSE is Apache-2.0 followed by the terms of the third-party files Thrift includes"},
     {"module": "github.com/redpanda-data/connect/v4", "licence": "LicenseRef-Redpanda-Community-License", "reason": "one package, internal/serviceaccount (see license-check.sh). Its replacement keeps the import path, so this never turns stale by itself: the replacement task removes this entry, the note and the copy of rcl.md together"}
   ],
   "extra": [

@@ -9,6 +9,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"debug/buildinfo"
 	"encoding/json"
 	"errors"
@@ -30,7 +31,8 @@ import (
 var allowed = []string{"Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MIT"}
 
 // composite, as the licence of an exception, accepts a file that holds terms
-// the tool does not know beside the ones it does.
+// the tool does not know beside the ones it does: the one file, by its sha256,
+// that was read for the entry.
 const composite = "composite"
 
 const (
@@ -45,7 +47,7 @@ type Config struct {
 	// Sanzu's own modules: listed, not examined.
 	Own []string `json:"own"`
 	// A licence accepted for one module, with why.
-	Exceptions []struct{ Module, Licence, Reason string } `json:"exceptions"`
+	Exceptions []struct{ Module, Licence, Reason, SHA256 string } `json:"exceptions"`
 	// Files a module keeps elsewhere. Classify: it states the module's licence;
 	// else it is only copied.
 	Extra []struct {
@@ -321,8 +323,12 @@ func (c *collector) module(m *linked) (row, error) {
 		found, unknown := recognise(string(b))
 		// COPYRIGHT may hold names only; a licence file must say something known.
 		if len(found) == 0 && grantName.MatchString(filepath.Base(f)) || unknown {
-			if c.excepted(m.Path, composite) && len(found) > 0 {
+			sum := fmt.Sprintf("%x", sha256.Sum256(b))
+			read, listed := c.composite(m.Path, sum)
+			if read && len(found) > 0 {
 				licences = append(licences, composite)
+			} else if listed && !read {
+				c.errorf("composite-changed", "%s@%s: %s is not the file its composite exception was made for: read it again, then give its sha256 (%s)", m.Path, version, f, sum)
 			} else if !own {
 				c.errorf("unknown-text", "%s@%s: %s holds terms the tool does not recognise (recognised: %v)", m.Path, version, f, found)
 			}
@@ -352,11 +358,30 @@ func (c *collector) module(m *linked) (row, error) {
 func (c *collector) excepted(module, licence string) bool {
 	for _, e := range c.cfg.Exceptions {
 		if e.Module == module && e.Licence == licence {
-			c.used["exception "+module+" "+licence] = true
+			c.used[key(module, licence, e.SHA256)] = true
 			return true
 		}
 	}
 	return false
+}
+
+// composite says whether the module has a composite exception, and whether one
+// was made for the file with this hash.
+func (c *collector) composite(module, sum string) (read, listed bool) {
+	for _, e := range c.cfg.Exceptions {
+		if e.Module != module || e.Licence != composite {
+			continue
+		}
+		listed = true
+		// A changed file is reported as that, not as a stale entry too.
+		c.used[key(module, composite, e.SHA256)] = true
+		read = read || e.SHA256 == sum
+	}
+	return read, listed
+}
+
+func key(module, licence, sum string) string {
+	return strings.TrimSpace("exception " + module + " " + licence + " " + sum)
 }
 
 func (c *collector) stale() {
@@ -369,7 +394,7 @@ func (c *collector) stale() {
 		if e.Reason == "" {
 			c.errorf("no-reason", "exception without a reason: %s %s", e.Module, e.Licence)
 		}
-		check("exception " + e.Module + " " + e.Licence)
+		check(key(e.Module, e.Licence, e.SHA256))
 	}
 	for _, m := range c.cfg.Own {
 		check("own " + m)

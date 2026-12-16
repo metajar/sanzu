@@ -1,8 +1,10 @@
 package main
 
 import (
+	"crypto/sha256"
 	"debug/buildinfo"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -118,6 +120,9 @@ func TestRules(t *testing.T) {
 	exception := func(licence string) string {
 		return `{"exceptions":[{"module":"example.com/dep","licence":"` + licence + `","reason":"r"}]}`
 	}
+	composed := func(file string) string {
+		return fmt.Sprintf(`{"exceptions":[{"module":"example.com/dep","licence":"composite","reason":"r","sha256":"%x"}]}`, sha256.Sum256([]byte(file)))
+	}
 	for name, c := range map[string]struct {
 		files map[string]string
 		cfg   string
@@ -135,9 +140,12 @@ func TestRules(t *testing.T) {
 		"MPL excepted":            {map[string]string{"LICENSE": mpl}, exception("MPL-2.0"), nil},
 		"other licence excepted":  {map[string]string{"LICENSE": mpl}, exception("GPL"), []string{"not-allowed", "stale-entry"}},
 		"stale exception":         {map[string]string{"LICENSE": mit}, exception("MPL-2.0"), []string{"stale-entry"}},
-		"composite":               {map[string]string{"LICENSE": mit + custom}, exception("composite"), nil},
-		"composite, no known one": {map[string]string{"LICENSE": custom}, exception("composite"), []string{"unknown-text"}},
-		"composite, GPL":          {map[string]string{"LICENSE": mit + custom + gpl}, exception("composite"), []string{"not-allowed"}},
+		"composite":               {map[string]string{"LICENSE": mit + custom}, composed(mit + custom), nil},
+		"composite, no known one": {map[string]string{"LICENSE": custom}, composed(custom), []string{"unknown-text"}},
+		"composite, GPL":          {map[string]string{"LICENSE": mit + custom + gpl}, composed(mit + custom + gpl), []string{"not-allowed"}},
+		"composite, new terms":    {map[string]string{"LICENSE": mit + custom + custom}, composed(mit + custom), []string{"composite-changed"}},
+		"composite, no hash":      {map[string]string{"LICENSE": mit + custom}, exception("composite"), []string{"composite-changed"}},
+		"composite, now known":    {map[string]string{"LICENSE": mit}, composed(mit + custom), []string{"stale-entry"}},
 		"no reason":               {map[string]string{"LICENSE": mpl}, `{"exceptions":[{"module":"example.com/dep","licence":"MPL-2.0"}]}`, []string{"no-reason"}},
 		"subdirectory":            {map[string]string{"LICENSE": mit, "sub/LICENSE": gpl}, `{}`, []string{"not-allowed"}},
 		"stale own":               {map[string]string{"LICENSE": mit}, `{"own":["example.com/gone"]}`, []string{"stale-entry"}},
