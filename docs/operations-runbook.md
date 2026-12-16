@@ -607,15 +607,13 @@ sum by (instance) (
 
 **Impact on accuracy.** None while it holds, as for a blocked partition: delayed now, lost at retention (48 h).
 
-**Check.** The Connect log line with `class=config` has ClickHouse's message. Compare `sanzu_ingest`'s grants with `clickhouse/config/server/users.d/sanzu-users.xml`: the sink needs `REMOTE` (shown as `READ ON REMOTE`) and `SELECT` on a few system tables, beyond `INSERT, SELECT ON sanzu.*` ([schema.md](schema.md#exactly-once-delivery-what-it-needs-from-the-schema)). A missing migration after an upgrade also stops the sink: without the column `sanzu_unit` or the projection `prov_units` it refuses to start and names migration 0215; a missing 0204 looks like a missing table or function. It also refuses to start without `SELECT(error)` on `system.part_log` or `SELECT(event_time)` on `system.query_log`: the sink needs `error` on `system.part_log` and `event_time` on `system.query_log`; the chart and compose grant both, a custom user needs them. It also does not start when the profile forbids a setting that every INSERT carries (the error names it), or when a server has no `system.query_log` or `system.part_log` ([the settings and the logs](delivery.md#conditions); code not merged).
+**Check.** The Connect log line with `class=config` has ClickHouse's message. Compare `sanzu_ingest`'s grants with `clickhouse/config/server/users.d/sanzu-users.xml`: the sink needs `REMOTE` (shown as `READ ON REMOTE`) and `SELECT` on a few system tables, beyond `INSERT, SELECT ON sanzu.*` ([schema.md](schema.md#exactly-once-delivery-what-it-needs-from-the-schema)). A missing migration after an upgrade also stops the sink: without the column `sanzu_unit` or the projection `prov_units` it refuses to start and names migration 0215; a missing 0204 looks like a missing table or function. It also refuses to start without `SELECT(error)` on `system.part_log` or `SELECT(event_time)` on `system.query_log`: the sink needs `error` on `system.part_log` and `event_time` on `system.query_log`; the chart and compose grant both, a custom user needs them. It also does not start when the profile forbids a setting that every INSERT carries (the error names it), or when a server has no `system.query_log` or `system.part_log` ([the settings and the logs](delivery.md#conditions)).
 
 **Panels.** *Exactly-once delivery* row.
 
 **Act.** Fix the grant, run the migration, or correct the credentials in the Connect environment (`CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`, the cluster name). The sink resumes by itself.
 
 ### Connect does not start: settings or logs
-
-*Code on am/sink-startup-guards, not merged.*
 
 | Connect's log says | What to do |
 |---|---|
