@@ -55,6 +55,9 @@ func (f *fakeCH) forgetRecord(j int, k bkey) {
 
 // clearDue clears the records whose empty part has gone. Caller holds f.mu.
 func (f *fakeCH) clearDue() {
+	if f.keeperOut() {
+		return
+	}
 	if f.states == nil || len(f.states.clears) == 0 {
 		return
 	}
@@ -108,7 +111,7 @@ func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
 				continue
 			}
 			for j := range lost {
-				if r.Intn(2) == 0 && !(j == 0 && rawSafe) {
+				if r.Intn(2) == 0 && !(j == 0 && (rawSafe || f.rawSafe)) {
 					if lost[j] == nil {
 						lost[j] = map[string]bool{}
 					}
@@ -246,18 +249,22 @@ func laterOf(a, b time.Time) time.Time {
 	return a
 }
 
-// delivered notes that Kafka gave these rows to a process now.
-func (f *fakeCH) delivered(rows []Row) {
+// delivered notes that a block of these rows, which a process read at readAt, was ACKNOWLEDGED (not a mere read: a
+// zombie may read a row, never write it and be killed).
+func (f *fakeCH) delivered(rows []Row, readAt time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	now := f.clock.Now()
 	for _, r := range rows {
-		f.truth.delivered[identity{r.Partition, r.Offset, r.Time}] = now
+		id := identity{r.Partition, r.Offset, r.Time}
+		if readAt.After(f.truth.delivered[id]) {
+			f.truth.delivered[id] = readAt
+		}
 	}
 }
 
 // ack: process proc acknowledged the block of these rows now.
 func (f *fakeCH) ack(proc int, rows []Row) {
+	f.watchProc(proc)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := f.clock.Now()
@@ -312,4 +319,58 @@ func (f *fakeCH) rebuildRollups() {
 	}
 	f.disk.rebuilds++
 	f.note("REBUILD rollups from raw")
+}
+
+// rebuildHour is the operator's rebuild of one hour of every rollup from raw, without a raise and with Connect
+// running: the hour's rows are deleted from the rollups and recomputed from the committed raw parts. Raw, the
+// generation and the deduplication records of the rollups stay (an identical push of an old token is still dropped
+// where its record exists, and pushes where it does not: that is what the hour's 60 minutes of quiet are for).
+func (f *fakeCH) rebuildHour(hour int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for j := range f.rollup {
+		for id := range f.rollup[j] {
+			if id.t/3600 == hour {
+				delete(f.rollup[j], id)
+			}
+		}
+		for id := range f.truth.pushes[j] {
+			if id.t/3600 == hour {
+				delete(f.truth.pushes[j], id)
+			}
+		}
+	}
+	for _, p := range f.parts {
+		if !p.inKeeper {
+			continue
+		}
+		for _, row := range p.rows {
+			if row.t/3600 != hour {
+				continue
+			}
+			id := identity{row.p, row.o, row.t}
+			for j := range f.rollup {
+				f.rollup[j][id]++
+				f.truth.pushes[j][id] = append(f.truth.pushes[j][id], push{token: p.token})
+				if j == 0 {
+					if f.truth.rebuiltTok == nil {
+						f.truth.rebuiltTok = map[identity]string{}
+					}
+					f.truth.rebuiltTok[id] = p.token // what the rebuild vouches for: this row under this raw token
+				}
+			}
+		}
+	}
+	if f.truth.rebuilt == nil {
+		f.truth.rebuilt = map[int64]bool{}
+	}
+	f.truth.rebuilt[hour] = true
+	f.note("REBUILD of the hour %s from raw (no raise)", time.Unix(hour*3600, 0).UTC().Format("2006-01-02 15:04"))
+}
+
+// rebuiltHour: the hour was rebuilt already.
+func (f *fakeCH) rebuiltHour(hour int64) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.truth.rebuilt[hour]
 }

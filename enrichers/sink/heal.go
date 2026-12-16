@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -85,9 +86,45 @@ func parseClaimToken(tok string) (claimToken, bool) {
 // healCount records a heal attempt that ended in a count: the rollups of these rows may be short.
 func (s *Sink) healCount(ci claimInfo, result, detail string, o PartOrigin) {
 	s.cfg.Metrics.RollupHeals(result, 1)
+	s.countUnverified(ci, "rows found stored that this process did not send; their rollups may be short and could not be healed",
+		result, detail, o.Token, o.times, "part", o.Part, "rows", o.Rows)
+}
+
+// Reasons of a count that is no heal's result.
+const (
+	unverifiedGaveUp    = "gave_up"    // an INSERT of unknown outcome was not sent again until it returned OK, and its rows are stored
+	unverifiedDataError = "data_error" // a view rejected the data after raw had committed the rows
+)
+
+// countUnverified is the one place that counts rollups as unverified. Its log line names the INSERT by its token, and
+// the hours to compare as verify_rollups.sh takes them: those of times (time_received), or the whole day if not known.
+func (s *Sink) countUnverified(ci claimInfo, msg, reason, detail, token string, times []int64, more ...any) {
 	s.cfg.Metrics.RollupsUnverified(1)
-	s.cfg.Log.Warn("rows found stored that this process did not send; their rollups may be short and could not be healed",
-		"reason", result, "detail", detail, "partition", ci.partition, "day", ci.day, "part", o.Part, "rows", o.Rows, "token", o.Token)
+	s.cfg.Log.Warn(msg, append([]any{"reason", reason, "detail", detail, "partition", ci.partition, "day", ci.day, "shard", ci.shard, "token", token,
+		"verify_rollups", s.hoursArgs(ci.day, times)}, more...)...)
+}
+
+// hoursArgs: "--from 'YYYY-MM-DD HH:00' --to 'YYYY-MM-DD HH:00'" in the server's time zone, --to exclusive.
+func (s *Sink) hoursArgs(day int, times []int64) string {
+	from := s.dayStart(day)
+	to := from.AddDate(0, 0, 1)
+	if len(times) > 0 {
+		hour := func(t int64) time.Time {
+			at := time.Unix(t, 0).In(from.Location())
+			return at.Add(-time.Duration(at.Minute())*time.Minute - time.Duration(at.Second())*time.Second)
+		}
+		from, to = hour(slices.Min(times)), hour(slices.Max(times)).Add(time.Hour)
+	}
+	const f = "2006-01-02 15:00"
+	return "--from '" + from.Format(f) + "' --to '" + to.Format(f) + "'"
+}
+
+func rowTimes(rows []*Row) []int64 {
+	out := make([]int64, len(rows))
+	for i, r := range rows {
+		out[i] = r.Time
+	}
+	return out
 }
 
 // healStored: rem holds rows that are already stored although this resolve did not send them, in
@@ -176,11 +213,11 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 			s.cfg.Metrics.RollupHeals(HealMVOK, 1) // one of this partition's INSERTs inside a merge result: its pushes are logged
 			continue
 		}
-		if o.ViaMerge && (!ok || ct.topic != s.cfg.Topic || ct.partition != ci.partition || ct.shards != topo.Shards) {
-			continue // one of the many INSERTs inside a merge result, not this claim's
+		if o.ViaMerge && (!ok || ct.topic != s.cfg.Topic || ct.partition != ci.partition || o.MVOK) {
+			continue // one of the many INSERTs inside a merge result, not this claim's, or pushed under another shard count
 		}
 		if !ok || ct.topic != s.cfg.Topic || ct.partition != ci.partition || ct.shards != topo.Shards || ct.units && ct.day != ci.day {
-			s.healCount(ci, HealForeign, "token is not this sink's claim token", o)
+			s.healCount(ci, HealForeign, "token is not this sink's claim token, or of another shard count", o)
 			continue
 		}
 		if ct.gen != gen && !s.cfg.Variant.HealOldGen {
@@ -221,6 +258,11 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 			// prove): it cannot be healed, and a skip would leave a possible shortfall uncounted
 			s.healCount(ci, HealRowSet, "the block number holds another partition's rows: the INSERT's rows cannot be identified", o)
 			continue
+		}
+		if int64(len(prows)) == o.Rows {
+			for _, r := range prows {
+				o.times = append(o.times, r.Time)
+			}
 		}
 		if o.ViaMerge {
 			// inside a merge result: only the INSERTs that hold rows of this resolve are its business
