@@ -27,21 +27,26 @@ groups:
 
       # M2, C7: goflow2 dropped received packets before decoding (its internal queue was full).
       # goflow2 creates a labelled series on its first drop, so a burst that ends within one
-      # scrape gives a series born at its final value, which increase() does not see: a series
-      # that did not exist 5 minutes ago counts with its whole value instead, but only if this
-      # target was already scraped 5 minutes ago (after a Prometheus restart every series looks
-      # new, and old drops must not fire again).
+      # scrape gives a series born at its final value, which increase() does not see. The second
+      # and third parts count that value: a series that did not exist 5 minutes ago although the
+      # target was scraped then, and a process younger than 5 minutes (the comment of group
+      # sanzu-sink has the reasons). Old drops do not fire again after a scrape gap or a
+      # Prometheus restart.
       - alert: SanzuCollectorReceiveDrops
         expr: |-
           sum by (instance) (
+            increase(goflow2_flow_dropped_packets_total[5m]) > 0
+            or
             (
               (
                 (goflow2_flow_dropped_packets_total unless goflow2_flow_dropped_packets_total offset 5m)
-                and on (instance) (up offset 5m)
+                and on (instance) (up{job="goflow2"} offset 5m == 1)
               ) + 0
             )
             or
-            increase(goflow2_flow_dropped_packets_total[5m])
+            (
+              (goflow2_flow_dropped_packets_total and on (instance) (time() - process_start_time_seconds{job="goflow2"} < 300)) + 0
+            )
           ) > 0
         for: 1m
         labels:
@@ -52,14 +57,22 @@ groups:
 
       # goflow2's Kafka producer gave up on flows after exhausting its retries (the Sanzu build,
       # goflow2/build/): each one is lost. The counter has no labels, so it exists from the
-      # start at 0 and increase() sees the first drop. After a broker restart the retries cover
+      # start at 0 and increase() sees the first drop; drops before a new process's first scrape are
+      # the second part (its whole value, while it is younger than 5 minutes). After a broker restart the retries cover
       # (goflow2.producer.*: about 3 minutes against a refusing broker, measured; goflow2/README.md,
       # "How long it rides out an outage") this stays at 0; it moves only when Kafka was unreachable
       # for longer, or for a partition that lost its leader for good. Flows given up at shutdown
       # (goflow2.producer.closeTimeout) are counted too, but the process exits before a scrape is
       # likely: their record is goflow2's "kafka producer closed" log line (flows_not_delivered).
       - alert: SanzuCollectorKafkaDrops
-        expr: sum by (instance) (increase(goflow2_kafka_dropped_flows_total[5m])) > 0
+        expr: |-
+          sum by (instance) (
+            increase(goflow2_kafka_dropped_flows_total[5m]) > 0
+            or
+            (
+              (goflow2_kafka_dropped_flows_total and on (instance) (time() - process_start_time_seconds{job="goflow2"} < 300)) + 0
+            )
+          ) > 0
         labels:
           severity: critical
         annotations:
@@ -90,8 +103,17 @@ groups:
           summary: "goflow2 {{ $labels.instance }} fails to decode {{ $labels.name }} packets"
           description: "goflow2_flow_decoder_error_total has been rising for 10 minutes ({{ printf \"%.2f\" $value }}/s). Check goflow2_flow_process_nf_errors_total for the cause (e.g. template_not_found)."
 
+      # Connect creates output_sent at 0 when it starts. A fresh process that dead-letters its first
+      # records before its first scrape is the second part: its whole value, as a 5 minute rate.
       - alert: SanzuDLQRateNonZero
-        expr: sum by (instance) (rate(output_sent{job="connect", label=~"dlq|insert_dlq"}[5m])) > 0
+        expr: |-
+          sum by (instance) (
+            rate(output_sent{job="connect", label=~"dlq|insert_dlq"}[5m]) > 0
+            or
+            (
+              (output_sent{job="connect", label=~"dlq|insert_dlq"} and on (instance) (time() - process_start_time_seconds{job="connect"} < 300)) / 300
+            )
+          ) > 0
         for: 1m
         labels:
           severity: warning
@@ -351,20 +373,22 @@ groups:
 
       # Another row already holds a flows-raw (partition, offset) in raw: the lookup finds the identity but the
       # claim's own row is not there (a topic recreated the same day, or manual inserts reusing provenance).
-      # The sink treats the block as not stored and inserts it; that is correct but worth a look. The counter
-      # has labels, so it is born at its first event: a series that did not exist 15 minutes ago counts with
-      # its whole value (if the target was scraped then), as in SanzuSinkConfigError.
+      # The sink treats the block as not stored and inserts it; that is correct but worth a look.
       - alert: SanzuSinkForeignOffsets
         expr: |-
           sum by (instance) (
+            increase(sanzu_sink_foreign_offsets_total{job="connect"}[15m]) > 0
+            or
             (
               (
                 (sanzu_sink_foreign_offsets_total{job="connect"} unless sanzu_sink_foreign_offsets_total{job="connect"} offset 15m)
-                and on (instance) (up{job="connect"} offset 15m)
+                and on (instance) (up{job="connect"} offset 15m == 1)
               ) + 0
             )
             or
-            increase(sanzu_sink_foreign_offsets_total{job="connect"}[15m])
+            (
+              (sanzu_sink_foreign_offsets_total{job="connect"} and on (instance) (time() - process_start_time_seconds{job="connect"} < 900)) + 0
+            )
           ) > 0
         labels:
           severity: warning
@@ -377,14 +401,18 @@ groups:
       - alert: SanzuSinkConfigError
         expr: |-
           sum by (instance) (
+            increase(sanzu_sink_errors_total{job="connect", class="config"}[5m]) > 0
+            or
             (
               (
                 (sanzu_sink_errors_total{job="connect", class="config"} unless sanzu_sink_errors_total{job="connect", class="config"} offset 5m)
-                and on (instance) (up{job="connect"} offset 5m)
+                and on (instance) (up{job="connect"} offset 5m == 1)
               ) + 0
             )
             or
-            increase(sanzu_sink_errors_total{job="connect", class="config"}[5m])
+            (
+              (sanzu_sink_errors_total{job="connect", class="config"} and on (instance) (time() - process_start_time_seconds{job="connect"} < 300)) + 0
+            )
           ) > 0
         labels:
           severity: critical

@@ -28,8 +28,25 @@ groups:
 
       # A full list that was not applied: it failed (source down, HTTP error, timeout), was too big,
       # or was refused by the guard (emptied or truncated). The counter does not tell these apart.
+      # The first list is read when Connect starts, so it can be counted before the first scrape, and a
+      # refused list is tried again only after sync_interval. The second and third parts count such a
+      # value, which increase() does not see (why: sanzu-alerts.yaml, the comment of group sanzu-sink).
       - alert: SanzuEnricherSyncRejected
-        expr: sum by (processor) (increase(sanzu_enrich_sync_rejected_total[30m])) > 0
+        expr: |-
+          sum by (processor) (
+            increase(sanzu_enrich_sync_rejected_total[30m]) > 0
+            or
+            (
+              (
+                (sanzu_enrich_sync_rejected_total unless sanzu_enrich_sync_rejected_total offset 30m)
+                and on (instance) (up{job="connect"} offset 30m == 1)
+              ) + 0
+            )
+            or
+            (
+              (sanzu_enrich_sync_rejected_total and on (instance) (time() - process_start_time_seconds{job="connect"} < 1800)) + 0
+            )
+          ) > 0
         labels:
           severity: warning
         annotations:
@@ -47,8 +64,23 @@ groups:
           summary: "Enricher {{ $labels.processor }} data is {{ $value | humanizeDuration }} old"
           description: "{{ $labels.processor }} has not loaded a full list from its source for more than 3 times its sync_interval. Flows get old values (flagged :stale), or :unavailable if no list was ever loaded."
 
+      # Checked after every accepted list, also the first one at start: parts as in SanzuEnricherSyncRejected.
       - alert: SanzuEnricherListLookupMismatch
-        expr: sum by (processor) (increase(sanzu_enrich_list_lookup_mismatch_total[30m])) > 0
+        expr: |-
+          sum by (processor) (
+            increase(sanzu_enrich_list_lookup_mismatch_total[30m]) > 0
+            or
+            (
+              (
+                (sanzu_enrich_list_lookup_mismatch_total unless sanzu_enrich_list_lookup_mismatch_total offset 30m)
+                and on (instance) (up{job="connect"} offset 30m == 1)
+              ) + 0
+            )
+            or
+            (
+              (sanzu_enrich_list_lookup_mismatch_total and on (instance) (time() - process_start_time_seconds{job="connect"} < 1800)) + 0
+            )
+          ) > 0
         labels:
           severity: warning
         annotations:
