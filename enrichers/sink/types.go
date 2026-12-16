@@ -63,6 +63,8 @@ type Variant struct {
 	NoHighWater      bool // R4: ignore the units that INSERTs used
 	HealOldGen       bool // R1: heal INSERTs of older generations
 	NoHeal           bool // never heal (or count) the rollups of stored parts this process did not send
+	AgeIsEvidence    bool // a part older than ConfirmAge counts as committed (before 5f59b28)
+	OpenIsAbsent     bool // a row that one answer shows only in a part without commit evidence counts as not stored
 }
 
 // Config of the sink core (the adapters fill it from the YAML).

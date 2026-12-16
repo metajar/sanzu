@@ -313,6 +313,7 @@ type sentRow struct {
 type confirmation struct {
 	hits     map[int64]bool // the rows that are stored
 	vanished []int64        // hits the detail query did not find
+	openOnly []int64        // hits it found only in parts without evidence (unconfirmed, elsewhere)
 	complete bool           // every replica that answered the lookup answered it too
 	ours     map[int64]bool // those of hits that are stored under a unit this claim got an OK for
 	// young: per shard, the parts of hits that are not ours, young enough to heal
@@ -435,7 +436,7 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 		}
 		mine := k.shard == ci.shard
 		found[ph.Offset] = true
-		if len(replicas[k]) >= 2 || ph.InKeeper {
+		if len(replicas[k]) >= 2 || ph.InKeeper || s.cfg.Variant.AgeIsEvidence && ph.Age >= s.cfg.ConfirmAge {
 			out[ph.Offset] = true
 			ours := mine && sent[sentRow{ph.Offset, ph.Gen, ph.Unit}] // units of another shard are numbered apart
 			if ours {
@@ -473,8 +474,11 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 	// A hit the detail query cannot find again: the part was dropped (an unknown-outcome local
 	// part), or its only holder went silent in between. Not knowing which, the caller waits.
 	for _, o := range hitOffs {
-		if !found[o] {
+		switch {
+		case !found[o]:
 			cf.vanished = append(cf.vanished, o)
+		case !out[o]:
+			cf.openOnly = append(cf.openOnly, o)
 		}
 	}
 	cf.hits = out
@@ -720,7 +724,13 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			}
 			s.cfg.Log.Debug("confirm", "p", ci.partition, "confirmed", len(cf.hits), "vanished", len(cf.vanished))
 			hits, ours, unconfirmed, stale, elsewhere = cf.hits, cf.ours, cf.unconfirmed, cf.stale, cf.elsewhere
-			if len(cf.vanished) == 0 {
+			// A row that shows only in a part without evidence may be committed in another part, which this one answer
+			// misses: "not stored" needs the same proof as for a vanished one. With a stale part, or one on another shard, the claim waits anyway.
+			unseen := cf.vanished
+			if len(stale) == 0 && len(elsewhere) == 0 && !s.cfg.Variant.OpenIsAbsent {
+				unseen = slices.Concat(cf.vanished, cf.openOnly)
+			}
+			if len(unseen) == 0 {
 				vanishSince = nil
 			} else {
 				// With every replica answering and nothing queued for the day partition, a hit the
@@ -738,7 +748,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				}
 				if !gone {
 					vanishSince = nil
-					if err := hold(ReasonVisibility, "a row the lookup reports could not be found again (a replica went silent, or its part was dropped)", lk); err != nil {
+					if err := hold(ReasonVisibility, "a row the lookup reports could not be found again in a committed part (a replica went silent, or its part was dropped or is not committed)", lk); err != nil {
 						return nil, err
 					}
 					continue
@@ -749,8 +759,8 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 					if vanishSince == nil {
 						m.Settles(1)
 					}
-					since, newest := make(map[int64]time.Time, len(cf.vanished)), time.Time{}
-					for _, o := range cf.vanished {
+					since, newest := make(map[int64]time.Time, len(unseen)), time.Time{}
+					for _, o := range unseen {
 						at, ok := vanishSince[o]
 						if !ok {
 							at = lk.at
@@ -793,8 +803,10 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 						continue
 					}
 				}
-				m.ForeignOffsets(len(cf.vanished))
-				s.cfg.Log.Warn("a lookup hit stayed invisible with every replica answering and nothing queued: another row holds this identity (or its part is gone); the claim's own row is treated as not stored", "partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "offsets", cf.vanished)
+				if len(cf.vanished) > 0 {
+					m.ForeignOffsets(len(cf.vanished))
+					s.cfg.Log.Warn("a lookup hit stayed invisible with every replica answering and nothing queued: another row holds this identity (or its part is gone); the claim's own row is treated as not stored", "partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "offsets", cf.vanished)
+				}
 				vanishSince = nil
 			}
 		}
