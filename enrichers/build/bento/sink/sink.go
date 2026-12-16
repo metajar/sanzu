@@ -492,8 +492,18 @@ type metrics struct {
 	lookupT, insertT, insertRows                                                                                               *service.MetricTimer
 }
 
+// The label values of the sink's counters. A value that enrichers/sink uses and these lists lack fails
+// TestCountersExistAtZeroFromTheStart.
+var (
+	rowResults  = []string{"inserted", "already_stored", "dlq"}
+	windowKinds = []string{"units", "units_partial", "stats", "edges"}
+	errClasses  = []string{core.ClassTransient.String(), core.ClassData.String(), core.ClassConfig.String()}
+	healResults = []string{core.HealOK, core.HealMVOK, core.HealNoLog, core.HealForeign, core.HealNotInClaim, core.HealMerged,
+		core.HealRowSet, core.HealFailed, core.HealOldGeneration, core.HealWindowShort}
+)
+
 func newMetrics(m *service.Metrics) *metrics {
-	return &metrics{
+	x := &metrics{
 		rows:       m.NewCounter("sanzu_sink_rows_total", "result"),
 		blocked:    m.NewGauge("sanzu_sink_partition_blocked_seconds", "partition", "reason"),
 		claimsLost: m.NewCounter("sanzu_sink_claims_lost_total"),
@@ -516,6 +526,25 @@ func newMetrics(m *service.Metrics) *metrics {
 		ageLimit:   m.NewGauge("sanzu_sink_row_age_limit_seconds"),
 		window:     m.NewCounter("sanzu_sink_window_reads_total", "kind"),
 		spans:      m.NewGauge("sanzu_sink_dedup_window_span_seconds", "shard", "table"),
+	}
+	x.declare()
+	return x
+}
+
+// declare creates every counter series at 0. A series born at its first event is born at its final
+// value, and increase() of a series that never changed is 0: an alert would miss that event. Only
+// skipped is left out: its label is a replica's name, not known here.
+func (m *metrics) declare() {
+	for _, c := range []*service.MetricCounter{m.claimsLost, m.rollupsUnv, m.lookupRows, m.inserts, m.detail, m.settles, m.foreign, m.future, m.expired} {
+		c.Incr(0)
+	}
+	for _, l := range []struct {
+		c      *service.MetricCounter
+		values []string
+	}{{m.rows, rowResults}, {m.window, windowKinds}, {m.errs, errClasses}, {m.heals, healResults}} {
+		for _, v := range l.values {
+			l.c.Incr(0, v)
+		}
 	}
 }
 

@@ -35,7 +35,9 @@
 #   0  every hour compared on every replica, no difference
 #   1  differences
 #   2  usage, or a needed tool is missing
-#   5  could not check: a replica does not answer, no rows at all in these hours, or an hour is still changing
+#   4  no difference, but at least one hour has no row at all on any replica, neither in raw nor in the five tables: they
+#      are named. Nothing was compared there. With differences as well: 1, and the hours are named too
+#   5  could not check: a replica does not answer, or an hour is still changing
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -132,7 +134,7 @@ checked() { # checked HOUR: compare into $out, and every replica must have answe
 }
 
 tab=$(printf '\t')
-hours=0 rows=0 stored=0 bad=0 diffs=0 changing=0 doubles=0
+hours=0 rows=0 bad=0 diffs=0 changing=0 doubles=0 empty=""
 h=$first
 while [ "$h" -lt "$end" ]; do
     checked "$h"
@@ -144,8 +146,14 @@ while [ "$h" -lt "$end" ]; do
         d=$(printf '%s\n' "$out" | grep -v '^#' || true)
         [ -z "$d" ] || [ "$d" = "$d1" ] || changing=$((changing + 1))
     fi
-    rows=$((rows + $(printf '%s\n' "$out" | awk -F"$tab" '/^#/ {n += $3} END {printf "%d", n}')))
-    stored=$((stored + $(printf '%s\n' "$out" | awk -F"$tab" '/^#/ {n += $4} END {printf "%d", n}')))
+    r=$(printf '%s\n' "$out" | awk -F"$tab" '/^#/ {n += $3} END {printf "%.0f", n}')
+    s=$(printf '%s\n' "$out" | awk -F"$tab" '/^#/ {n += $4} END {printf "%.0f", n}')
+    rows=$((rows + r))
+    if [ "$r$s" = 00 ]; then
+        _h=$(ch "SELECT formatDateTime(toDateTime($h), '%Y-%m-%d %H:00') FORMAT TSVRaw") || die 5 "ClickHouse does not answer any more"
+        empty="$empty
+  $_h"
+    fi
     if [ -n "$d" ]; then
         [ "$bad" != 0 ] || printf 'hour\treplica\ttable\texporter\traw_minus_table_1\traw_minus_table_2\traw_minus_table_3\n'
         bad=$((bad + 1))
@@ -159,12 +167,16 @@ done
 without="${lost:+ Left out: $lost.}"
 NOTE="A sketch (flows_distinct_*) can only show a shortfall, never a double; a double shows only in flows_1m, flows_5m and flows_1h, and one in raw and all of these alike only in the provenance audit."
 [ "$changing" = 0 ] || die 5 "$changing hour(s) differ and are still changing (an INSERT, a replica catching up): wait, then run this again"
-[ "$rows" != 0 ] || [ "$stored" != 0 ] || die 5 "no rows at all from $from to $to ($tz): nothing was compared. Are the hours right?"
+[ -z "$empty" ] || say "NOTHING THERE: no row in raw and none in the five tables, on any replica, in these hours ($tz):$empty"
 if [ "$bad" != 0 ]; then
     say "DIFFERENT: $diffs difference(s) in $bad of $hours hour(s), $want replica(s) ($tz).$without Positive: the table is short; negative: it holds more than raw."
     [ "$doubles" = 1 ] || say "Only the sketches differ. Expected for hours from before they existed (upgrade from 0.1.1)."
     say "$NOTE"
     exit 1
+fi
+if [ -n "$empty" ]; then
+    say "No difference in the other hours, but the check has not passed: after a delete the replay has not stored these hours (yet). Are the hours right?"
+    exit 4
 fi
 say "OK: raw = flows_1m, flows_5m, flows_1h, flows_distinct_5m, flows_distinct_1h in $hours hour(s), $rows raw rows over $want replica(s), $from to $to ($tz).$without"
 say "$NOTE"
