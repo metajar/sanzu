@@ -422,6 +422,19 @@ check(len(f.waiting_lines("x", "unit_missing")) == 2 and len(f.waiting_lines("x"
 # 7. the exporters of raise-forgotten's two steps and of shard-down's cover every record once
 check(sorted([i for i in range(24000) if i % 12 != 11] + list(range(11, 24000, 12))) == list(range(24000)), "steps of raise-forgotten")
 
+# 8. a busy host: the helpers' limits are longer, the others are not; the names of unfinished parts; a server left down
+check([f.limit(x) for x in (10, 120, 300, 600, 3600)] == [50, 600, 1500, 1800, 3600], "limit")
+seen = []
+f.subprocess.run = lambda cmd, **k: seen.append((cmd, k["timeout"])) or subprocess.CompletedProcess(cmd, 0, (
+    "img" if cmd[1] == "inspect" else "/s/a/u1/tmp_insert_x\n/s/a/u1/tmp_insert_y\n/s/b/u9/tmp_insert_z\n").encode(), b"")
+check(f.unfinished_parts("c1", ["u1", "u2"]) == 2, "unfinished parts: two of the tables asked for")
+check("c1:ro" in seen[1][0] and "cp" not in seen[1][0] and "img" in seen[1][0] and seen[1][1] == 600, "unfinished parts: %r" % seen[1:])
+did, states = [], {"a": "exited", "b": "paused", "c": "running", "connect": "exited"}
+f.container, f.state, f.wait_healthy = lambda s: s, lambda c: [states[c]], lambda *a: None
+f.run = lambda cmd, *a, **k: did.append(cmd[1:])
+f.restore(["a", "b", "c"])
+check(did == [["start", "a"], ["unpause", "b"]], "restore: %r" % did)
+
 for m in fails:
     print("insert_faults_selftest: FAIL: %s" % m, file=sys.stderr)
 print("insert_faults_selftest: %s" % ("FAIL" if fails else "OK"))

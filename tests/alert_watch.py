@@ -148,14 +148,14 @@ def unchecked_reasons(counts):
 
 def read_alerts(url, t0, t1, step=15):
     q = urllib.parse.urlencode({"query": "ALERTS", "start": "%.0f" % t0, "end": "%.0f" % t1, "step": step})
-    with urllib.request.urlopen(url + "/api/v1/query_range?" + q, timeout=20) as r:
+    with urllib.request.urlopen(url + "/api/v1/query_range?" + q, timeout=100) as r:
         return spans(json.loads(r.read())["data"]["result"], step)
 
 
 def read_scrapes(url, t0, t1):
     """When Prometheus read the metrics of the stack's Connect, from its raw samples."""
     q = urllib.parse.urlencode({"query": 'up{job="connect"}[%ds]' % (t1 - t0 + 60), "time": "%.3f" % t1})
-    with urllib.request.urlopen(url + "/api/v1/query?" + q, timeout=20) as r:
+    with urllib.request.urlopen(url + "/api/v1/query?" + q, timeout=100) as r:
         return sorted(float(t) for s in json.loads(r.read())["data"]["result"] for t, v in s["values"] if v == "1")
 
 
