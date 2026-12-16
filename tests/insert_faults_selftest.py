@@ -220,6 +220,27 @@ check(len(got) == 7 and f.judge_drop_commands(got, "01") == [], "drop_commands: 
 for wrong in (got[:-1], got + got[:1], got + [("clickhouse-01", "clickhouse-02", "schema_migrations")], [("clickhouse-02",) + got[0][1:]] + got[1:],
               got[:-1] + [("clickhouse-01", "clickhouse-02", "sink_generation")]):
     check(len(f.judge_drop_commands(wrong, "01")) == 1, "judge_drop_commands accepts %r" % (wrong,))
+def label(project="p1", service="clickhouse-02", tree="/t"):
+    return {"com.docker.compose.project": project, "com.docker.compose.service": service,
+            "com.docker.compose.project.working_dir": tree + "/deploy/docker"}
+mine = {"p1_clickhouse-02-data": label(), "p1_clickhouse-02-cold": label()}
+check(f.why_not_destroy("p1", "p1", "/t", label(), mine) is None, "why_not_destroy refuses the own stack")
+for args in (("docker", "docker", "/t", label("docker"), mine), ("", "", "/t", label(""), mine), (None, None, "/t", label(), mine),
+             ("p1", None, "/t", label(), mine), ("p1", "p2", "/t", label(), mine), ("p1", "p1", "/t", label("p2"), mine),
+             ("p1", "p1", "/t", label(service="clickhouse-01"), mine), ("p1", "p1", "/t", label(tree="/other"), mine),
+             ("p1", "p1", "/t", {}, mine), ("p1", "p1", "/t", label(), {}), ("p1", "p1", "/t", label(), dict(mine, other=label())),
+             ("p1", "p1", "/t", label(), dict(mine, **{"p1_clickhouse-02-data": label("p2")}))):
+    check(f.why_not_destroy(*args), "why_not_destroy accepts %r" % (args,))
+real_env, f.ENV, real_run, calls = f.ENV, {}, f.run, []
+f.run = lambda *a, **k: calls.append(a)
+for env in ({}, {"COMPOSE_PROJECT_NAME": ""}, {"COMPOSE_PROJECT_NAME": "docker"}, {"COMPOSE_PROJECT_NAME": "p1"}):
+    f.ENV = env
+    try:
+        f.server_to_destroy()
+        check(False, "server_to_destroy accepts %r" % env)
+    except f.Fail as e:
+        check("nothing done" in str(e) and not calls, "server_to_destroy: %s, commands %r" % (e, calls))
+f.ENV, f.run = real_env, real_run
 check("empty-server" not in f.FAULTS and "empty-server" in f.ALL_FAULTS, "empty-server is not in the default matrix")
 check("keeper-outage" not in f.FAULTS and "keeper-outage" in f.ALL_FAULTS, "keeper-outage is not in the default matrix")
 line = ('level=warning msg="rows found stored that this process did not send; their rollups may be short and could not be healed" '
