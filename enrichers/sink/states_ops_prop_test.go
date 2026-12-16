@@ -2,8 +2,10 @@ package sink
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -614,26 +616,45 @@ func TestWasCountedAcceptsTheDataErrorPath(t *testing.T) {
 	f.useStates(1, 1000, time.Hour, 0)
 	id := identity{0, 5, 100}
 	p := &fpart{id: 9, shard: 0, day: 20260102, token: "T"}
-	own := bkey{0, 20260102, "T"}
-	giveUps := map[int]int{2: 1}
-	if f.wasCounted(id, p, own, giveUps) {
+	q := &fpart{id: 10, shard: 0, day: 20260102, token: "T2"}
+	own, rejected, other := bkey{0, 20260102, "T"}, bkey{0, 20260102, "R"}, bkey{0, 20260102, "X"}
+	if f.wasCounted(id, p, own, nil) {
 		t.Error("a process that met the part and counted nothing must still fail")
 	}
-	f.truth.dataErr = map[int]map[identity]bool{2: {id: true}}
-	if f.wasCounted(id, p, own, giveUps) {
+	f.truth.dataErr = map[int]map[identity]bkey{2: {id: rejected}}
+	if f.wasCounted(id, p, own, nil) {
 		t.Error("a process that did not meet the part must not excuse it")
 	}
 	f.truth.seen[seenKey{9, 2}] = clock.Now()
-	if !f.wasCounted(id, p, own, giveUps) {
-		t.Error("the process whose own INSERT was rejected and that met the part counted it")
+	if f.wasCounted(id, p, own, nil) {
+		t.Error("a process that met the part and counted nothing must still fail")
 	}
-	if f.wasCounted(id, p, own, giveUps) {
-		t.Error("at most as many as it counted: one count excuses one row")
+	f.truth.unverTok = map[int]map[bkey]int{2: {other: 1}}
+	if f.wasCounted(id, p, own, nil) {
+		t.Error("a count of another token must not excuse this unit")
 	}
-	f.truth.dataErr[3] = map[identity]bool{{0, 6, 100}: true} // another row
-	f.truth.seen[seenKey{9, 3}] = clock.Now()
-	if f.wasCounted(id, p, own, map[int]int{3: 1}) {
-		t.Error("a data error of another row must not excuse this one")
+	f.truth.unverTok[2][rejected] = 1
+	if !f.wasCounted(id, p, own, nil) {
+		t.Error("the process whose own INSERT (token R) was rejected, that met the part and counted that token, counted it")
+	}
+	if !f.wasCounted(id, p, own, nil) {
+		t.Error("asking again about the same part gives the same answer")
+	}
+	f.truth.seen[seenKey{10, 2}] = clock.Now()
+	f.truth.dataErr[2][identity{0, 5, 100}] = rejected
+	if f.wasCounted(id, q, bkey{0, 20260102, "T2"}, nil) {
+		t.Error("at most as many parts as it counted: one count excuses one part")
+	}
+	// the identical retries that a process gave up: its count of exactly that token
+	id3, p3, own3 := identity{0, 7, 100}, &fpart{id: 11, shard: 0, day: 20260102, token: "T3"}, bkey{0, 20260102, "T3"}
+	f.truth.sent = map[bkey]map[int]bool{own3: {3: true}}
+	f.truth.unverTok[3] = map[bkey]int{other: 1}
+	if f.wasCounted(id3, p3, own3, map[int]int{3: 1}) {
+		t.Error("a give-up count of another token (the number of counts matches) must not excuse this one")
+	}
+	f.truth.unverTok[3][own3] = 1
+	if !f.wasCounted(id3, p3, own3, nil) {
+		t.Error("the process that gave up its identical retries of the token and counted that token")
 	}
 }
 
@@ -811,5 +832,539 @@ func TestFakeOvertakeLetsAnotherInsertPushFirst(t *testing.T) {
 		if raw != 21 && overtaken {
 			t.Errorf("raw holds %d rows, want 21 once each", raw)
 		}
+	}
+}
+
+// A rollup row lost with the disk while no process had acknowledged it is silent only if a process acknowledged it
+// after the loss; otherwise it fails (and a count excuses it).
+func TestOpenClaimRollupLossIsStrict(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		ackAfter  bool
+		ackBefore bool
+		want      string
+		bad       bool
+	}{
+		{"acknowledged before the loss", false, true, "rollup_short_disk_lost_rollup_part_neither", false},
+		{"first acknowledged after the loss", true, false, "rollup_short_disk_lost_rollup_part_neither_open_claim", false},
+		{"never acknowledged", false, false, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+			f.useStates(1, 1000, time.Hour, 0)
+			id := identity{0, 5, 100}
+			p := &fpart{id: 9, shard: 0, day: 20260102, token: "T"}
+			own := bkey{0, 20260102, "T"}
+			at := clock.Now()
+			f.truth.rollupLost = map[pushKey]bool{pushKey{1, own}: true}
+			f.truth.rollupLostAt = map[identity]time.Time{}
+			f.truth.rollupLostAt[id] = at
+			f.truth.acked = map[identity]map[int]time.Time{id: {}}
+			if tc.ackBefore {
+				f.truth.acked[id][1] = at.Add(-time.Second)
+			}
+			if tc.ackAfter {
+				f.truth.acked[id][2] = at.Add(time.Second)
+			}
+			class, bad := f.rollupVerdict(1, id, p, map[int]int{})
+			if class != tc.want || (bad != "") != tc.bad {
+				t.Errorf("class %q bad %q, want class %q bad %v", class, bad, tc.want, tc.bad)
+			}
+		})
+	}
+}
+
+type stubBlocked struct{ blocked bool }
+
+func (s *stubBlocked) isBlocked(int32) bool { return s.blocked }
+
+// A process that slept for more than 2 minutes without progress while none of its partitions is marked blocked has a
+// hold that nobody can see: UNSEEN HOLD. Calls to the server (no sleep) and progress are no hold.
+func TestWatchFindsAHoldNobodySees(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		blocked  bool
+		progress bool
+		sleeps   bool
+		want     bool
+	}{
+		{"sleeping, not blocked", false, false, true, true},
+		{"sleeping, blocked", true, false, true, false},
+		{"sleeping with progress in between", false, true, true, false},
+		{"no sleep: the server works (a slow INSERT)", false, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFake(clock, 1, 1, faultCfg{})
+			end := f.watchBegin(1, 0, &stubBlocked{tc.blocked})
+			defer end()
+			sleep := f.watchSleep(1, func(context.Context, time.Duration) error { return nil })
+			for i := 0; i < 8; i++ {
+				clock.Add(30 * time.Second)
+				if tc.sleeps {
+					_ = sleep(context.Background(), 30*time.Second)
+				}
+				if tc.progress && i == 4 {
+					f.watchProc(1)
+				}
+				f.watchTick()
+			}
+			if got := len(f.watchViolations()) > 0; got != tc.want {
+				t.Errorf("violation %v, want %v: %v", got, tc.want, f.watchViolations())
+			}
+		})
+	}
+}
+
+// A marked hold of 14 minutes followed by 30 s without a mark passes (its sleep is seen); 2 min 10 s without a mark fails.
+func TestWatchCountsOnlyUnmarkedSleep(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		unmarked time.Duration
+		want     bool
+	}{{"marked 14 min, then 30 s unmarked", 30 * time.Second, false}, {"marked 14 min, then 2 min 10 s unmarked", 130 * time.Second, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFake(clock, 1, 1, faultCfg{})
+			sb := &stubBlocked{true}
+			end := f.watchBegin(1, 0, sb)
+			defer end()
+			sleep := f.watchSleep(1, func(context.Context, time.Duration) error { return nil })
+			for i := 0; i < 28; i++ { // 14 min marked
+				clock.Add(30 * time.Second)
+				_ = sleep(context.Background(), 30*time.Second)
+				f.watchTick()
+			}
+			sb.blocked = false // the hold ends; the next wait is unmarked
+			for d := time.Duration(0); d < tc.unmarked; d += 10 * time.Second {
+				clock.Add(10 * time.Second)
+				_ = sleep(context.Background(), 10*time.Second)
+				f.watchTick()
+			}
+			if got := len(f.watchViolations()) > 0; got != tc.want {
+				t.Errorf("violation %v, want %v: %v", got, tc.want, f.watchViolations())
+			}
+		})
+	}
+}
+
+// noRebuild (SANZU_NO_REBUILD=1) switches the hour rebuild off.
+var noRebuild = os.Getenv("SANZU_NO_REBUILD") != ""
+
+// rebuildLoop is the operator step "rebuild an hour of the rollups from raw without a raise, Connect running". It is
+// allowed when the hour has ended, every partition's committed offset is past the hour's last record, 60 minutes of
+// virtual time have gone by since the hour ended (a late INSERT, an identical retry and a heal are over by then), and
+// no replay of rows runs (an operator action holds s.ops; a rewound partition is not past the hour's last record).
+// The broken variant (st.earlyRebuild) rebuilds right after the hour ends. Own random source.
+func (s *statesSim) rebuildLoop() {
+	defer s.loops.Done()
+	r := rand.New(rand.NewSource(s.st.seed*73 + 7))
+	for s.nap(time.Duration(1 + r.Int63n(int64(10*time.Minute)))) {
+		select {
+		case s.ops <- struct{}{}:
+		default:
+			continue // an operator action runs
+		}
+		now := time.Now().Unix()
+		var hours []int64
+		s.mu.Lock()
+		seen := map[int64]bool{}
+		for _, kp := range s.kparts {
+			for _, row := range kp.rows {
+				if h := row.Time / 3600; !seen[h] {
+					seen[h] = true
+					hours = append(hours, h)
+				}
+			}
+		}
+		slices.Sort(hours)
+		var ok []int64
+		for _, h := range hours {
+			quiet := int64(3600)
+			if s.st.earlyRebuild {
+				quiet = 0
+			}
+			if now < (h+1)*3600+quiet {
+				continue
+			}
+			past := true
+			for _, kp := range s.kparts {
+				for _, row := range kp.rows {
+					if row.Time/3600 == h && kp.committed <= row.Offset {
+						past = false // the hour still has records to commit (or to commit again after a rewind)
+					}
+				}
+			}
+			if past && !s.fake.rebuiltHour(h) {
+				ok = append(ok, h)
+			}
+		}
+		s.mu.Unlock()
+		if len(ok) > 0 && r.Intn(2) == 0 {
+			h := ok[r.Intn(len(ok))]
+			s.fake.rebuildHour(h)
+			s.reach.add("rollup_rebuild_hour", 1)
+		}
+		<-s.ops
+	}
+}
+
+// An hour whose rollup rows were rebuilt from raw (without a raise, Connect running) must equal raw afterwards: a
+// later push of the same rows (an identical retry or a heal whose rollup record did not exist) is a failure, with no
+// excuse of the push class; an hour that was not rebuilt keeps the excuse.
+func TestRebuiltHourAcceptsNoExcuse(t *testing.T) {
+	for _, rebuilt := range []bool{false, true} {
+		clock := newVClock()
+		f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+		f.useStates(1, 1000, time.Hour, 0)
+		tm := int64(1767312000 + 5) // inside one hour
+		id := identity{0, 5, tm}
+		p := &fpart{id: 1, shard: 0, day: 20260102, token: "A", inKeeper: true, rows: []frow{{0, 5, tm, ""}}, local: "ch-1-1"}
+		f.parts = []*fpart{p}
+		f.truth.raw[bkey{0, 20260102, "A"}] = []identity{id}
+		f.truth.pushes[0][id] = []push{{token: "A"}}
+		f.rollup[0][id] = 1
+		if rebuilt {
+			f.rebuildHour(tm / 3600)
+		}
+		// the same rows are pushed again under another token whose own push had failed (a race): normally an excuse
+		f.truth.pushes[0][id] = append(f.truth.pushes[0][id], push{token: "B"})
+		f.truth.raw[bkey{0, 20260102, "B"}] = nil
+		f.truth.failed[pushKey{1, bkey{0, 20260102, "B"}}] = true
+		class, bad := f.rollupVerdict(1, id, p, nil)
+		if !rebuilt && (class != "rollup_over_race" || bad != "") {
+			t.Errorf("not rebuilt: class %q bad %q, want the race excuse", class, bad)
+		}
+		if rebuilt && (bad == "" || !strings.Contains(bad, "REBUILD")) {
+			t.Errorf("rebuilt: class %q bad %q, want a REBUILD failure", class, bad)
+		}
+		// a rebuilt hour with exactly one push per row is right
+		if rebuilt {
+			f.rebuildHour(tm / 3600)
+			if class, bad := f.rollupVerdict(1, id, p, nil); class != "" || bad != "" {
+				t.Errorf("rebuilt hour, one push: class %q bad %q, want none", class, bad)
+			}
+		}
+	}
+}
+
+// A push that failed and that nobody counted: excused only if every claim that met the part young ended without
+// finishing (its own name if nobody met it young); a claim that met it young and FINISHED must have healed or counted.
+func TestShortFollowsTheClaimNotTheProcess(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		met   bool
+		acked bool
+		want  string
+		bad   bool
+	}{
+		{"met young, the process lived on but its claim never finished", true, false, "rollup_short_stale", false},
+		{"met young, the claim finished", true, true, "", true},
+		{"nobody met it young", false, false, "rollup_short_late_claim", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+			f.useStates(1, 1000, time.Hour, 0)
+			id := identity{0, 5, 100}
+			own := bkey{0, 20260102, "T"}
+			p := &fpart{id: 9, shard: 0, day: 20260102, token: "T", created: clock.Now(), inKeeper: true}
+			f.truth.raw[own] = []identity{id}
+			f.truth.failed[pushKey{1, own}] = true
+			at := clock.Now().Add(time.Minute)
+			if tc.met {
+				f.truth.seen[seenKey{9, 2}] = at
+			}
+			if tc.acked {
+				f.truth.acked = map[identity]map[int]time.Time{id: {2: at.Add(time.Second)}}
+			}
+			class, bad := f.rollupVerdict(1, id, p, map[int]int{})
+			if class != tc.want || (bad != "") != tc.bad {
+				t.Errorf("class %q bad %q, want class %q bad %v", class, bad, tc.want, tc.bad)
+			}
+		})
+	}
+}
+
+// Every rollup commit needs Keeper: an INSERT that starts an outage (or whose overtake gap falls into one) pushes some
+// rollups, the rest fail with no part_log row and the query does not finish; the sweep counts such INSERTs.
+func TestOutageCutsRollupPushes(t *testing.T) {
+	cut, whole := 0, 0
+	for seed := int64(1); seed <= 60; seed++ {
+		clock := newVClock()
+		f := newFake(clock, seed, 1, faultCfg{rollups: 3, pOutage: 1})
+		blk := testBlock(0, 1, 0, 3, t0)
+		r := InsertRequest{Unit: 1, Day: Day(t0, time.UTC), Token: ceToken(0), QueryID: "q"}
+		for i := range blk.Rows {
+			r.Rows = append(r.Rows, &blk.Rows[i])
+		}
+		before := f.outCutPushes
+		err := f.Insert(context.Background(), r)
+		f.mu.Lock()
+		if f.outages != 1 {
+			t.Fatalf("seed %d: %d outages, want 1", seed, f.outages)
+		}
+		logged := map[int]bool{}
+		for _, m := range f.logs.mvParts {
+			if m.qid == "q" {
+				logged[m.table] = true
+			}
+		}
+		pushed := 0
+		for j := 1; j <= 3; j++ {
+			if f.keeper[j].has[bkey{0, Day(t0, time.UTC), ceToken(0)}] {
+				pushed++
+			}
+		}
+		if len(logged) != pushed {
+			t.Errorf("seed %d: %d rollups pushed but %d with a part_log row: a failed push must leave none", seed, pushed, len(logged))
+		}
+		committed := false
+		for _, p := range f.parts {
+			committed = committed || p.inKeeper
+		}
+		if f.outCutPushes > before {
+			cut++
+			if pushed == 3 {
+				t.Errorf("seed %d: counted as cut, but all pushes committed", seed)
+			}
+			if err == nil {
+				t.Errorf("seed %d: the cut INSERT returned no error", seed)
+			}
+		} else if committed {
+			whole++
+			if pushed != 3 {
+				t.Errorf("seed %d: not counted as cut, but only %d of 3 pushes committed", seed, pushed)
+			}
+		}
+		f.mu.Unlock()
+	}
+	if cut == 0 || whole == 0 {
+		t.Errorf("over 60 seeds: %d cut, %d whole: both must occur", cut, whole)
+	}
+}
+
+func TestLogMVWritesNothingForAFailedPush(t *testing.T) {
+	f := newFake(newVClock(), 1, 1, faultCfg{rollups: 1})
+	f.logMV("q", "r", 1, false, false)
+	if len(f.logs.mvParts) != 0 {
+		t.Fatalf("a failed push logged %d rows", len(f.logs.mvParts))
+	}
+	f.logMV("q", "r", 1, false, true)
+	f.logMV("q", "r", 1, true, false)
+	if len(f.logs.mvParts) != 2 {
+		t.Fatalf("logged %d rows, want 2 (dropped push, created)", len(f.logs.mvParts))
+	}
+}
+
+// The rebuild vouches for a row under the raw token it had then. A late push of THAT token after the rebuild fails the
+// seed (also if other rows of the hour were deleted meanwhile); a row that raw got again under another token (delete,
+// raise, replay) is judged as if there had been no rebuild.
+func TestRebuildVouchesOnlyForTheTokenItSaw(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		rawToken string // the token raw holds the row under when judged
+		wantBad  bool
+	}{{"late push of the old token", "A", true}, {"the row came again under another token", "C", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+			f.useStates(1, 1000, time.Hour, 0)
+			tm := int64(1767312000 + 5)
+			id := identity{0, 5, tm}
+			other := identity{0, 6, tm}
+			p := &fpart{id: 1, shard: 0, day: 20260102, token: "A", inKeeper: true, rows: []frow{{0, 5, tm, ""}, {0, 6, tm, ""}}, local: "ch-1-1"}
+			f.parts = []*fpart{p}
+			f.truth.raw[bkey{0, 20260102, "A"}] = []identity{id, other}
+			f.truth.pushes[0][id] = []push{{token: "A"}}
+			f.rollup[0][id] = 1
+			f.rebuildHour(tm / 3600)
+			// other rows of the hour are deleted, then the old token is pushed again (or the row came back under token C)
+			f.truth.deleted(other, true)
+			if tc.rawToken != "A" {
+				p = &fpart{id: 2, shard: 0, day: 20260102, token: tc.rawToken, inKeeper: true, rows: []frow{{0, 5, tm, ""}}, local: "ch-1-1"}
+				f.truth.raw[bkey{0, 20260102, tc.rawToken}] = []identity{id}
+			}
+			f.truth.pushes[0][id] = append(f.truth.pushes[0][id], push{token: "B"})
+			f.truth.raw[bkey{0, 20260102, "B"}] = nil
+			f.truth.failed[pushKey{1, bkey{0, 20260102, "B"}}] = true
+			class, bad := f.rollupVerdict(1, id, p, nil)
+			if got := strings.Contains(bad, "REBUILD"); got != tc.wantBad {
+				t.Errorf("class %q bad %q, REBUILD failure %v, want %v", class, bad, got, tc.wantBad)
+			}
+		})
+	}
+}
+
+// WEDGED counts only real outage time: the credit is the union of the outage intervals (each with 6 min after it) cut
+// off at the end of the run, so it can never exceed the run; a hang of more than 6 h outside outages is reported also in
+// a seed with many outages.
+func TestWedgedCreditsOnlyRealOutageTime(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var iv []interval
+	at := t0
+	for i := 0; i < 21; i++ { // 21 outages of 20 min, 4 min apart: they overlap through their 6-minute tails
+		iv = append(iv, interval{at, at.Add(26 * time.Minute)})
+		at = at.Add(24 * time.Minute)
+	}
+	run := 8 * time.Hour
+	end := t0.Add(run)
+	credit := outageCredit(iv, t0, end)
+	if credit > run {
+		t.Fatalf("credit %v exceeds the run %v", credit, run)
+	}
+	old := time.Duration(len(iv)) * 26 * time.Minute // what summing every outage and its tail credited
+	if old <= run {
+		t.Fatalf("test setup: the summed credit %v should exceed the run %v", old, run)
+	}
+	if w := wedged(true, run, credit); w != "" {
+		t.Errorf("a run that is all outage reported %q", w)
+	}
+	// the same outages, then the claim hangs 7 h with no outage
+	long := run + 7*time.Hour
+	if w := wedged(true, long, outageCredit(iv, t0, t0.Add(long))); w == "" {
+		t.Error("a hang of 7 h outside outages passed")
+	}
+	if w := wedged(true, long, old); w != "" {
+		t.Errorf("setup: the old credit %v was meant to hide the hang, got %q", old, w)
+	}
+	if w := wedged(false, long, 0); w != "" {
+		t.Errorf("without a foreign identity held nothing is wedged: %q", w)
+	}
+}
+
+// A zombie reads a row after the crash and is killed without acknowledging it: the excuse stays. A block that was read
+// after the loss and ACKNOWLEDGED takes it back (then raw must hold the row: LOSS). The read time counts, not the
+// acknowledgement's: a block read before the crash and acknowledged after it is no re-read.
+func TestOnlyAnAcknowledgedReadTakesBackTheLossExcuse(t *testing.T) {
+	id := identity{1, 7, 100}
+	row := []Row{{Partition: 1, Offset: 7, Time: 100}}
+	for _, tc := range []struct {
+		name   string
+		readAt int // seconds; 0: no acknowledged read
+		want   bool
+	}{{"zombie reads, never acknowledges", 0, true}, {"read before the crash, acknowledged after", 15, true}, {"read after the crash, acknowledged", 25, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeR(newVClock(), 1, 1, 1, faultCfg{rollups: 1})
+			base := f.clock.Now()
+			at := func(s int) time.Time { return base.Add(time.Duration(s) * time.Second) }
+			f.truth.diskRaws[id] = at(20)
+			f.truth.confirmed[id] = map[int]time.Time{1: at(10)}
+			f.truth.acked[id] = map[int]time.Time{1: at(30)}
+			if tc.readAt > 0 {
+				f.delivered(row, at(tc.readAt))
+			}
+			if got := f.diskLossConfirmed(id); got != tc.want {
+				t.Errorf("excused %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A rollup push commits but its part_log row is lost (the INSERT's time limit struck in between): the INSERT ends with
+// 159, the rollups hold the rows, the log has no created row for them, and the identical retry gets 389 only.
+func TestRollupPartLogRowLost(t *testing.T) {
+	clock := newVClock()
+	f := newFake(clock, 1, 1, faultCfg{rollups: 2, pLogLost: 1})
+	blk := testBlock(0, 1, 0, 3, t0)
+	mk := func(qid string) InsertRequest {
+		r := InsertRequest{Unit: 1, Day: Day(t0, time.UTC), Token: ceToken(0), QueryID: qid}
+		for i := range blk.Rows {
+			r.Rows = append(r.Rows, &blk.Rows[i])
+		}
+		return r
+	}
+	err := f.Insert(context.Background(), mk("q1"))
+	var ce *CHError
+	if !errors.As(err, &ce) || ce.Code != 159 {
+		t.Fatalf("first INSERT: %v, want code 159", err)
+	}
+	k := bkey{0, Day(t0, time.UTC), ceToken(0)}
+	f.mu.Lock()
+	for j := 1; j <= 2; j++ {
+		if !f.keeper[j].has[k] {
+			t.Errorf("rollup %d holds no record: the push must have committed", j)
+		}
+	}
+	created := 0
+	for _, m := range f.logs.mvParts {
+		if m.created {
+			created++
+		}
+	}
+	f.mu.Unlock()
+	if created != 0 {
+		t.Errorf("%d created rows in the part_log, want none for the lost ones", created)
+	}
+	f.logRNG = nil // the retry is not struck
+	if err := f.Insert(context.Background(), mk("q2")); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	clock.Add(time.Minute)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	dedup := 0
+	for _, m := range f.logs.mvParts {
+		if m.qid == "q2" && m.dedup {
+			dedup++
+		}
+	}
+	if dedup != 2 {
+		t.Errorf("retry: %d 389 rows, want 2", dedup)
+	}
+	if f.mvFromLogSQL("q2", ceToken(0)) {
+		t.Error("the log shows no created part under the token, yet mvFromLogSQL says the pushes are shown")
+	}
+}
+
+// reuse_failed_row_disk_lost: every row of THIS unit was lost with the disk and no raise followed the loss. Another unit
+// of the same cell lost with the disk, or a raise after the loss, do not excuse it; the unit may carry no other rows.
+func TestReuseAfterADiskLossIsStrict(t *testing.T) {
+	day := 20260102
+	k := bkey{0, day, "flows-raw:0:d20260102:g5:u11:s1of1"}
+	other := bkey{0, day, "flows-raw:0:d20260102:g5:u12:s1of1"}
+	c := cellGen{0, day, 0, 5}
+	for _, tc := range []struct {
+		name      string
+		lostUnit  bool // the rows of k are in diskRaws
+		lostOther bool // only the rows of another unit of the cell are
+		raise     bool // a raise (generation 6) after the loss
+		want      bool
+	}{
+		{"this unit lost with the disk", true, false, false, true},
+		{"another unit of the same cell lost", false, true, false, false},
+		{"lost, then a raise", true, false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeR(newVClock(), 1, 1, 1, faultCfg{rollups: 1})
+			now := f.clock.Now()
+			a, b := identity{0, 22, 100}, identity{0, 23, 101}
+			f.truth.raw[k] = []identity{a}
+			f.truth.raw[other] = []identity{b}
+			if tc.lostUnit {
+				f.truth.diskRaws[a] = now
+			}
+			if tc.lostOther {
+				f.truth.diskRaws[b] = now
+			}
+			if tc.raise {
+				f.logs.gens = append(f.logs.gens, genRow{replica: "ch-1-1", gen: 6, usable: now.Add(time.Minute), at: now.Add(time.Minute)})
+			}
+			f.mu.Lock()
+			got := f.diskLostUnit(k, c)
+			f.mu.Unlock()
+			if got != tc.want {
+				t.Errorf("excused %v, want %v", got, tc.want)
+			}
+		})
+	}
+	// the unit that carries another row than the lost one fails
+	var tr truth
+	a, b := identity{0, 22, 100}, identity{0, 23, 101}
+	tr.raw = map[bkey][]identity{k: {a, b}}
+	tr.diskLostReuse = []diskLostCell{{k, map[identity]bool{a: true}}}
+	if got := tr.diskLostReuseOtherRows(); len(got) != 1 {
+		t.Errorf("a unit with another row: %v, want one failure", got)
 	}
 }
