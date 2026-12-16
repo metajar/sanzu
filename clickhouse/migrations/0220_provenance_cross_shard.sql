@@ -1,7 +1,8 @@
 -- 0220: the provenance duplicate check over all shards. provenance_check_mv (0204) compares the rows of one
 -- replica's own flows_local, so a record stored once on each of two shards is no duplicate to it. Such copies
--- come from a change of the shard count or the shard weights: the sink then sends a record it reads again to
--- another shard than the one that holds it.
+-- come from a change of the shard count or the shard weights while Connect runs: processes with the old and the
+-- new layout send the same record to different shards. Like 0204, it compares (partition, offset) per hour and
+-- not the records: a topic deleted and created again within an hour can show different records as copies.
 --
 -- provenance_cross_shard_mv compares the shards with each other, per closed hour and Kafka partition: every
 -- shard builds one roaring bitmap of its offsets, and the replica that runs the check adds up their sizes
