@@ -26,7 +26,7 @@ func seedCount(short, long int) int {
 func TestPropertyExactlyOnce(t *testing.T) {
 	if v, err := strconv.ParseInt(os.Getenv("SANZU_ONE_SEED"), 10, 64); err == nil { // one seed, SINK_SEEDS times (default 20)
 		for i := range seedCount(20, 20) {
-			if f := runSeed(v, Variant{}); len(f) > 0 {
+			if f := runSeed(v, oneSeedVariant()); len(f) > 0 {
 				t.Errorf("seed %d run %d: %v", v, i, f)
 			}
 		}
@@ -38,7 +38,11 @@ func TestPropertyExactlyOnce(t *testing.T) {
 	r := RunSeeds(n, 8, SeedBudget(4*time.Minute), SeedHang, func(seed int64) []string { return runSeed(seed, Variant{}) })
 	t.Logf("rollup deviations explained by MV failure: %d (heals %d, counted %d)", SimMVExplained.Load(), SimHealed.Load(), SimHealCounted.Load())
 	t.Logf("detail misses %d (one part only %d, of them the claim's own part dropped with a foreign hit staying %d)", SimDetailMisses.Load(), SimDetailPartMisses.Load(), SimDetailForeignKept.Load())
+	t.Logf("writes past %s without progress: %d, with their partition marked blocked: %d", unseenAfter, SimWatchedPast.Load(), SimWatchedBlocked.Load())
 	t.Logf("old unlisted parts shown to a claim (Keeper outage): %d", SimOldUnlistedSeen.Load())
+	t.Logf("INSERTs whose rollup pushes a Keeper outage cut off (must be above 0): %d", SimOutageCutPushes.Load())
+	t.Logf("holds of more than 2 min that were marked blocked all the way: %d", SimMarkedLong.Load())
+	t.Logf("rollup pushes whose part_log row was lost: %d", SimPartLogLost.Load())
 	if overtake {
 		t.Logf("overtakes with other rows: %d", SimOvertakes.Load())
 	}
@@ -75,6 +79,9 @@ func TestBrokenVariantsFail(t *testing.T) {
 		{"no settle before a new token", Variant{NoSettle: true}, 0, 3 * time.Second},
 		// a writer stopped in the middle of an INSERT leaves a rollup short that nobody counts
 		{"no heal of stored parts", Variant{NoHeal: true}, 0, 3 * time.Second},
+		// a part older than ConfirmAge counts as committed although Keeper does not list it: a Keeper outage cuts an INSERT off
+		{"age is evidence again (Keeper outage)", Variant{AgeIsEvidence: true}, 0, 3 * time.Second},
+		{"a row in an uncommitted part only counts as not stored", Variant{OpenIsAbsent: true}, 0, 3 * time.Second},
 	}
 	for _, bv := range variants {
 		bv := bv
@@ -165,4 +172,15 @@ func TestRunSeedsBudgetHangAndFailures(t *testing.T) {
 	if r.Ran != 5 || r.Failed != 1 || len(r.First) != 1 || r.Capped || r.Hung != 0 {
 		t.Errorf("failures: %+v", r)
 	}
+}
+
+// oneSeedVariant: SANZU_ONE_VARIANT=openabsent|ageevidence runs the SANZU_ONE_SEED seed with that broken variant (a control).
+func oneSeedVariant() Variant {
+	switch os.Getenv("SANZU_ONE_VARIANT") {
+	case "openabsent":
+		return Variant{OpenIsAbsent: true}
+	case "ageevidence":
+		return Variant{AgeIsEvidence: true}
+	}
+	return Variant{}
 }

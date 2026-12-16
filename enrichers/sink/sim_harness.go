@@ -81,7 +81,7 @@ func (m *countMetrics) maxBlocked(reason string) float64 {
 // UnverifiedBlocks: no longer a possible outcome of the sink. It goes with the method of Metrics.
 func (m *countMetrics) UnverifiedBlocks(int)    { panic("sink: a block was given up as unverified") }
 func (m *countMetrics) ClaimsLost(n int)        { m.claimsLost.Add(int64(n)) }
-func (m *countMetrics) RollupsUnverified(n int) { m.rollupsUnver.Add(int64(n)) }
+func (m *countMetrics) RollupsUnverified(n int) { m.rollupsUnver.Add(int64(n)) } // the WARN line names the token (countLog)
 func (m *countMetrics) RollupHeals(result string, n int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -315,13 +315,13 @@ func newHarness(sc scenario) *harness {
 		m := &countMetrics{}
 		cfg := Config{Topic: "flows-raw", MaxRows: sc.maxRows, ClaimConcurrency: 1, MinInsertInterval: time.Duration(h.rng.Intn(3)) * time.Second,
 			IdenticalRetryTimeout: 10 * time.Minute, VisibilityTimeout: visibility, MaxInFlight: 4,
-			BackoffInitial: time.Second, BackoffMax: 10 * time.Second, Now: h.clock.Now, Sleep: h.clock.Sleep,
+			BackoffInitial: time.Second, BackoffMax: 10 * time.Second, Now: h.clock.Now, Sleep: h.fake.watchSleep(i, h.clock.Sleep),
 			Metrics: m, Variant: sc.variant, ReportInterval: -1, Settle: 10 * time.Second, NoHeal: sc.variant.NoHeal}
 		var dump slog.Handler
 		if os.Getenv("SINK_DUMP") != "" {
 			dump = &evHandler{f: h.fake, id: i}
 		}
-		cfg.Log = slog.New(&countLog{t: h.fake.truth, next: dump})
+		cfg.Log = slog.New(&countLog{t: h.fake.truth, f: h.fake, proc: i, next: dump})
 		mk := sc.factory
 		if mk == nil {
 			mk = coreFactory
@@ -476,7 +476,9 @@ func (h *harness) consume(w *writer, p int32, gen int, pos int64) {
 		h.wg.Add(1)
 		go func() {
 			defer h.wg.Done()
+			endWatch := h.fake.watchBegin(w.id, blk.Partition, w.sink)
 			res, err := w.sink.Write(context.Background(), blk)
+			endWatch()
 			<-depth
 			if err != nil {
 				return
@@ -567,8 +569,8 @@ func (h *harness) run(timeout time.Duration) []string {
 	elapsed := h.clock.Now().Sub(virtualStart) // before settle(), which jumps the clock
 	h.fake.settle()
 	v := h.check()
-	if len(h.fake.ghost) > 0 && elapsed > 6*time.Hour {
-		v = append(v, fmt.Sprintf("WEDGED: a foreign identity held a claim for %v of virtual time", elapsed.Round(time.Minute)))
+	if w := wedged(len(h.fake.ghost) > 0, elapsed, outageCredit(h.fake.outIv, virtualStart, virtualStart.Add(elapsed))); w != "" {
+		v = append(v, w)
 	}
 	return v
 }
@@ -605,6 +607,9 @@ func (h *harness) check() []string {
 	for _, w := range h.writers {
 		SimHealed.Add(int64(w.metrics.healCount(HealOK)))
 		counts := w.metrics.rollupsUnver.Load()
+		if m := h.fake.countsWithoutLine(w.id, counts); m != "" && !noCountLineCheck {
+			v = append(v, m)
+		}
 		SimHealCounted.Add(counts)
 		// a heal that gave up is counted under its reason too; the rest are identical retries given up
 		giveUps[w.id] = int(counts) - w.metrics.healsCounted()
@@ -647,6 +652,11 @@ func (h *harness) check() []string {
 						// deleted, and not read from Kafka since
 					case n == 0:
 						v = append(v, fmt.Sprintf("LOSS %s: row (%d,%d) missing", rep, p, o))
+					case n > 1 && h.fake.dupSilentLost(id):
+						if h.classes == nil {
+							h.classes = map[string]int{}
+						}
+						h.classes["dup_records_lost_without_raise_silent_part"]++ // documented: a restore from a snapshot needs a raise
 					case n > 1:
 						dups++
 						v = append(v, fmt.Sprintf("DUP %s: row (%d,%d) stored %d times", rep, p, o, n))
@@ -713,6 +723,8 @@ func (h *harness) check() []string {
 		}
 	}
 	v = append(v, h.fake.truth.failedRowRawNotExact(v)...)
+	v = append(v, h.fake.truth.diskLostReuseOtherRows()...)
+	v = append(v, h.fake.watchViolations()...)
 	if len(v) > 12 {
 		sort.Strings(v)
 		v = append(v[:12], fmt.Sprintf("... and %d more", len(v)-12))
@@ -749,6 +761,10 @@ func RunSimulation(seed int64, variant Variant, timeout time.Duration, factory S
 	// Keeper away for 1 to 40 minutes at an INSERT's commit, in a third of the seeds (own source: no other draw moves)
 	if or := rand.New(rand.NewSource(seed * 86028121)); or.Intn(3) == 0 && !noOutage {
 		sc.faults.pOutage = 0.01 + or.Float64()*0.03
+	}
+	// a rollup push whose part_log row is lost (the INSERT's time limit), in a third of the seeds (own source)
+	if lr := rand.New(rand.NewSource(seed * 6151)); lr.Intn(3) == 0 && !noLogLost {
+		sc.faults.pLogLost = 0.005 + lr.Float64()*0.02
 	}
 	if overtake {
 		sc.faults.pOvertake = 1 // other INSERTs run between the raw commit and every push (own source)
@@ -821,7 +837,7 @@ func RunSeeds(n, workers int, budget, hang time.Duration, run func(seed int64) [
 					r.Ran++
 					if len(v) > 0 {
 						r.Failed++
-						if len(r.First) < 3 {
+						if len(r.First) < 3 || os.Getenv("SANZU_PROP_ALL") != "" { // every failing seed with SANZU_PROP_ALL=1
 							r.First = append(r.First, fmt.Sprintf("seed %d: %v", seed, v))
 						}
 					}
@@ -959,3 +975,9 @@ func (b *SimBackend) Total() int {
 	}
 	return n
 }
+
+// noCountLineCheck (SANZU_NO_COUNT_LINES=1): an older sink without the WARN line of every count.
+var noCountLineCheck = os.Getenv("SANZU_NO_COUNT_LINES") != ""
+
+// noLogLost (SANZU_NO_LOGLOST=1) switches off the rollup push whose part_log row is lost.
+var noLogLost = os.Getenv("SANZU_NO_LOGLOST") != ""

@@ -37,11 +37,20 @@ type truth struct {
 	confirmed     map[identity]map[int]time.Time // per process: the last time a detail query showed it a committed part of the row
 	acked         map[identity]map[int]time.Time // per process: the last time it acknowledged the row's block
 	delivered     map[identity]time.Time         // when Kafka last gave the row to a process (states sim)
-	dataErr       map[int]map[identity]bool      // per process: rows of an INSERT that it sent and that was rejected with a data error (117)
-	dataUsed      map[int]int                    // per process: counts accepted as the data-error path's RollupsUnverified
+	dataErr       map[int]map[identity]bkey      // per process: rows of an INSERT that it sent and that was rejected with a data error (117), and its token
+	lastFailed    map[int]bkey                   // per process: the token of its last INSERT that ended in an error
+	unverLines    map[int]int                    // per process: its WARN lines with verify_rollups
+	unverNoToken  map[int]int                    // of them, the ones without a token (reason no_log)
+	unverTok      map[int]map[bkey]int           // per process: its counts of RollupsUnverified that are not heals, by the token of its last failed INSERT
+	dataUsed      map[int]map[bkey]map[int]bool  // per process and token: the parts a count of the data-error path was used for
+	silentLost    map[bkey]cellGen               // raw's record of the token was lost while its part was committed but not Active anywhere
+	silentLostAt  map[cellGen]time.Time          // and when
+	rebuiltTok    map[identity]string            // per row of a rebuilt hour: the raw token it had when the rebuild vouched for it
+	rebuilt       map[int64]bool                 // the hours (unix/3600) whose rollup rows were rebuilt from raw without a raise
 	recordCleared map[pushKey]bool               // the deduplication record of the token was cleared on that rollup by a disk loss
 	replicaLost   map[cellGen]time.Time          // SYSTEM DROP REPLICA lost committed rows of the cell at
 	opDeleted     map[cellGen]time.Time          // the operator deleted rows of the cell, or dropped its partition, at
+	diskLostReuse []diskLostCell                 // reuses excused as reuse_failed_row_disk_lost
 	failedRow     []failedRowCell                // reuses excused as reuse_failed_row_present: raw must be exact in their partition
 	rollupLostAt  map[identity]time.Time         // when a rollup lost the row's part
 	lostRows      []lostRow                      // rows that a rollup lost with the only copy of its part
@@ -153,18 +162,68 @@ func (f *fakeCH) outcome(proc int, req InsertRequest, err error) {
 		f.truth.sent[k] = map[int]bool{}
 	}
 	f.truth.sent[k][proc] = err != nil
+	if err == nil {
+		defer f.watchProc(proc)
+	}
+	if err != nil {
+		if f.truth.lastFailed == nil {
+			f.truth.lastFailed = map[int]bkey{}
+		}
+		f.truth.lastFailed[proc] = k
+	}
 	var ce *CHError
 	if errors.As(err, &ce) && ce.Code == 117 {
 		if f.truth.dataErr == nil {
-			f.truth.dataErr = map[int]map[identity]bool{}
+			f.truth.dataErr = map[int]map[identity]bkey{}
 		}
 		if f.truth.dataErr[proc] == nil {
-			f.truth.dataErr[proc] = map[identity]bool{}
+			f.truth.dataErr[proc] = map[identity]bkey{}
 		}
 		for _, r := range req.Rows {
-			f.truth.dataErr[proc][identity{r.Partition, r.Offset, r.Time}] = true
+			f.truth.dataErr[proc][identity{r.Partition, r.Offset, r.Time}] = k
 		}
 	}
+}
+
+// countLine: the sink's WARN line of a count (attribute verify_rollups) of process proc, for the token k. A counted heal
+// (heal) is judged by truth.counted; every other count is filed under its token. A line without a token (reason no_log)
+// falls back to the token of the process's last failed INSERT (not traced further, so it is counted apart too).
+func (f *fakeCH) countLine(proc int, heal bool, k bkey) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t := f.truth
+	if t.unverLines == nil {
+		t.unverLines = map[int]int{}
+	}
+	t.unverLines[proc]++
+	if heal {
+		return
+	}
+	if k.token == "" {
+		if t.unverNoToken == nil {
+			t.unverNoToken = map[int]int{}
+		}
+		t.unverNoToken[proc]++
+		k = t.lastFailed[proc]
+	}
+	if t.unverTok == nil {
+		t.unverTok = map[int]map[bkey]int{}
+	}
+	if t.unverTok[proc] == nil {
+		t.unverTok[proc] = map[bkey]int{}
+	}
+	t.unverTok[proc][k]++
+}
+
+// countsWithoutLine: the metric rollups_unverified of a process must equal its lines: otherwise some place counts
+// without saying for what.
+func (f *fakeCH) countsWithoutLine(proc int, metric int64) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n := int64(f.truth.unverLines[proc]); n != metric {
+		return fmt.Sprintf("COUNT WITHOUT A LINE: process %d counted rollups_unverified %d times and logged %d lines with verify_rollups", proc, metric, n)
+	}
+	return ""
 }
 
 // met: a detail query showed process proc rows of these parts.
@@ -210,6 +269,8 @@ func (f *fakeCH) gone(proc int) {
 // countLog collects the heals that were only counted from the sink's WARN, and passes every record on.
 type countLog struct {
 	t    *truth
+	f    *fakeCH // with proc: the counts' lines are filed under the process (nil: no)
+	proc int
 	next slog.Handler // nil: none
 }
 
@@ -237,6 +298,27 @@ func (c *countLog) Handle(ctx context.Context, r slog.Record) error {
 		c.t.counted = append(c.t.counted, h)
 		c.t.cmu.Unlock()
 	}
+	if c.f != nil && r.Level >= slog.LevelWarn {
+		var token string
+		var day, shard int
+		verify := false
+		r.Attrs(func(a slog.Attr) bool {
+			switch a.Key {
+			case "verify_rollups":
+				verify = true
+			case "token":
+				token = a.Value.String()
+			case "day":
+				day = int(a.Value.Int64())
+			case "shard":
+				shard = int(a.Value.Int64())
+			}
+			return true
+		})
+		if verify { // every RollupsUnverified(1) has exactly one such line, with the token of the INSERT it belongs to
+			c.f.countLine(c.proc, strings.HasPrefix(r.Message, "rows found stored that this process did not send"), bkey{shard, day, token})
+		}
+	}
 	if c.next != nil {
 		return c.next.Handle(ctx, r)
 	}
@@ -249,6 +331,22 @@ func (c *countLog) WithGroup(string) slog.Handler      { return c }
 // deviation ("" if the count is right), or why it is wrong. giveUps: per process, how many identical retries it
 // counted as given up. Caller holds f.mu.
 func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int) (class, bad string) {
+	class, bad = f.rollupVerdict0(j, id, p, giveUps)
+	// an hour whose rollup rows were rebuilt from raw (the operator's step without a raise, Connect running): the rollup
+	// must equal raw for it afterwards. No excuse that comes from a push, a race, a retry or a count is accepted.
+	// The rebuild vouches only for the row under the token it had in raw then: a row that raw got again under another
+	// token (a replay after a delete and a raise) is judged as if there had been no rebuild.
+	if tok, ok := f.truth.rebuiltTok[id]; bad == "" && ok && p.token == tok && f.truth.rebuilt[id.t/3600] {
+		switch class {
+		case "rollup_short_counted", "rollup_short_race", "rollup_short_stale", "rollup_short_late_claim", "rollup_short_index_reused",
+			"rollup_over_race", "rollup_over_index_reused", "rollup_over_disk_lost_record":
+			return "", fmt.Sprintf("REBUILD: the hour of row (%d,%d) was rebuilt from raw, and rollup %d still differs from raw afterwards (%s)", id.p, id.o, j, class)
+		}
+	}
+	return class, bad
+}
+
+func (f *fakeCH) rollupVerdict0(j int, id identity, p *fpart, giveUps map[int]int) (class, bad string) {
 	t := f.truth
 	ps := t.pushes[j-1][id]
 	if len(ps) == 1 {
@@ -306,7 +404,15 @@ func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int
 				return "rollup_short_disk_lost_rollup_part_neither", ""
 			}
 		}
-		return "rollup_short_disk_lost_rollup_part_neither_open_claim", "" // no process had acknowledged the row yet
+		// no process had acknowledged the row when its rollup part was lost: a claim held it. The same limit as above, but
+		// only if a process acknowledged the row after the loss (the claim ended normally on the raw part); a row that
+		// nobody ever acknowledged must come again with a push of its own, so its absence is a failure.
+		for _, a := range t.acked[id] {
+			if a.After(at) {
+				return "rollup_short_disk_lost_rollup_part_neither_open_claim", ""
+			}
+		}
+		return "", fmt.Sprintf("SHORT: the rollup part of %s was lost with the disk while a claim held the row, nobody acknowledged it afterwards and nobody counted it", p.token)
 	}
 	if !t.failed[pushKey{j, own}] {
 		return "", fmt.Sprintf("SHORT: raw holds it under %s, whose push did not fail", p.token)
@@ -317,15 +423,28 @@ func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int
 	if f.wasCounted(id, p, own, giveUps) {
 		return "rollup_short_counted", ""
 	}
+	// The push of the token failed and nobody counted it. The part is met by claims of other processes while young
+	// (t.seen: only meetings younger than identical_retry_timeout are kept: those can heal). A claim that FINISHED
+	// after meeting it young (its process acknowledged a row of the part) must have healed or counted: that is a bug.
+	// If every claim that met it young ended without finishing (the process lost the partition, was stopped, or the
+	// claim was cancelled, however long the process lived), the first claim that finished met the part old, and the
+	// sink has no way to know: the documented residual (delivery.md (i)).
 	for k, at := range t.seen {
 		if k.part != p.id {
 			continue
 		}
-		if end, ok := t.ended[k.proc]; !ok || end.Sub(at) > 2*time.Minute {
-			return "", fmt.Sprintf("SHORT: the push of %s failed, process %d met its part %s after its commit, and nobody counted it", p.token, k.proc, at.Sub(p.created).Round(time.Second))
+		for _, rid := range t.raw[own] {
+			if a, ok := t.acked[rid][k.proc]; ok && a.After(at) {
+				return "", fmt.Sprintf("SHORT: the push of %s failed, a claim of process %d met its part %s after its commit, finished (it acknowledged row (%d,%d)) and nobody counted it", p.token, k.proc, at.Sub(p.created).Round(time.Second), rid.p, rid.o)
+			}
 		}
 	}
-	return "rollup_short_stale", ""
+	for k := range t.seen {
+		if k.part == p.id {
+			return "rollup_short_stale", "" // every claim that met it young ended without finishing
+		}
+	}
+	return "rollup_short_late_claim", "" // nobody met it young: the claim that finished first saw it older than identical_retry_timeout
 }
 
 // anyFailed: a rollup push of the token failed after raw committed.
@@ -350,9 +469,10 @@ func (f *fakeCH) otherRows(j int, k bkey) bool {
 	return false
 }
 
-// wasCounted: the sink counted the row's raw part as unverified (RollupsUnverified), or a process gave up its
-// identical retries of the token and counted them.
-func (f *fakeCH) wasCounted(id identity, p *fpart, own bkey, giveUps map[int]int) bool {
+// wasCounted: the sink counted the row's raw part as unverified (RollupsUnverified), by a heal that gave up (its log
+// line names the token) or by a process that gave up its identical retries of the token or found its rejected INSERT's
+// rows stored (the count belongs to the token of that process's last failed INSERT). A count excuses ITS token only.
+func (f *fakeCH) wasCounted(id identity, p *fpart, own bkey, _ map[int]int) bool {
 	t := f.truth
 	t.cmu.Lock()
 	defer t.cmu.Unlock()
@@ -362,7 +482,7 @@ func (f *fakeCH) wasCounted(id identity, p *fpart, own bkey, giveUps map[int]int
 		}
 	}
 	for proc, failed := range t.sent[own] {
-		if failed && (t.gaveUp[proc][own] || len(t.gaveUp[proc]) < giveUps[proc]) {
+		if failed && t.unverTok[proc][own] > 0 {
 			if t.gaveUp[proc] == nil {
 				t.gaveUp[proc] = map[bkey]bool{}
 			}
@@ -371,13 +491,28 @@ func (f *fakeCH) wasCounted(id identity, p *fpart, own bkey, giveUps map[int]int
 		}
 	}
 	// a process whose own INSERT with this row was rejected with a data error, and that then found the row stored
-	// (another process's unit: loop.go, case sendDataErr, RollupsUnverified(1)): at most as many counts as it counted
+	// (another process's unit: loop.go, case sendDataErr, RollupsUnverified(1)): its count of THAT INSERT's token, and at
+	// most as many parts as it counted
 	for proc, rows := range t.dataErr {
-		if _, met := t.seen[seenKey{p.id, proc}]; met && rows[id] && t.dataUsed[proc]+len(t.gaveUp[proc]) < giveUps[proc] {
+		tok, ok := rows[id]
+		if _, met := t.seen[seenKey{p.id, proc}]; !ok || !met {
+			continue
+		}
+		used := t.dataUsed[proc][tok]
+		if used[p.id] {
+			return true
+		}
+		if t.unverTok[proc][tok] > len(used) {
 			if t.dataUsed == nil {
-				t.dataUsed = map[int]int{}
+				t.dataUsed = map[int]map[bkey]map[int]bool{}
 			}
-			t.dataUsed[proc]++
+			if t.dataUsed[proc] == nil {
+				t.dataUsed[proc] = map[bkey]map[int]bool{}
+			}
+			if t.dataUsed[proc][tok] == nil {
+				t.dataUsed[proc][tok] = map[int]bool{}
+			}
+			t.dataUsed[proc][tok][p.id] = true
 			return true
 		}
 	}

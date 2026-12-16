@@ -3,6 +3,7 @@ package sink
 import (
 	"fmt"
 	"math/rand"
+	"slices"
 	"time"
 )
 
@@ -133,7 +134,11 @@ func (f *fakeCH) loseRecords(tables []int, shard int, from, to time.Time, newPat
 	f.evict()
 	for _, j := range tables {
 		t := f.keeper[j]
+		before := slices.Clone(t.order)
 		n := t.drop(shard, func(_ int, at time.Time) bool { return !at.Before(from) && (to.IsZero() || at.Before(to)) })
+		if j == 0 {
+			f.noteLostRaw(before, shard)
+		}
 		if newPath {
 			t.created[shard] = 0
 		}
@@ -257,5 +262,38 @@ func (f *fakeCH) loseReplica() (string, int) {
 func (f *fakeCH) note(format string, args ...any) {
 	if f.logOn {
 		f.evlog = append(f.evlog, f.clock.Now().Format("15:04:05.000")+" "+fmt.Sprintf(format, args...))
+	}
+}
+
+// noteLostRaw: raw's records that were just dropped (before: the table's order before the drop). A token whose raw
+// part is committed but not yet Active anywhere (silentUntil) is the case of a restore from a snapshot without a raise
+// that the next owner's identical INSERT cannot be fenced against: the same token, stored twice. It is recorded with
+// the cell, so that check() can excuse a raw DUP of exactly that token if no raise followed. Caller holds f.mu.
+func (f *fakeCH) noteLostRaw(before []bkey, shard int) {
+	now := f.clock.Now()
+	for _, k := range before {
+		if k.shard != shard || f.keeper[0].has[k] {
+			continue
+		}
+		silent := false
+		for _, p := range f.parts {
+			if p.inKeeper && p.shard == k.shard && p.day == k.day && p.token == k.token && now.Before(p.silentUntil) {
+				silent = true
+			}
+		}
+		if !silent {
+			continue
+		}
+		ct, ok := parseClaimToken(k.token)
+		if !ok {
+			continue
+		}
+		if f.truth.silentLost == nil {
+			f.truth.silentLost = map[bkey]cellGen{}
+			f.truth.silentLostAt = map[cellGen]time.Time{}
+		}
+		c := cellGen{ct.partition, k.day, k.shard, ct.gen}
+		f.truth.silentLost[k] = c
+		f.truth.silentLostAt[c] = now
 	}
 }
