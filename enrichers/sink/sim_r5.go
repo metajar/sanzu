@@ -43,6 +43,9 @@ func (f *fakeCH) gotOK(proc int, req InsertRequest) {
 		f.okSeen = map[okCell]*okUnits{}
 	}
 	u := f.okSeen[c]
+	if u != nil && req.Gen < u.gen {
+		return // a late OK of an older generation says nothing about the newer one
+	}
 	if u == nil || u.gen != req.Gen {
 		u = &okUnits{gen: req.Gen, units: map[uint32]okUnit{}}
 		f.okSeen[c] = u

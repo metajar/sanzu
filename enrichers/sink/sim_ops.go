@@ -2,6 +2,7 @@ package sink
 
 import (
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -155,6 +156,7 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32, queryID stri
 	if !f.truth.used[c][unit] || f.held(c)[unit] {
 		return
 	}
+	SimUnitReuse.Add(1)
 	now := f.clock.Now()
 	// The index was chosen at the claim's last lookup before the send that landed: what the INSERT log showed
 	// later, when an identical retry lands, was not available to that choice.
@@ -173,13 +175,13 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32, queryID stri
 		}
 		// A replica that was silent is read again historyRedo after it answers, and the read waits for the next
 		// incremental read (historyTTL): until then the sink may not have seen its rows (history.go).
-		up := !f.isDown(l.replica) && now.Sub(f.down[l.replica]) > historyRedo+historyTTL
+		up := !f.isDown(l.replica) && now.Sub(f.down[l.replica]) >= historyRedo+historyTTL
 		switch {
 		case !l.finished && !f.committedQ[l.qid]:
 			// the error row of an attempt that stored nothing is no evidence of a used index
 		case !up:
 			cause["replica_silent_or_just_back"] = true // R4: a silent replica does not hold; read again later
-		case first.Sub(l.flushed) <= historyTTL && !(l.finished && f.readSeen(queryID, l, first)):
+		case first.Sub(l.flushed) < historyTTL && !(l.finished && f.readSeen(queryID, l, first)):
 			// the sink reads new entries when its newest read is historyTTL old; the overlap (historyOverlap) covers the flush
 			cause["log_row_not_read_yet"] = true
 		case !l.finished:
@@ -430,7 +432,7 @@ func (f *fakeCH) noRaiseAfter(m map[cellGen]time.Time, c cellGen) bool {
 		}
 	}
 	for g, t := range first {
-		if g > c.gen && t.After(at) {
+		if g > c.gen && !t.Before(at) { // a raise in the same instant counts: a tie never excuses
 			return false
 		}
 	}
@@ -475,6 +477,175 @@ func (f *fakeCH) dupSilentLost(id identity) bool {
 	}
 	c, ok := f.truth.silentLost[*tok]
 	return ok && f.noRaiseAfter(f.truth.silentLostAt, c)
+}
+
+// noteRecordLost: a fault took raw's record of the token at that time. Caller holds f.mu.
+func (f *fakeCH) noteRecordLost(k bkey, at time.Time) {
+	if f.rawRecordLost == nil {
+		f.rawRecordLost = map[bkey][]time.Time{}
+	}
+	f.rawRecordLost[k] = append(f.rawRecordLost[k], at)
+}
+
+// raisedBetween: a generation above gen showed on its first replica in (from, to].
+func (f *fakeCH) raisedBetween(gen uint32, from, to time.Time) bool {
+	first := map[uint32]time.Time{}
+	for _, r := range f.logs.gens {
+		if t, ok := first[r.gen]; !ok || r.at.Before(t) {
+			first[r.gen] = r.at
+		}
+	}
+	for g, t := range first {
+		if g > gen && !t.Before(from) && !t.After(to) { // both ends count: a tie never excuses
+			return true
+		}
+	}
+	return false
+}
+
+// What became of the push of a raw copy's rows to a rollup. A push that the rollup dropped, or that died with its
+// sender, is none of them.
+const (
+	pushLanded    = "landed"
+	pushCutOutage = "cut by a Keeper outage"
+	pushCutMVFail = "failed in the view"
+)
+
+// notePush: a push under k to rollup j landed or was cut. It belongs to the newest committed copy of the token: a re-send
+// that raw drops carries that copy's rows. What has landed stays so. Caller holds f.mu.
+func (f *fakeCH) notePush(j int, k bkey, what string) {
+	for _, p := range slices.Backward(f.parts) {
+		if p.inKeeper && p.shard == k.shard && p.day == k.day && p.token == k.token {
+			if p.pushes == nil {
+				p.pushes = map[int]string{}
+			}
+			if p.pushes[j] != pushLanded {
+				p.pushes[j] = what
+			}
+			return
+		}
+	}
+}
+
+// notePushCut: the INSERT ended before it reached the rollups from j on; those that hold its record lost nothing.
+func (f *fakeCH) notePushCut(j int, k bkey, why string) {
+	for ; j <= f.cfg.rollups; j++ {
+		if !f.keeper[j].has[k] {
+			f.notePush(j, k, why)
+		}
+	}
+}
+
+// The sink says what it is about to send: a claim's INSERT ("send") or a heal.
+const (
+	lineClaim = "send"
+	lineHeal  = "healing rollups: re-sending the identical INSERT of a stored part"
+)
+
+type sendLineKey struct {
+	proc  int
+	token string
+}
+
+type sendLine struct {
+	from string
+	last *sendRec // the last INSERT since the line
+}
+
+// sendLine notes such a line of process proc.
+func (f *fakeCH) sendLine(proc int, r slog.Record) {
+	if r.Message != lineClaim && r.Message != lineHeal {
+		return
+	}
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key != "token" {
+			return true
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.sendLines == nil {
+			f.sendLines = map[sendLineKey]*sendLine{}
+		}
+		f.sendLines[sendLineKey{proc, a.Value.String()}] = &sendLine{from: r.Message}
+		return false
+	})
+}
+
+// resent: the INSERT that created the copy was a heal's, or the same process's identical retry. A claim that sends rows
+// which raw shows is neither: the records would hide that bug.
+func (f *fakeCH) resent(k bkey, p *fpart) bool {
+	return slices.ContainsFunc(f.truth.sends[k], func(s *sendRec) bool {
+		return s.qid == p.qid && p.qid != "" && (s.from == lineHeal || s.retry)
+	})
+}
+
+// dupRecordLostHealed: raw holds the row more than once because Keeper lost raw's deduplication record of a stored part
+// and the part's identical INSERT was sent again before the operator raised the generation, which the runbook demands
+// after such a loss. All of: every copy has the same token; between each copy and the next one a fault took raw's record
+// of it; no raise for the cell between that loss and the next copy; the copies hold the same rows; each later copy comes
+// from a heal or an identical retry. And the rollups, either
+//   - dup_record_lost_healed: every rollup holds the row exactly as often as raw, or
+//   - dup_record_lost_healed_rollup_behind: each rollup holds it once per copy whose push landed there, at least once, and
+//     a Keeper outage or a failing view cut the push of every other copy.
+//
+// Any other DUP stays a failure. A row that it excuses is noted: check() does not judge its rollups a second time.
+func (f *fakeCH) dupRecordLostHealed(id identity) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var copies []*fpart
+	for _, p := range f.parts {
+		if p.inKeeper && slices.ContainsFunc(p.rows, func(r frow) bool { return r.p == id.p && r.o == id.o && r.t == id.t }) {
+			copies = append(copies, p)
+		}
+	}
+	if len(copies) < 2 {
+		return ""
+	}
+	slices.SortFunc(copies, func(a, b *fpart) int { return a.id - b.id }) // the order in which they were committed
+	k := bkey{copies[0].shard, copies[0].day, copies[0].token}
+	ct, ok := parseClaimToken(k.token)
+	if !ok {
+		return ""
+	}
+	for i, p := range copies[1:] {
+		prev := copies[i]
+		if (bkey{p.shard, p.day, p.token}) != k || !slices.Equal(p.rows, prev.rows) || !f.resent(k, p) {
+			return ""
+		}
+		if !slices.ContainsFunc(f.rawRecordLost[k], func(lost time.Time) bool {
+			return lost.After(prev.created) && lost.Before(p.created) && !f.raisedBetween(ct.gen, lost, p.created)
+		}) {
+			return ""
+		}
+	}
+	class := "dup_record_lost_healed"
+	for j := range f.rollup {
+		if int(f.rollup[j][id]) != len(copies) {
+			class = "dup_record_lost_healed_rollup_behind"
+		}
+	}
+	if class != "dup_record_lost_healed" {
+		for j := range f.rollup {
+			landed := 0
+			for _, p := range copies {
+				switch p.pushes[j+1] {
+				case pushLanded:
+					landed++
+				case pushCutOutage, pushCutMVFail:
+				default:
+					return ""
+				}
+			}
+			if landed < 1 || int(f.rollup[j][id]) != landed {
+				return ""
+			}
+		}
+	}
+	if f.dupHealed == nil {
+		f.dupHealed = map[identity]string{}
+	}
+	f.dupHealed[id] = class
+	return class
 }
 
 // diskLostCell: a unit reused as reuse_failed_row_disk_lost, with the rows it carried when they were lost.
@@ -647,3 +818,6 @@ func (f *fakeCH) retriedWithin(hour int64, d time.Duration) bool {
 	at, ok := f.resentHour[hour]
 	return ok && f.clock.Now().Sub(at) <= d
 }
+
+// SimUnitReuse counts the INSERTs under a unit that was used before and whose rows are gone, whatever excuses them.
+var SimUnitReuse atomic.Int64

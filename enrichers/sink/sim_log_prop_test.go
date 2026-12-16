@@ -77,12 +77,12 @@ func TestFakeServerLogs(t *testing.T) {
 		created, known bool
 	}{
 		{name: "nothing logged"},
-		{name: "created", parts: []partRow{{"b", "ch-1-1", now, true}}, created: true, known: true},
-		{name: "created, not flushed", parts: []partRow{{"b", "ch-1-1", now.Add(time.Minute), true}, {"a", "ch-1-1", now, false}},
+		{name: "created", parts: []partRow{{qid: "b", replica: "ch-1-1", flushed: now, created: true}}, created: true, known: true},
+		{name: "created, not flushed", parts: []partRow{{qid: "b", replica: "ch-1-1", flushed: now.Add(time.Minute), created: true}, {qid: "a", replica: "ch-1-1", flushed: now, created: false}},
 			ended: map[string]time.Time{"b": now.Add(time.Minute)}},
-		{name: "all logged, a replica down", parts: []partRow{{"a", "ch-1-1", now, false}, {"b", "ch-1-1", now, false}}, down: true, known: true},
-		{name: "one attempt not logged, ended long ago", parts: []partRow{{"a", "ch-1-1", now, false}}, known: true},
-		{name: "one attempt not logged, a replica down", parts: []partRow{{"a", "ch-1-1", now, false}}, down: true},
+		{name: "all logged, a replica down", parts: []partRow{{qid: "a", replica: "ch-1-1", flushed: now, created: false}, {qid: "b", replica: "ch-1-1", flushed: now, created: false}}, down: true, known: true},
+		{name: "one attempt not logged, ended long ago", parts: []partRow{{qid: "a", replica: "ch-1-1", flushed: now, created: false}}, known: true},
+		{name: "one attempt not logged, a replica down", parts: []partRow{{qid: "a", replica: "ch-1-1", flushed: now, created: false}}, down: true},
 	} {
 		f.logs.parts, f.logs.ended, f.down = tc.parts, tc.ended, map[string]time.Time{}
 		if tc.down {

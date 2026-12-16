@@ -68,6 +68,15 @@ func (s *statesSim) replay(gone map[identity]bool, replay bool) {
 	for id := range gone {
 		if id.o < s.kparts[id.p].committed {
 			s.gone[id] = true
+			if s.goneAt == nil {
+				s.goneAt = map[identity]time.Time{}
+			}
+			s.goneAt[id] = time.Now()
+			if s.goneOrd == nil {
+				s.goneOrd = map[identity]int64{}
+			}
+			s.goneOrd[id] = s.ord.Add(1)
+			s.note("GONE p%d row %d: deleted by the operator, not to be read again", id.p, id.o)
 		}
 	}
 }
@@ -1010,7 +1019,7 @@ func (s *statesSim) rebuildLoop() {
 			if _, has := pastSince[h]; !has {
 				pastSince[h] = now
 			}
-			quiet := time.Hour
+			quiet := max(time.Hour, s.fake.winSec) // a heal may re-send up to the window after the rows' INSERT
 			if s.st.earlyRebuild {
 				quiet = 0
 			}
@@ -1724,11 +1733,14 @@ func TestReuseBelowOwnOKIsAViolation(t *testing.T) {
 		err  error
 		unit uint32
 		want bool
+		late uint32 // a late OK of this older or newer generation after it (0: none)
 	}{
-		{"own OK for u2, u1 taken", 1, nil, 1, true},
-		{"own OK for u2, u2 taken again with other rows", 1, nil, 2, true},
-		{"a new process", 2, nil, 1, false},
-		{"the outcome was unknown", 1, context.DeadlineExceeded, 1, false},
+		{"own OK for u2, u1 taken", 1, nil, 1, true, 0},
+		{"own OK for u2, u2 taken again with other rows", 1, nil, 2, true, 0},
+		{"a new process", 2, nil, 1, false, 0},
+		{"the outcome was unknown", 1, context.DeadlineExceeded, 1, false, 0},
+		{"a late OK of an older generation forgets nothing", 1, nil, 1, true, 4},
+		{"an OK of a newer generation starts anew", 1, nil, 1, false, 6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clock := newVClock()
@@ -1737,6 +1749,9 @@ func TestReuseBelowOwnOKIsAViolation(t *testing.T) {
 			f.truth.commit(bkey{0, 20260101, "t1"}, 0, 5, 1)
 			f.truth.commit(bkey{0, 20260101, "t2"}, 0, 5, 2) // both units used, rows and log lost
 			f.outcome(1, InsertRequest{Partition: 0, Day: 20260101, Token: "t2", Gen: 5, Unit: 2, Rows: []*Row{{Partition: 0, Offset: 3}}}, tc.err)
+			if tc.late > 0 {
+				f.outcome(1, InsertRequest{Partition: 0, Day: 20260101, Token: "old", Gen: tc.late, Unit: 1, Rows: []*Row{{Partition: 0, Offset: 1}}}, nil)
+			}
 			clock.Add(time.Minute)
 			q := LookupQuery{Day: 20260101, Partition: 0, Offsets: []int64{7}}
 			f.looking(tc.proc, q)
@@ -1747,5 +1762,346 @@ func TestReuseBelowOwnOKIsAViolation(t *testing.T) {
 				t.Errorf("violation=%v, want %v (shown %v, rules %v)", got, tc.want, f.truth.shown, f.truth.rules)
 			}
 		})
+	}
+}
+
+// holeLoop: the two situations of "a number is never used again", the same in the intact sink and every variant (own
+// random source). The operator deletes one committed unit of a cell, rows of the rollups too, and the INSERT log is lost
+// on every replica. Either the cell's newest top unit goes while Connect keeps running (the process that wrote it must
+// still hold: R5), or a unit below the top goes and every process is restarted (only the hole in raw is left: R3).
+func (s *statesSim) holeLoop() {
+	defer s.loops.Done()
+	r := rand.New(rand.NewSource(s.st.seed*9176 + 7))
+	for s.nap(2*time.Minute + time.Duration(r.Int63n(int64(20*time.Minute)))) {
+		top := r.Intn(2) == 0
+		pick := r.Intn(1 << 20)
+		select {
+		case s.ops <- struct{}{}:
+		default:
+			continue // an operator action runs
+		}
+		s.deleteUnit(top, pick)
+		<-s.ops
+	}
+}
+
+func (s *statesSim) deleteUnit(top bool, pick int) {
+	committed := map[int32]int64{}
+	s.mu.Lock()
+	for p, kp := range s.kparts {
+		committed[int32(p)] = kp.committed
+	}
+	s.mu.Unlock()
+	f := s.fake
+	f.mu.Lock()
+	g := f.maxGen()
+	high := map[cellGen]uint32{}
+	open := map[cellGen]map[uint32]bool{} // units with a row whose offset is not committed yet: left alone
+	newest := map[cellGen]time.Time{}
+	var order []cellGen
+	for _, p := range f.parts {
+		if !p.inKeeper || p.unit == 0 || len(p.rows) == 0 || p.gen != g {
+			continue
+		}
+		c := cellGen{p.rows[0].p, p.day, p.shard, p.gen}
+		if high[c] == 0 {
+			order = append(order, c)
+			open[c] = map[uint32]bool{}
+		}
+		if p.unit >= high[c] {
+			high[c], newest[c] = p.unit, p.created
+		}
+		for _, x := range p.rows {
+			if x.o >= committed[x.p] {
+				open[c][p.unit] = true
+			}
+		}
+	}
+	var cell cellGen
+	var unit uint32
+	if top {
+		var at time.Time
+		for _, c := range order {
+			if !open[c][high[c]] && newest[c].After(at) {
+				cell, unit, at = c, high[c], newest[c]
+			}
+		}
+	} else {
+		var ok []cellGen
+		for _, c := range order {
+			if high[c] > 1 && !open[c][high[c]-1] {
+				ok = append(ok, c)
+			}
+		}
+		if len(ok) > 0 {
+			cell = ok[pick%len(ok)]
+			unit = high[cell] - 1
+		}
+	}
+	if unit == 0 {
+		f.mu.Unlock()
+		return
+	}
+	gone := f.deleteWhere(true, func(p *fpart, _ frow) bool {
+		return p.inKeeper && p.unit == unit && len(p.rows) > 0 && cellGen{p.rows[0].p, p.day, p.shard, p.gen} == cell
+	})
+	f.note("HOLE: unit %d of %+v deleted (top: %v), %d rows, and the INSERT log is lost", unit, cell, top, len(gone))
+	f.mu.Unlock()
+	if len(gone) == 0 {
+		return
+	}
+	for _, rep := range f.allReplicas() {
+		f.loseLogs(rep, time.Time{}, time.Now().Add(time.Hour))
+	}
+	s.replay(gone, false)
+	if top {
+		s.reach.add("hole_top_unit_deleted", 1)
+		return
+	}
+	s.reach.add("hole_middle_unit_deleted", 1)
+	for i := range s.slots {
+		s.mu.Lock()
+		on := s.live[i]
+		s.mu.Unlock()
+		if on {
+			s.end(i, false)
+		}
+	}
+	s.server.Wait()
+	s.mu.Lock()
+	for p := range s.kparts {
+		s.kparts[p].owner = -1
+	}
+	s.mu.Unlock()
+	for i := range s.slots {
+		s.start(i)
+	}
+	for p := range s.kparts {
+		s.handoff(int32(p), -1)
+	}
+}
+
+// lateSender: a sender still at its identical re-send while its partition is already another process's, in the seeds
+// with the hour rebuild, the same in the intact sink and every variant (own random source). This INSERT's raw part
+// commits and its pushes die; its sender's further attempts are refused for a while, within identical_retry_timeout; the
+// query_log rows of that moment are lost and its partition moves on. The other process usually heals the rows (the
+// fake's part origins do not come from the logs): TestHourRebuildBeforeTheLateSender has the case where it cannot.
+func (s *statesSim) lateSender(p *proc, req InsertRequest) bool {
+	if !s.st.rebuild || req.Unit == 0 || p.killed.Load() {
+		return false
+	}
+	slot := s.slotOf(p.w.id)
+	s.mu.Lock()
+	if s.lateRNG == nil {
+		s.lateRNG = rand.New(rand.NewSource(s.st.seed*8647 + 13))
+	}
+	wait := 5*time.Minute + time.Duration(s.lateRNG.Int63n(int64(4*time.Minute+30*time.Second)))
+	// a rebuild can only come in between for rows of an hour that ends before the sender's last attempt
+	ends := time.Unix((req.Rows[0].Time/3600+1)*3600, 0)
+	if s.lateTok == nil {
+		s.lateTok = map[string]bool{}
+	}
+	hit := !s.lateTok[req.Token] && time.Until(ends) < wait-2*time.Minute && s.lateRNG.Float64() < 0.5
+	if hit {
+		s.lateTok[req.Token] = true // once: the sender's later attempts push as usual
+	}
+	s.mu.Unlock()
+	if !hit || slot < 0 {
+		return false
+	}
+	p.mu.Lock()
+	p.refused = time.Now().Add(wait)
+	p.mu.Unlock()
+	s.reach.add("late_sender", 1)
+	s.note("LATE SENDER W%d p%d tok=%s refused for %v", p.w.id, req.Partition, req.Token, wait.Round(time.Second))
+	return true
+}
+
+// lateLanded: the dropped INSERT's raw part is there; its query_log rows are lost and its partition moves on.
+func (s *statesSim) lateLanded(p *proc, part int32, sent time.Time) {
+	for _, rep := range s.fake.allReplicas() {
+		s.fake.loseLogs(rep, sent, time.Now().Add(time.Second))
+	}
+	if slot := s.slotOf(p.w.id); slot >= 0 {
+		s.handoff(part, slot)
+	}
+}
+
+// raiseBehindDrop: what "never heal an older generation" is about, the same in the intact sink and every variant (own
+// random source). An INSERT's raw part commits and its pushes die; Connect is stopped before a retry gets through; the
+// operator rebuilds the rollups from raw and raises the generation (runbook); Connect starts again at once and reads the
+// rows again, while their part is young. Healing it would push rows the rebuild has counted.
+func (s *statesSim) raiseBehindDrop() {
+	defer s.loops.Done()
+	r := rand.New(rand.NewSource(s.st.seed*5443 + 11))
+	for s.nap(5*time.Minute + time.Duration(r.Int63n(int64(40*time.Minute)))) {
+		slot := r.Intn(s.st.procs)
+		select {
+		case s.ops <- struct{}{}:
+		default:
+			continue // an operator action runs
+		}
+		s.raiseBehind(slot)
+		<-s.ops
+	}
+}
+
+func (s *statesSim) raiseBehind(slot int) {
+	s.mu.Lock()
+	p, on := s.slots[slot], s.live[slot]
+	s.mu.Unlock()
+	if !on {
+		return
+	}
+	told := make(chan struct{})
+	p.mu.Lock()
+	p.dropNext = told
+	p.mu.Unlock()
+	select {
+	case <-told:
+	case <-time.After(time.Minute):
+		p.mu.Lock()
+		armed := p.dropNext != nil
+		p.dropNext = nil
+		p.mu.Unlock()
+		if armed {
+			return // it sent nothing
+		}
+		<-told
+	}
+	for i := range s.slots {
+		s.mu.Lock()
+		on := s.live[i]
+		s.mu.Unlock()
+		if on {
+			s.end(i, true)
+		}
+	}
+	s.server.Wait()
+	s.mu.Lock()
+	for part := range s.kparts {
+		s.kparts[part].owner = -1
+	}
+	s.mu.Unlock()
+	// The runbook's script makes the generation usable 15 minutes after the raise, which covers an INSERT still on its
+	// way; 0 is for tests only. One minute after the old processes' last INSERT ended covers that here: the fake's part
+	// shows on the other replicas within its activation (5 s) and fetch lag (about 30 s).
+	time.Sleep(time.Minute)
+	s.fake.rebuildRollups()
+	s.raiseGen(0, time.Second)
+	s.reach.add("raise_behind_dropped_pushes", 1)
+	for i := range s.slots {
+		s.start(i)
+	}
+	for part := range s.kparts {
+		s.handoff(int32(part), -1)
+	}
+}
+
+// ghostTwin: the state "counted as not stored at once" is about, from a real sequence: an INSERT's first attempt left its
+// part on one replica only (cut off before the Keeper commit), the identical re-send committed on the other. The sender
+// dies before it commits the offsets, and the replica with the committed part is silent for a moment, so that the next
+// claim's first answer shows only the unlisted part. Own random source.
+func (s *statesSim) ghostTwin(p *proc, req InsertRequest) bool {
+	f := s.fake
+	f.mu.Lock()
+	var committed string
+	ghost := false
+	for _, q := range f.parts {
+		if q.token != req.Token || q.visibleAt == nil {
+			continue
+		}
+		if q.inKeeper {
+			committed = q.local
+		} else if q.discardAt.After(f.clock.Now()) {
+			ghost = true
+		}
+	}
+	f.mu.Unlock()
+	slot := s.slotOf(p.w.id)
+	if !ghost || committed == "" || slot < 0 || p.killed.Load() {
+		return false
+	}
+	s.mu.Lock()
+	if s.ghostRNG == nil {
+		s.ghostRNG = rand.New(rand.NewSource(s.st.seed*6067 + 1))
+	}
+	silent := 3*time.Second + time.Duration(s.ghostRNG.Int63n(int64(30*time.Second)))
+	s.mu.Unlock()
+	select {
+	case s.ops <- struct{}{}:
+	default:
+		return false // an operator action runs
+	}
+	f.mu.Lock()
+	if f.down == nil {
+		f.down = map[string]time.Time{}
+	}
+	f.down[committed] = f.clock.Now().Add(silent)
+	f.mu.Unlock()
+	s.reach.add("ghost_twin_sender_dies", 1)
+	p.killed.Store(true)
+	p.die()
+	s.loops.Add(1)
+	go func() {
+		defer s.loops.Done()
+		defer func() { <-s.ops }()
+		s.mu.Lock()
+		id := s.slots[slot].w.id
+		var mine []int32
+		for part, kp := range s.kparts {
+			if kp.owner == id {
+				mine = append(mine, int32(part))
+			}
+		}
+		s.mu.Unlock()
+		s.end(slot, true)
+		for _, part := range mine {
+			s.handoff(part, slot)
+		}
+		time.Sleep(time.Second)
+		s.start(slot)
+	}()
+	return true
+}
+
+// ackedRows takes back the excuse of a row that is gone from raw (s.gone) when a block that was read after the delete is
+// acknowledged. A block read before the operator's delete says nothing about the row after it. Caller holds s.mu.
+func (s *statesSim) ackedRows(rows []Row, readAt time.Time, readOrd int64) {
+	for _, r := range rows {
+		id := identity{r.Partition, r.Offset, r.Time}
+		if !s.gone[id] {
+			continue
+		}
+		if provenBefore(readAt, int(readOrd), s.goneAt[id], int(s.goneOrd[id])) {
+			s.note("ACK p%d row %d of a block read %s, before the delete at %s: the excuse stays", id.p, id.o,
+				readAt.Format("15:04:05.000"), s.goneAt[id].Format("15:04:05.000"))
+			continue
+		}
+		delete(s.gone, id)
+	}
+}
+
+// The excuse of a deleted row stays when a block read before the delete is acknowledged after it, and ends when a block
+// read after it is: the row is then missing from raw although it was delivered again, a LOSS.
+func TestAckOfABlockReadBeforeTheDeleteKeepsTheExcuse(t *testing.T) {
+	// read at, relative to the delete; with one instant the event numbers decide (the delete is number 2)
+	for _, tc := range []struct {
+		read  time.Duration
+		ord   int64
+		after bool // the read is not known to be older than the delete
+	}{{-time.Second, 0, false}, {time.Second, 0, true}, {0, 1, false}, {0, 3, true}, {0, 0, true}} {
+		clock := newVClock()
+		row := Row{Partition: 0, Offset: 0, Time: 100}
+		id := identity{0, 0, 100}
+		h := &harness{sc: scenario{partitions: 1, rows: 1, shards: 1}, clock: clock, failed: map[identity]bool{}, badSet: map[identity]bool{},
+			decSet: map[identity]bool{}, dead: map[int]bool{}, kparts: []*kpart{{rows: []Row{row}, end: 1, committed: 1}},
+			fake: newFake(clock, 1, 1, faultCfg{}), gone: map[identity]bool{id: true}}
+		s := &statesSim{harness: h, goneAt: map[identity]time.Time{id: clock.Now()}, goneOrd: map[identity]int64{id: 2}}
+		s.ackedRows([]Row{row}, clock.Now().Add(tc.read), tc.ord)
+		loss := slices.ContainsFunc(h.check(), func(v string) bool { return strings.HasPrefix(v, "LOSS ") })
+		if loss != tc.after {
+			t.Errorf("read %s from the delete (event %d): LOSS reported %v, want %v", tc.read, tc.ord, loss, tc.after)
+		}
 	}
 }

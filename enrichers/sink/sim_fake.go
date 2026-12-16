@@ -62,6 +62,7 @@ type missKey struct {
 }
 
 type faultCfg struct {
+	liveOutage  bool    // Keeper outages shaped like the live one (see Insert)
 	pErrBefore  float64 // INSERT fails before any effect
 	pLostReply  float64 // INSERT applied, reply lost
 	pMVFail     float64 // a rollup push fails after the raw commit
@@ -98,6 +99,8 @@ type fpart struct {
 	inKeeper    bool
 	discardAt   time.Time // zero: never
 	silentUntil time.Time // committed in Keeper, not Active anywhere and in no replica's queue yet
+	// pushes: per rollup (1..) what became of the push of this copy's rows (notePush, sim_ops.go)
+	pushes map[int]string
 }
 
 type frow struct {
@@ -132,6 +135,11 @@ type fakeCH struct {
 	logs serverLogs
 	// truth: what happened to every rollup push (sim_truth.go)
 	truth *truth
+	// rawRecordLost: when a fault took raw's deduplication record of a token (not the table's own eviction); dupHealed:
+	// the rows that dupRecordLostHealed excused (sim_ops.go)
+	rawRecordLost map[bkey][]time.Time
+	dupHealed     map[identity]string       // and the class
+	sendLines     map[sendLineKey]*sendLine // the sink's line before it sends under a token: a claim or a heal
 	// script (test hook): forces the outcome of an INSERT before the random faults are drawn
 	script func(req InsertRequest) *scripted
 	// mislabel (test hook): the identity a row is stored under (its JSON says another partition,
@@ -193,31 +201,39 @@ type fakeCH struct {
 	inGap     func() // test hook: runs (f.mu not held) in the gap before a push
 	overtakes int    // pushes dropped because an INSERT with the same token and OTHER rows registered the record in between
 
-	outUntil          time.Time // Keeper is back
-	outRestart        time.Time // the table accepts INSERTs again
-	outages           int
-	outIv             []interval // every outage from its start to 6 min after its restart (the part check): what can hold a claim by itself
-	outCutPushes      int        // INSERTs whose rollup pushes an outage cut off after the raw commit
-	outageParts       int        // INSERTs cut off in their commit that left an unlisted part on one replica
-	detailForeignKept int        // one-part misses that dropped the part of the claim's own row while a foreign hit of that offset stayed
-	detailPartMisses  int        // detail misses that left out one part only
-	detailMisses      int        // detail queries that found nothing (pDetailMiss)
-	silentLookups     int        // lookups answered while every replica of some shard was silent
-	insertSizes       []int
-	dataErrCalls      int
-	trace             map[identity][]string
-	evlog             []string
-	logOn             bool
-	extraInsert       func(req InsertRequest) error // test hook, may fail an INSERT before any effect
-	afterInsert       func(req InsertRequest)       // test hook, after an INSERT's effect (f.mu held)
-	dropMV            func(req InsertRequest) bool  // test hook: the raw part commits, the rollup pushes die with the query (a cancelled INSERT)
-	noQueryLog        bool                          // part_log/query_log have no entry (PartOrigins incomplete)
-	originsErr        error                         // PartOrigins fails with this (a missing grant)
-	blockReused       bool                          // PartRows: the block number now holds another partition's rows
-	originsSince      []time.Duration               // sinceSeen of every PartOrigins call
-	mvLogLag          int                           // PartOrigins reports no rollup parts for this many calls (part_log not flushed yet)
-	preBlock          bool                          // PartRows answers nothing: parts merged before migration 0205
-	mergedNames       bool                          // Detail reports a hit's part under a merged name ("m<id>")
+	outUntil     time.Time // Keeper is back
+	outRestart   time.Time // the table accepts INSERTs again
+	outages      int
+	outIv        []interval // every outage from its start to 6 min after its restart (the part check): what can hold a claim by itself
+	outCutPushes int        // INSERTs whose rollup pushes an outage cut off after the raw commit
+	// a claim's answers showed rows in a part Keeper did not list (unlistedShows, parts in shownUnlisted), and such a
+	// part was detached later
+	unlistedShows, shownThenDetached int
+	oldShownThenDetached             int // of those, shown when older than ConfirmAge
+	shownUnlisted                    map[int]bool
+	outageParts                      int // INSERTs cut off in their commit that left an unlisted part on one replica
+	detailForeignKept                int // one-part misses that dropped the part of the claim's own row while a foreign hit of that offset stayed
+	detailPartMisses                 int // detail misses that left out one part only
+	detailMisses                     int // detail queries that found nothing (pDetailMiss)
+	silentLookups                    int // lookups answered while every replica of some shard was silent
+	insertSizes                      []int
+	dataErrCalls                     int
+	trace                            map[identity][]string
+	evlog                            []string
+	logOn                            bool
+	extraInsert                      func(req InsertRequest) error // test hook, may fail an INSERT before any effect
+	afterInsert                      func(req InsertRequest)       // test hook, after an INSERT's effect (f.mu held)
+	dropMV                           func(req InsertRequest) bool  // test hook: the raw part commits, the rollup pushes die with the query (a cancelled INSERT)
+	noQueryLog                       bool                          // part_log/query_log have no entry (PartOrigins incomplete)
+	originsErr                       error                         // PartOrigins fails with this (a missing grant)
+	blockReused                      bool                          // PartRows: the block number now holds another partition's rows
+	recPart                          map[bkey]int                  // raw's deduplication records: the part (seq) that each names
+	// what PartOrigins answered from the logs (sim_origins.go): unlogged parts, and incomplete answers by cause
+	originsUnlogged, originsNoEvent, originsNoToken int
+	originsSince                                    []time.Duration // sinceSeen of every PartOrigins call
+	mvLogLag                                        int             // PartOrigins reports no rollup parts for this many calls (part_log not flushed yet)
+	preBlock                                        bool            // PartRows answers nothing: parts merged before migration 0205
+	mergedNames                                     bool            // Detail reports a hit's part under a merged name ("m<id>")
 	// the time window of the deduplication records (window guard tests; 0: only the count window): table j
 	// drops a record older than now - winSec - evictLag[j] (steady traffic on the shard: its newest record
 	// is about now; evictLag: the table's cleanup runs late, or its window is longer)
@@ -446,6 +462,12 @@ func (f *fakeCH) sweep() {
 	now := f.clock.Now()
 	for _, p := range f.parts {
 		if !p.discardAt.IsZero() && !p.discardAt.After(now) {
+			if p.visibleAt != nil && f.shownUnlisted[p.id] {
+				f.shownThenDetached++
+				if f.oldSeen[p.id] {
+					f.oldShownThenDetached++ // only this is the live loss: a young part is never taken for stored
+				}
+			}
 			p.visibleAt = nil
 		}
 	}
@@ -741,7 +763,14 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 	if f.cfg.pOutage > 0 && sc == nil && !errBefore && !bad && !f.tableRO() && f.outRNG.Float64() < f.cfg.pOutage {
 		outDetach = f.startOutage()
 		outPushOK = f.outRNG.Intn(f.cfg.rollups + 1) // the pushes 1..outPushOK commit before Keeper is gone, the rest fail
-		if f.outRNG.Intn(2) == 0 {
+		if f.cfg.liveOutage {
+			// the live outage (721 s, the parts detached 9.3 s after Keeper's return): 2 to 20 minutes, around
+			// ConfirmAge, the unlisted part detached 1 to 60 s after the return
+			f.outUntil = f.clock.Now().Add(2*time.Minute + time.Duration(f.outRNG.Int63n(int64(18*time.Minute))))
+			f.outRestart = f.outUntil.Add(time.Duration(f.outRNG.Int63n(int64(2 * time.Second))))
+			outDetach = f.outRestart.Add(time.Second + time.Duration(f.outRNG.Int63n(int64(59*time.Second))))
+		}
+		if f.outRNG.Intn(2) == 0 && (!f.cfg.liveOutage || f.outRNG.Intn(3) == 0) {
 			lost, unk = true, false // committed, the reply lost
 		} else {
 			unk, committed319 = true, false // not committed: an Active part on one replica
@@ -874,14 +903,18 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 					f.outageParts++
 				}
 				f.parts = append(f.parts, p)
-				f.logPart(req.QueryID, rep, false)
+				f.logPart(req.QueryID, rep, nil)
 				continue
 			}
 			p.inKeeper = true
 			f.parts = append(f.parts, p)
-			f.logPart(req.QueryID, rep, true)
+			f.logPart(req.QueryID, rep, p)
 			if req.Token != "" {
 				f.register(0, k)
+				if f.recPart == nil {
+					f.recPart = map[bkey]int{}
+				}
+				f.recPart[k] = p.seq
 				f.truth.raw[k] = idsOf(rows)
 				f.truth.commit(k, req.Partition, req.Gen, req.Unit)
 				if req.Unit > 0 && req.Gen < f.maxGen() {
@@ -896,7 +929,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 				}
 				f.committedQ[req.QueryID] = true
 			}
-			f.logPart(req.QueryID, rep, false) // deduplicated (part_log error 389), unless an earlier day created
+			f.logPart(req.QueryID, rep, nil) // deduplicated (part_log error 389), unless an earlier day created
 		}
 		if unk && !committed319 {
 			continue
@@ -922,6 +955,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 				SimOutageCutPushes.Add(1)
 				f.note("OUTAGE CUT the push of %s to rollup %d (pushes before it: %d)", req.Token, j, outPushOK)
 				f.truth.pushFailed(j, k, func(j int) bool { return f.keeper[j].has[k] })
+				f.notePushCut(j, k, pushCutOutage)
 				return errKeeperGone
 			}
 			if f.keeper[j].has[k] {
@@ -942,6 +976,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 					f.outCutPushes++
 					SimOutageCutPushes.Add(1)
 					f.truth.pushFailed(j, k, func(j int) bool { return f.keeper[j].has[k] })
+					f.notePushCut(j, k, pushCutOutage)
 					return errKeeperGone
 				}
 				if f.keeper[j].has[k] {
@@ -966,6 +1001,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 				f.mvFail[k] = n - 1
 				f.logMV(req.QueryID, rep, j, false, false)
 				f.truth.pushFailed(j, k, func(j int) bool { return f.keeper[j].has[k] })
+				f.notePushCut(j, k, pushCutMVFail)
 				return NewCHError(500, 0, "Code: 999. DB::Exception: Keeper hiccup in materialized view")
 			}
 			for _, row := range rows {
@@ -976,6 +1012,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 				}
 			}
 			f.truth.pushed(j, k, rows)
+			f.notePush(j, k, pushLanded)
 			f.register(j, k)
 			if f.logRNG != nil && f.logRNG.Float64() < f.cfg.pLogLost {
 				// the INSERT's time limit (159) struck between the commit and the log row: the part exists, system.part_log
@@ -1122,6 +1159,13 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 				for _, row := range p.rows {
 					if row.p == q.Partition && want[row.o] {
 						name := f.partName(p)
+						if !p.inKeeper {
+							f.unlistedShows++
+							if f.shownUnlisted == nil {
+								f.shownUnlisted = map[int]bool{}
+							}
+							f.shownUnlisted[p.id] = true
+						}
 						if !p.inKeeper && now.Sub(p.created) >= 10*time.Minute && !f.oldSeen[p.id] {
 							if f.oldSeen == nil {
 								f.oldSeen = map[int]bool{}
@@ -1253,7 +1297,8 @@ func (f *fakeCH) rawCount(replica string) map[identity]int {
 	return out
 }
 
-// PartOrigins: the fake knows every part's token, row count and creation time (part_log + query_log).
+// PartOrigins: with the states on it answers from the logs (sim_origins.go). Without them the fake knows every part's
+// token, row count and creation time.
 func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts []string, sinceSeen time.Duration) ([]PartOrigin, string, error) {
 	f.tick()
 	f.mu.Lock()
@@ -1269,6 +1314,9 @@ func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts
 	}()
 	if f.originsErr != nil {
 		return nil, "", f.originsErr
+	}
+	if f.states != nil && !f.noQueryLog {
+		return f.originsFromLogs(day, names, hosts, sinceSeen)
 	}
 	var out []PartOrigin
 	incomplete := ""

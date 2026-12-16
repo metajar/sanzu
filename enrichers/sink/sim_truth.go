@@ -56,6 +56,8 @@ type truth struct {
 	opDeleted        map[cellGen]time.Time          // the operator deleted rows of the cell, or dropped its partition, at
 	dupUnitRows      map[identity]bool              // rows raw holds twice under power_loss_unit_reused_duplicate
 	holeFiled        map[string]int                 // reuses of a unit that raw showed a higher one above, by how the log alone files them
+	late             []latePush                     // pushes after the rebuild of rows that raw held at the rebuild
+	lateNotInRaw     int                            // pushes after the rebuild of rows that raw did not hold then (harmless)
 	pushAfterRebuild map[int64]bool                 // rebuilt hours for which a push of one of their rows landed afterwards
 	rebuiltCopies    map[identity]int               // raw copies of a row when its hour was rebuilt
 	diskLostTok      map[bkey]bool                  // tokens whose raw part lost its only copy with the disk
@@ -73,6 +75,12 @@ type truth struct {
 	gaveUp    map[int]map[bkey]bool // filled by check: tokens excused by a process's count of given-up retries
 	seen      map[seenKey]time.Time // when the process first met the part while it could heal it
 	ended     map[int]time.Time     // processes that are gone
+	// order numbers: virtual time stands still between events, so two events can carry one time; these say which came
+	// first. 0 or absent: not recorded (tests that write the maps), and then a tie proves nothing.
+	order    int
+	seenOrd  map[seenKey]int
+	ackOrd   map[identity]map[int]int
+	endedOrd map[int]int
 }
 
 type push struct {
@@ -118,6 +126,11 @@ func (t *truth) pushed(j int, k bkey, rows []*Row) {
 				t.pushAfterRebuild = map[int64]bool{}
 			}
 			t.pushAfterRebuild[h] = true
+			if tok, in := t.rebuiltTok[id]; !in {
+				t.lateNotInRaw++
+			} else {
+				t.late = append(t.late, latePush{j, id, tok == k.token})
+			}
 		}
 	}
 }
@@ -283,6 +296,11 @@ func (f *fakeCH) met(proc int, day int, partition int32, hits []PartHit, answere
 				k := seenKey{p.id, proc}
 				if _, ok := f.truth.seen[k]; !ok {
 					f.truth.seen[k] = now
+					if f.truth.seenOrd == nil {
+						f.truth.seenOrd = map[seenKey]int{}
+					}
+					f.truth.order++
+					f.truth.seenOrd[k] = f.truth.order
 				}
 			}
 		}
@@ -295,6 +313,11 @@ func (f *fakeCH) gone(proc int) {
 	defer f.mu.Unlock()
 	if _, ok := f.truth.ended[proc]; !ok {
 		f.truth.ended[proc] = f.clock.Now()
+		if f.truth.endedOrd == nil {
+			f.truth.endedOrd = map[int]int{}
+		}
+		f.truth.order++
+		f.truth.endedOrd[proc] = f.truth.order
 	}
 }
 
@@ -307,10 +330,13 @@ type countLog struct {
 }
 
 func (c *countLog) Enabled(ctx context.Context, l slog.Level) bool {
-	return l >= slog.LevelWarn || c.next != nil && c.next.Enabled(ctx, l)
+	return l >= slog.LevelWarn || c.f != nil || c.next != nil && c.next.Enabled(ctx, l)
 }
 
 func (c *countLog) Handle(ctx context.Context, r slog.Record) error {
+	if c.f != nil {
+		c.f.sendLine(c.proc, r)
+	}
 	if strings.HasPrefix(r.Message, "rows found stored that this process did not send") {
 		h := countedHeal{}
 		r.Attrs(func(a slog.Attr) bool {
@@ -354,7 +380,7 @@ func (c *countLog) Handle(ctx context.Context, r slog.Record) error {
 			c.f.countLine(c.proc, strings.HasPrefix(r.Message, "rows found stored that this process did not send"), bkey{shard, day, token})
 		}
 	}
-	if c.next != nil {
+	if c.next != nil && c.next.Enabled(ctx, r.Level) {
 		return c.next.Handle(ctx, r)
 	}
 	return nil
@@ -432,6 +458,12 @@ func (f *fakeCH) rollupVerdict0(j int, id identity, p *fpart, giveUps map[int]in
 	return f.shortVerdict(j, id, p, giveUps)
 }
 
+// provenBefore: the event at a, number an, certainly came before the one at b, number bn. A tie with a number missing
+// proves nothing, and a tie that proves nothing never excuses.
+func provenBefore(a time.Time, an int, b time.Time, bn int) bool {
+	return a.Before(b) || a.Equal(b) && an > 0 && bn > 0 && an < bn
+}
+
 // shortVerdict judges a rollup that lacks a row which raw holds in part p. Caller holds f.mu.
 func (f *fakeCH) shortVerdict(j int, id identity, p *fpart, giveUps map[int]int) (class, bad string) {
 	t := f.truth
@@ -490,8 +522,17 @@ func (f *fakeCH) shortVerdict(j int, id identity, p *fpart, giveUps map[int]int)
 			continue
 		}
 		for _, rid := range t.raw[own] {
-			if a, ok := t.acked[rid][k.proc]; ok && a.After(at) {
-				return "", fmt.Sprintf("SHORT: the push of %s failed, a claim of process %d met its part %s after its commit, finished (it acknowledged row (%d,%d)) and nobody counted it", p.token, k.proc, at.Sub(p.created).Round(time.Second), rid.p, rid.o)
+			a, ok := t.acked[rid][k.proc]
+			if !ok {
+				continue
+			}
+			an, sn := t.ackOrd[rid][k.proc], t.seenOrd[k]
+			before := provenBefore(a, an, at, sn) // the acknowledgement came before the meeting: it finished no claim that had met the part
+			if a.Equal(at) {
+				simAckTie(before)
+			}
+			if !before {
+				return "", fmt.Sprintf("SHORT: the push of %s failed, a claim of process %d met its part %s after its commit, finished (it acknowledged row (%d,%d); event %d, the meeting %d) and nobody counted it", p.token, k.proc, at.Sub(p.created).Round(time.Second), rid.p, rid.o, an, sn)
 			}
 		}
 	}
@@ -594,6 +635,14 @@ var (
 	simUnchecked   = map[string]int{}
 )
 
+func simAckTie(ackFirst bool) {
+	if ackFirst {
+		simUncheckedAdd("tie_ack_first")
+	} else {
+		simUncheckedAdd("tie_met_first")
+	}
+}
+
 func simUncheckedAdd(why string) {
 	simUncheckedMu.Lock()
 	simUnchecked[why]++
@@ -604,8 +653,9 @@ func simUncheckedAdd(why string) {
 func SimUnchecked() string {
 	simUncheckedMu.Lock()
 	defer simUncheckedMu.Unlock()
-	return fmt.Sprintf("silent or restarted %d, not flushed %d, two sets of rows %d, log rows lost (only reason) %d, denied %d",
-		simUnchecked["silent"], simUnchecked["not_flushed"], simUnchecked["two_sets"], simUnchecked["log_lost"], simUnchecked["denied"])
+	return fmt.Sprintf("silent or restarted %d, not flushed %d, two sets of rows %d, log rows lost (only reason) %d, denied %d; an acknowledgement and a meeting at one instant: meeting first %d, acknowledgement first %d",
+		simUnchecked["silent"], simUnchecked["not_flushed"], simUnchecked["two_sets"], simUnchecked["log_lost"], simUnchecked["denied"],
+		simUnchecked["tie_met_first"], simUnchecked["tie_ack_first"])
 }
 
 // uncheckedReason: why the server logs cannot decide now about the INSERTs under k, by what the simulator knows and not
