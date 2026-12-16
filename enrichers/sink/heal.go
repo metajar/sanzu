@@ -389,11 +389,12 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 			req.Gen, req.Unit = ct.gen, uint32(ct.n+1) // the original unit: the re-send is identical
 		}
 		// the re-send relies on raw still holding the record: for the time it may take, by age and by count
-		if age := s.cfg.Now().Sub(o.At); age+s.cfg.IdenticalRetryTimeout+clockSkew > s.windowSpan() {
+		age := s.cfg.Now().Sub(o.At)
+		if age+s.cfg.IdenticalRetryTimeout+clockSkew > s.windowSpan() {
 			s.healCount(ci, HealWindowShort, "the INSERT is "+age.Round(time.Second).String()+" old: its deduplication record may expire before the re-send ends", o)
 			continue
 		}
-		if why := s.spanShort(ctx, ci.shard, s.cfg.Now().Sub(o.At)); why != "" {
+		if why := s.spanShort(ctx, ci.shard, age); why != "" {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -402,7 +403,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 		}
 		s.cfg.Log.Info("healing rollups: re-sending the identical INSERT of a stored part", "partition", ci.partition, "day", ci.day, "part", o.Part,
 			"rows", len(cand), "first", lo, "token", o.Token)
-		out, err := s.sendIdentical(ctx, ci, req, s.cfg.Now(), nil)
+		out, err := s.sendIdentical(ctx, ci, req, s.cfg.Now(), nil, age)
 		if err != nil && out != sendDataErr && out != sendGaveUp {
 			return err
 		}

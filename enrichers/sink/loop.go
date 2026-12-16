@@ -526,8 +526,9 @@ func (s *Sink) tokenFor(ci claimInfo, rem []*item, gen uint32, n int) string {
 // sendIdentical re-sends the same INSERT until it returns OK. It gives up after
 // IdenticalRetryTimeout (ClickHouse must still hold the dedup block for the
 // identical retry to heal a rollup) and returns the data error for bad rows.
-// qids (may be nil) collects the query id of every attempt.
-func (s *Sink) sendIdentical(ctx context.Context, ci claimInfo, req InsertRequest, lookedUpAt time.Time, qids *[]string) (sendOutcome, error) {
+// qids (may be nil) collects the query id of every attempt. age: how old the INSERT's deduplication record is at the
+// first attempt (0: it has none yet); every retry needs it to last until the retries end (spanShort).
+func (s *Sink) sendIdentical(ctx context.Context, ci claimInfo, req InsertRequest, lookedUpAt time.Time, qids *[]string, age time.Duration) (sendOutcome, error) {
 	start := s.cfg.Now()
 	b := s.cfg.BackoffInitial
 	rows := rowSetOf(req.Rows)
@@ -577,7 +578,7 @@ func (s *Sink) sendIdentical(ctx context.Context, ci claimInfo, req InsertReques
 			b = s.cfg.BackoffMax
 		}
 		// the retry relies on every table still holding the first attempt's record (span.go)
-		if why := s.spanShort(ctx, ci.shard, 0); why != "" {
+		if why := s.spanShort(ctx, ci.shard, age); why != "" {
 			if ctx.Err() != nil {
 				return 0, ctx.Err()
 			}
@@ -1023,7 +1024,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			req.Gen, req.Unit = gen, uint32(idx+1)
 		}
 		s.cfg.Log.Debug("send", "p", ci.partition, "token", req.Token, "n", len(rem), "first", rem[0].row.Offset, "last", rem[len(rem)-1].row.Offset)
-		out, err := s.sendIdentical(ctx, ci, req, lk.at, &tried)
+		out, err := s.sendIdentical(ctx, ci, req, lk.at, &tried, 0)
 		if err != nil && out != sendDataErr && out != sendGaveUp {
 			return nil, err
 		}
@@ -1129,7 +1130,7 @@ func (s *Sink) resolvePlain(ctx context.Context, ci claimInfo, rem []*item) ([]f
 				return nil, err
 			}
 		}
-		out, err := s.sendIdentical(ctx, ci, req, time.Time{}, nil)
+		out, err := s.sendIdentical(ctx, ci, req, time.Time{}, nil, 0)
 		switch out {
 		case sendOK:
 			if err != nil {

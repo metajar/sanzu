@@ -142,22 +142,31 @@ func TestSpanGuardHeal(t *testing.T) {
 func TestSpanGuardOldHeal(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		window int // one other INSERT a second
-		burst  int // other INSERTs just before the heal
+		window int           // one other INSERT a second
+		burst  int           // other INSERTs just before the heal
+		age    time.Duration // of the part when it is found
+		refuse time.Duration // the server refuses the re-send for this long
+		rise   bool          // the others store 5 in 4 seconds from then on
 		healed bool
 	}{
-		{"the window ends during the re-send", 17 * 60, 0, false},
-		{"a roomy window", 50 * 60, 0, true},
-		{"a burst has just moved the edge", 50 * 60, 49 * 60, false},
+		{"the window ends during the re-send", 17 * 60, 0, 9 * time.Minute, 9 * time.Minute, false, false},
+		{"a roomy window", 50 * 60, 0, 9 * time.Minute, 9 * time.Minute, false, true},
+		{"a burst has just moved the edge", 50 * 60, 49 * 60, 9 * time.Minute, 9 * time.Minute, false, false},
+		{"the rate rises during the re-send", 1280, 0, 9*time.Minute + 50*time.Second, 9*time.Minute + 15*time.Second, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clock := newVClock()
 			f := newFake(clock, 1, 1, faultCfg{rollups: 1})
 			f.cfg.window = tc.window
 			last := clock.Now()
+			var found time.Time
 			others := func() { // those due by now
 				for ; clock.Now().Sub(last) >= time.Second; last = last.Add(time.Second) {
-					f.otherWriters(0, 1)
+					n := 1
+					if tc.rise && !found.IsZero() && last.Unix()%4 == 0 {
+						n = 2
+					}
+					f.otherWriters(0, n)
 				}
 			}
 			sleep := func(ctx context.Context, d time.Duration) error {
@@ -171,9 +180,8 @@ func TestSpanGuardOldHeal(t *testing.T) {
 			}
 			_ = sleep(context.Background(), 30*time.Minute)
 			firstProcess(t, f, clock)
-			var found time.Time
 			be := &insertHook{f, func(ctx context.Context, r InsertRequest) error {
-				if clock.Now().Sub(found) < 9*time.Minute {
+				if clock.Now().Sub(found) < tc.refuse {
 					return errConn
 				}
 				return f.Insert(ctx, r)
@@ -188,12 +196,18 @@ func TestSpanGuardOldHeal(t *testing.T) {
 				if _, err := s.readSpans(context.Background(), f, 0, 0); err != nil {
 					t.Fatal(err)
 				}
-				_ = sleep(context.Background(), 3*time.Minute)
+				_ = sleep(context.Background(), tc.age/3)
 			}
 			f.otherWriters(0, tc.burst)
 			found = clock.Now()
 			if _, err := s.Write(context.Background(), testBlock(0, 1, 0, 39, t0)); err != nil {
 				t.Fatal(err)
+			}
+			if tc.rise { // it was sent, refused, and given up when the rate had risen
+				if miss, over := rollupRows(f, 0, 39); rawOver(f) != 0 || over != 0 || miss != 40 || m.healCount(HealFailed) != 1 || m.rollupsUnver.Load() == 0 {
+					t.Errorf("raw over %d, rollup over %d missing %d, healed %d, failed %d, unverified %d; want 0, 0, 40, 0, 1, > 0", rawOver(f), over, miss, m.healCount(HealOK), m.healCount(HealFailed), m.rollupsUnver.Load())
+				}
+				return
 			}
 			healed, short := 0, 1
 			if tc.healed {
