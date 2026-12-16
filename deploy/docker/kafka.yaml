@@ -157,12 +157,13 @@ services:
     command:
       - |
         T=/opt/kafka/bin
-        # flows-raw: 24 partitions, RF 1, 48 h retention. Idempotent.
+        # flows-raw: 24 partitions, RF 1, 48 h retention, a new segment every 6 h (Kafka deletes whole segments; its
+        # default is 7 days, so a quiet partition would keep records far longer than 48 h). Idempotent.
         $$T/kafka-topics.sh --bootstrap-server "$$BOOTSTRAP" --create --if-not-exists \
           --topic flows-raw --partitions 24 --replication-factor 1 \
-          --config retention.ms=172800000
+          --config retention.ms=172800000 --config segment.ms=21600000
         $$T/kafka-configs.sh --bootstrap-server "$$BOOTSTRAP" --alter \
-          --entity-type topics --entity-name flows-raw --add-config retention.ms=172800000
+          --entity-type topics --entity-name flows-raw --add-config retention.ms=172800000,segment.ms=21600000
         # flows-dlq: RF 1 (partitions default 1; extend later if needed).
         $$T/kafka-topics.sh --bootstrap-server "$$BOOTSTRAP" --create --if-not-exists \
           --topic flows-dlq --partitions 1 --replication-factor 1

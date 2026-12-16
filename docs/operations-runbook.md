@@ -42,7 +42,7 @@ Limits:
 - **Caught up** therefore means: oldest unread record at most 60 s old (`sanzu:kafka_lag_seconds:max <= 60`). The catch-up estimate is 0 then, even though some records are in flight and even if the backlog is slowly growing; [SanzuKafkaConsumerFallingBehind](#sanzukafkaconsumerfallingbehind) is what reports growth. Above 60 s it is backlog / (consume rate - produce rate), from 5-minute rates, so it lags a sudden change: after Connect restarts it reads `+Inf` and then much too long for the first 5 minutes or more ([lag drill](benchmarks/lag-drill.md#catch-up-estimate)). In the first 2 minutes of a new Prometheus there is too little history to measure the age, so an old backlog can show as caught up.
 - A partition with no committed offset has no lag and no age at all ([SanzuKafkaPartitionUnconsumed](#sanzukafkapartitionunconsumed)).
 - `sanzu:kafka_topic_retention_seconds` is a constant in `prometheus/rules/sanzu-ops-retention.yaml`, not read from Kafka. If you change `retention.ms` on the running topic, change it too.
-- Kafka deletes whole segment files, so records are removed at or after their retention time, never exactly at it. Do not count on the extra time.
+- Kafka deletes whole segment files, so records are removed at or after their retention time, never exactly at it. `flows-raw` starts a new segment every 6 hours (`segment.ms`), so a partition that receives records keeps them about 6 hours longer at most. A partition that receives nothing keeps its last segment until the next record. Do not count on the extra time.
 
 ## SanzuKafkaConsumerFallingBehind
 
