@@ -1,8 +1,14 @@
 #!/bin/sh
 # Raise the generation of the exactly-once sink (sanzu.sink_generation, migration 0217; docs/delivery.md).
 #
-# When: after rows of sanzu.flows or of a table its views fill were deleted, dropped, detached or truncated for
-# a day that Connect still writes or will replay; after a restore; after a replica was lost with data on it.
+# When, always before Connect is started again:
+#   - rows of raw (sanzu.flows, flows_local) were deleted, dropped, detached or truncated, whatever the
+#     reason and the day
+#   - rows of a table the views fill were deleted and NOT rebuilt from raw, while Connect writes or replays that day
+#   - after a restore; after a replica was lost with data on it
+# Not needed for the rebuild of a rollup from raw (docs/rollups.md), which deletes and inserts again, if the hours
+# have ended, every partition's committed offset is past their last record, and 60 minutes have gone by since:
+# clickhouse/replay_offsets.sh --caught-up checks the first two and prints the time. Otherwise rebuild with Connect at 0, then raise.
 # Do the delete first, with Connect at 0, then run this, then start Connect. Until --wait-minutes have passed
 # Connect runs but holds: it inserts nothing, then goes on from Kafka.
 #

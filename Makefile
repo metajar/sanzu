@@ -51,6 +51,7 @@ test: ## Unit-level checks that need no running stack
 	tests/verify_rollups.sh static
 	tests/replay_offsets.sh static
 	tests/rebuild_tables.sh static
+	python3 tests/restore_drill_static.py
 	python3 tests/retention_static.py
 	python3 tests/query_lanes_static.py
 	python3 tests/enrich_metric_labels.py

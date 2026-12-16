@@ -612,9 +612,17 @@ The generation is normally the unix time of the raise. If an earlier raise was m
 
 Read-only. Only hours that have ended and are not older than 6 days (`flows_1m` keeps 7). It compares, per replica, hour and exporter, raw against all five view targets: `flows_1m`, `flows_5m` and `flows_1h` exactly (flows, bytes, packets), and `flows_distinct_5m` and `flows_distinct_1h` by distinct source and destination addresses. A differing hour is compared again after `--recheck-seconds` (default 15), so an INSERT or part on its way to a replica is not reported. A line per difference goes to stdout (tab-separated: hour, replica, table, exporter, then raw minus table); it names the replicas that differ, not the shard: which servers form a shard is in `system.clusters` (columns `shard_num` and `host_name`); exit status 0 every hour compared on every replica and equal, 1 differences, 2 usage or a missing tool, 5 could not check (a replica does not answer, no rows at all in these hours, or an hour is still changing). A sketch shows only a shortfall, never a double (rows stored twice in it change nothing); a double in raw and in the rollups together, if raw AND they hold the same rows twice, shows nowhere here: only the provenance audit finds it ([schema.md](schema.md#audit)). Hours from before the sketch tables existed (an upgrade from 0.1.1) differ in the sketches by design. The alert is the slower fallback: it fires about 36-37 minutes after an hour ends (computed from the schedule, not observed; [timing](delivery.md#residuals)); older hours are first looked at up to 15 hours later and nothing is checked after 48-49 hours. After a lost replica, rebuild those hours from raw.
 
-### When no raise is needed
+### When to raise, and when not
 
-Deleting from a day that is neither written nor replayed needs no raise. A GDPR-style delete on a current day does: it can remove a whole small unit.
+- **Raw rows deleted: always raise.** A GDPR-style delete too: it can remove a whole small unit.
+- **Rollup rows deleted and not rebuilt**, while Connect writes or replays that day: raise.
+- **A rollup rebuilt from raw** ([rollups.md](rollups.md#rebuild-a-rollup-from-raw)): no raise, and Connect may run, if the hours have ended, every partition's committed offset is past their last record, and 60 minutes have gone by since. This checks the first two and prints the time from which the rebuild is allowed:
+
+  ```sh
+  clickhouse/replay_offsets.sh --docker --caught-up --from '2026-12-16 12:00' --to '2026-12-16 13:00'
+  ```
+
+  Otherwise: stop Connect, rebuild, raise, start.
 
 **Do not touch Keeper's deduplication records or `replicated_deduplication_window`.** Never clear the records, and never change the window on these tables while Connect runs, nor on one table and not the others: each table deduplicates only against its own records, and a raw block that is deduplicated still pushes its materialized views, so tables holding different records can double-count or shorten the rollups. The generation, not Keeper's records, is what makes a replay safe after Keeper lost its data or was restored from an old snapshot: raise it as above.
 
