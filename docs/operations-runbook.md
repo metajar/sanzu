@@ -613,6 +613,18 @@ sum by (instance) (
 
 **Act.** Fix the grant, run the migration, or correct the credentials in the Connect environment (`CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`, the cluster name). The sink resumes by itself.
 
+### Connect does not start: settings or logs
+
+*Code on am/sink-startup-guards, not merged.*
+
+| Connect's log says | What to do |
+|---|---|
+| `does not accept a setting that every INSERT must carry` | The error names the setting, the server and the user, and lists the values. In `users.xml` on that server, remove the constraint or `readonly` for this setting, or lock it at the value in the list. Connect tries again by itself |
+| only ClickHouse's `Setting ... should not be changed` | `log_queries_min_query_duration_ms` and `max_execution_time` must not be locked at any value, because the sink's reads send other values than its INSERTs. Remove the constraint |
+| `there is no system.query_log on <server>` (or `part_log`), after 30 s | Put the section back into the server's configuration (`clickhouse/config/server/config.d/sanzu.xml` has both). Restart ClickHouse if it does not take the change by itself. On a server that has just started: wait, it ends by itself |
+| WARN `nothing was written in the last 10m0s to ...` | Connect runs. Check that the log's section is still in the configuration, its flush interval, and the disk. Put it right soon: without the log, rows can be lost or a partition can stop |
+| WARN `internal_replication is false` (shards with two or more replicas) | Set it to `true` in `remote_servers`. The chart ships `true`. In a test with `false` raw was right; for the rollups it is not shown |
+
 ## Deleting raw rows and replaying them (backfill)
 
 **Unreleased: exactly-once delivery mode only.**
