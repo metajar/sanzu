@@ -255,6 +255,8 @@ sink_checks() {
         [ "$got" = 6 ] || die "$p: $got of the six tables have replicated_deduplication_window 250000 and 3600 s (6 expected)"
         note "$p: sanzu_unit UInt64 on flows and flows_local; prov_units built on every active part, prov_bm gone; six tables at 250000 / 3600"
     done
+    # The texts below are those of clickhouse/raise_generation.sh at d75de96 (branch am/lead-sink-handoff-race):
+    # "all replicas show generation N;" and "raise_generation: N of M replica(s) answer".
     # --check prints what every replica holds first and only then refuses (exit 3) because Connect is running, as it
     # is here: exit 0 and exit 3 are both fine, the judgement is the table below. Any other exit is a failed check.
     rc=0
