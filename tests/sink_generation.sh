@@ -217,6 +217,8 @@ clickhouse/verify_rollups.sh $m2 --from 'FROM' --to 'TO'" ] || fail "$1 ($m2): t
             # Connect was stopped at 14:20 with a backlog: its last rows are of 11:xx
             hours "backlog" "$(hour 0 0 5000 11 12)\n$(hour 1 0 7000 11 12)\n" "$d 11:00" "$d 12:00"
             says "From 2027-01-15 08:15:00 on" "backlog: the generation is usable later"
+            says "Status 0: these hours are done, also if this raise followed a rebuild" "backlog: where it ends"
+            says "Status 1: stop Connect, rebuild.*raise again, start Connect" "backlog: how to rebuild"
             hours "the hour has not ended when the generation is usable" "$(hour 0 0 5000 11 12 | sed 's/2026-12-16 12/2027-01-15 12/')" "$d 11:00" "2027-01-15 12:00"
             says "From 2027-01-15 12:00:00 on" "the hour has not ended"
             hours "one partition is behind" "$(hour 0 0 5000 11 12)\n$(hour 1 0 7000 14 15)\n" "$d 11:00" "$d 12:00" "$d 14:00" "$d 15:00"

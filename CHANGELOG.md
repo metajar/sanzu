@@ -663,7 +663,7 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   short only if Connect is down for more than 10 minutes after a hard stop during an unknown INSERT, or the heal cannot prove
   the row set (counted), or a DLQ replay was interrupted after ClickHouse stored the row and before the rollups got it (the replay neither heals nor
   counts: only `SanzuRollupMismatch`, for hours up to 48 to 49 hours back, and `clickhouse/verify_rollups.sh` show it; [delivery.md](docs/delivery.md#residuals)). Triage: run the provenance audit first; 0 duplicate pairs and
-  nothing missing means raw is right, rebuild all three rollups from raw (docs/rollups.md; [when Connect may keep running](docs/rollups.md#when-connect-may-keep-running-exactly-once-mode)). It can be one rollup, two
+  nothing missing means raw is right, rebuild all three rollups from raw (docs/rollups.md; [Connect during a rebuild](docs/rollups.md#connect-during-a-rebuild-exactly-once-mode)). It can be one rollup, two
   or all three.
 - The provenance audit sees nothing before Kafka (UDP loss, flows the collector's producer dropped), nor at a
   window's edges, in a partition with no stored row, or past raw retention, so a clean audit does not

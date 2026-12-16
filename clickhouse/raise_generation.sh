@@ -4,13 +4,10 @@
 # When, always before Connect is started again:
 #   - rows of raw (sanzu.flows, flows_local) were deleted, dropped, detached or truncated, whatever the
 #     reason and the day
-#   - rows of a table the views fill were deleted and NOT rebuilt from raw, while Connect writes or replays that day
+#   - a rollup was rebuilt from raw (docs/rollups.md, always with Connect at 0), or rows of a table the views fill
+#     were deleted
 #   - after a restore; after a replica was lost with data on it
-# Not needed for the rebuild of a rollup from raw (docs/rollups.md), which deletes and inserts again, if the hours
-# have ended, every partition's committed offset is past their last record, and 60 minutes (or the
-# deduplication window of flows_local, if that is longer) have gone by since:
-# clickhouse/replay_offsets.sh --caught-up checks the first two and prints the time. Otherwise rebuild with Connect at 0, then raise.
-# Do the delete first, with Connect at 0, then run this, then start Connect. Until --wait-minutes have passed
+# Do the delete or the rebuild first, with Connect at 0, then run this, then start Connect. Until --wait-minutes have passed
 # Connect runs but holds: it inserts nothing, then goes on from Kafka.
 #
 # Usage:
@@ -303,7 +300,8 @@ print_next() { # what to run next. Called with || true: nothing here may change 
     printf '%s\n' "$hours" | while IFS="$(printf '\t')" read -r _from _to; do
         echo "  clickhouse/verify_rollups.sh --$mode$opts --from '$_from' --to '$_to'" >&2
     done
-    say "Status 1: rebuild the hours it names (docs/rollups.md, \"Rebuild a rollup from raw\"; with Connect running not before the time that PAST prints). Rows that were deleted or lost are no longer in raw and not counted here: check their hours as well."
+    say "Status 0: these hours are done, also if this raise followed a rebuild: no further rebuild or raise is needed."
+    say "Status 1: stop Connect, rebuild the hours it names (docs/rollups.md, \"Rebuild a rollup from raw\"), raise again, start Connect. Rows that were deleted or lost are no longer in raw and not counted here: check their hours as well."
 }
 
 # ------------------------------------------------------------------ raise, then confirm
