@@ -64,7 +64,12 @@ func ExporterOf(body []byte) string {
 	if end < 0 || bytes.IndexByte(rest[1:1+end], '\\') >= 0 {
 		return ""
 	}
-	a, err := netip.ParseAddr(string(rest[1 : 1+end]))
+	return ipv6Literal(string(rest[1 : 1+end]))
+}
+
+// ipv6Literal: one spelling per address, "" for anything else.
+func ipv6Literal(s string) string {
+	a, err := netip.ParseAddr(s)
 	if err != nil || a.Zone() != "" {
 		return ""
 	}

@@ -2,6 +2,8 @@ package sink
 
 import (
 	"fmt"
+	"slices"
+	"sync/atomic"
 	"time"
 )
 
@@ -77,7 +79,40 @@ func (f *fakeCH) looking(proc int, q LookupQuery) {
 	if f.lookedAt == nil {
 		f.lookedAt, f.claimLook = map[lookKey]time.Time{}, map[string]time.Time{}
 	}
-	f.lookedAt[lookKey{proc, q.Partition, q.Offsets[0]}] = f.clock.Now()
+	if f.lookFirst == nil {
+		f.lookFirst = map[lookKey]int64{}
+	}
+	// under every offset it asks for: an INSERT sends only what is left of its claim (rows stored already, halves after
+	// a data error), so it finds the newest lookup that CONTAINS its first row
+	for _, o := range q.Offsets {
+		f.lookedAt[lookKey{proc, q.Partition, o}] = f.clock.Now()
+		f.lookFirst[lookKey{proc, q.Partition, o}] = q.Offsets[0]
+	}
+}
+
+// sawUnits: what the answer of proc's last lookup of the claim showed RAW to hold: per cell, the highest unit with a
+// committed part on a server that answered. The third kind of evidence (noteUse): a unit below it that is missing is a hole.
+func (f *fakeCH) sawUnits(proc int, q LookupQuery, res LookupResult) {
+	if len(q.Offsets) == 0 {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	saw := map[cellGen]uint32{}
+	for _, u := range res.Units {
+		for _, p := range f.parts {
+			if p.inKeeper && p.day == q.Day && len(p.rows) > 0 && p.rows[0].p == q.Partition && p.gen == u.Gen && f.partName(p) == u.Part && contains(f.reps[p.shard], u.Replica) {
+				c := cellGen{q.Partition, p.day, p.shard, p.gen}
+				saw[c] = max(saw[c], u.Hi)
+			}
+		}
+	}
+	if f.sawHigh == nil {
+		f.sawHigh, f.claimSaw = map[lookKey]map[cellGen]uint32{}, map[string]map[cellGen]uint32{}
+	}
+	for _, o := range q.Offsets {
+		f.sawHigh[lookKey{proc, q.Partition, o}] = saw
+	}
 }
 
 // sending: process proc sends this INSERT now; the time of the claim's last lookup is kept for this attempt. An
@@ -85,15 +120,28 @@ func (f *fakeCH) looking(proc int, q LookupQuery) {
 func (f *fakeCH) sending(proc int, req InsertRequest) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.longHeld(proc, req)
 	if f.lookedAt == nil || len(req.Rows) == 0 {
 		return
 	}
 	if t, ok := f.lookedAt[lookKey{proc, req.Partition, req.Rows[0].Offset}]; ok {
 		f.claimLook[req.QueryID] = t
+		if first, ok := f.lookFirst[lookKey{proc, req.Partition, req.Rows[0].Offset}]; ok && first != req.Rows[0].Offset {
+			f.lookNotFirst++ // the lookup's first offset differs: keyed by that alone, it was not found
+		}
 		if f.claimProc == nil {
 			f.claimProc = map[string]int{}
 		}
 		f.claimProc[req.QueryID] = proc
+		if saw, ok := f.sawHigh[lookKey{proc, req.Partition, req.Rows[0].Offset}]; ok {
+			f.claimSaw[req.QueryID] = saw
+		}
+		if high := f.ownAbove(proc, req, t); high > 0 {
+			if f.claimOwn == nil {
+				f.claimOwn = map[string]uint32{}
+			}
+			f.claimOwn[req.QueryID] = high
+		}
 	}
 }
 
@@ -152,9 +200,34 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32, queryID stri
 			cause["query_log_"+map[string]string{"lost": "lost_everywhere", "crash": "crash"}[l.why]] = true // spec table: query_log rows lost -> rollup short only; a crashed replica lost its unflushed rows
 		}
 	}
+	// R3: the lookup the number was chosen on showed a higher unit of the cell: this one was a hole, whatever the log says
+	hole := f.claimSaw[queryID][c]
+	if hole > unit { // measured: how the reuse would have been filed without what raw showed
+		would := "nothing_would_excuse_it"
+		if evidence {
+			would = "the_insert_log_showed_it"
+		} else {
+			for _, r := range []string{"replica_silent_or_just_back", "log_row_not_read_yet", "query_log_lost_everywhere", "query_log_crash", failedRowGone, failedRowPresent} {
+				if cause[r] {
+					would = r
+					break
+				}
+			}
+		}
+		if f.truth.holeFiled == nil {
+			f.truth.holeFiled = map[string]int{}
+		}
+		f.truth.holeFiled[would]++
+	}
+	own := f.claimOwn[queryID] // R5: the process had OK for this unit or a higher one before its lookup
+	evidence = evidence || hole > unit || own >= unit && own > 0
 	f.truth.reused[k] = f.truth.reused[k] || evidence
 	rule := ""
-	if evidence {
+	if own >= unit && own > 0 {
+		f.truth.shown = append(f.truth.shown, fmt.Sprintf("R5: %s used again although this process had OK for unit %d", k.token, own))
+	} else if hole > unit {
+		f.truth.shown = append(f.truth.shown, fmt.Sprintf("R3: %s used again although raw showed unit %d above it", k.token, hole))
+	} else if evidence {
 		f.truth.shown = append(f.truth.shown, fmt.Sprintf("R4: %s used again although the INSERT log showed it used and its rows are gone", k.token))
 	}
 	if !evidence {
@@ -188,6 +261,10 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32, queryID stri
 			f.truth.unnamed = append(f.truth.unnamed, fmt.Sprintf("REUSE %s: its rows are gone, the INSERT log did not show it, and no rule of the spec excuses that", k.token))
 		}
 		f.truth.rules[rule]++
+		if f.truth.reuseRule == nil {
+			f.truth.reuseRule = map[bkey]string{}
+		}
+		f.truth.reuseRule[k] = rule
 		if f.truth.example[rule] == "" {
 			f.truth.example[rule] = k.token
 		}
@@ -226,6 +303,16 @@ func (f *fakeCH) deleteWhere(rollups bool, match func(p *fpart, r frow) bool) ma
 
 // rowsGone: the rows are gone from raw; the operator deletes them from the rollups too or not.
 func (f *fakeCH) rowsGone(gone map[identity]bool, rollups bool) {
+	// A row that a remaining committed part still holds (a second copy: an uncommitted part's twin, or a copy under
+	// another claim) is not gone: it stays in the rollups and out of the caller's list.
+	for _, p := range f.parts {
+		if !p.inKeeper {
+			continue
+		}
+		for _, r := range p.rows {
+			delete(gone, identity{r.p, r.o, r.t})
+		}
+	}
 	for id := range gone {
 		f.truth.deleted(id, rollups)
 		if rollups {
@@ -304,6 +391,7 @@ func (f *fakeCH) dropReplica(r string) map[identity]bool {
 	f.dropped[r] = true
 	now := f.clock.Now()
 	gone := map[identity]bool{}
+	lostCells := map[identity]cellGen{}
 	kept := f.parts[:0:0]
 	for _, p := range f.parts {
 		if !f.lostWithDropped(p, now) {
@@ -313,13 +401,18 @@ func (f *fakeCH) dropReplica(r string) map[identity]bool {
 		for _, x := range p.rows {
 			gone[identity{x.p, x.o, x.t}] = true
 			if p.inKeeper {
-				f.truth.replicaLost[cellGen{x.p, p.day, p.shard, p.gen}] = now
+				lostCells[identity{x.p, x.o, x.t}] = cellGen{x.p, p.day, p.shard, p.gen}
 			}
 		}
 	}
 	f.parts = kept
 	f.rowsGone(gone, true)
-	f.note("DROP REPLICA %s: %d rows lost", r, len(gone))
+	for id, c := range lostCells {
+		if gone[id] { // a row that a kept committed part still holds is not lost: nothing to excuse for its cell
+			f.truth.replicaLost[c] = now
+		}
+	}
+	f.note("DROP REPLICA %s: %d rows lost: %v", r, len(gone), sortedIDs(gone))
 	return gone
 }
 
@@ -429,4 +522,128 @@ func (t *truth) diskLostReuseOtherRows() (out []string) {
 		}
 	}
 	return out
+}
+
+// sortedIDs: the (partition, offset) of the identities, for the log.
+func sortedIDs(m map[identity]bool) []string {
+	var out []string
+	for id := range m {
+		out = append(out, fmt.Sprintf("(%d,%d)", id.p, id.o))
+	}
+	slices.Sort(out)
+	return out
+}
+
+// dupPowerLossUnitReuse: a documented limit, named exactly. A row stored twice in raw, under two tokens of the SAME cell
+// (partition, day, shard, generation) with different unit numbers, where (1) one of the two numbers was used before and
+// every raw copy of its rows was lost with the disk (both servers), (2) the INSERT log that would have shown that use was
+// lost or its server silent (the reuse was excused by one of the log rules, not by evidence), and (3) the two tokens were
+// sent by different processes. Any other duplicate stays a failure. Caller does not hold f.mu.
+func (f *fakeCH) dupPowerLossUnitReuse(id identity) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	toks := map[bkey]bool{}
+	cells := map[cellGen]bool{}
+	for _, p := range f.parts {
+		if !p.inKeeper {
+			continue
+		}
+		for _, r := range p.rows {
+			if r.p == id.p && r.o == id.o && r.t == id.t {
+				toks[bkey{p.shard, p.day, p.token}] = true
+				cells[cellGen{r.p, p.day, p.shard, p.gen}] = true
+			}
+		}
+	}
+	if len(toks) != 2 || len(cells) != 1 {
+		return false
+	}
+	var ks []bkey
+	for k := range toks {
+		ks = append(ks, k)
+	}
+	units := map[uint32]bool{}
+	for _, k := range ks {
+		ct, ok := parseClaimToken(k.token)
+		if !ok || !ct.units {
+			return false
+		}
+		units[uint32(ct.n)] = true
+	}
+	if len(units) != 2 {
+		return false
+	}
+	lostReused := false
+	for _, k := range ks {
+		lost := f.truth.diskLostTok[k]
+		switch f.truth.reuseRule[k] {
+		case "replica_silent_or_just_back", "query_log_lost_everywhere", "query_log_crash": // the log was lost or its server silent
+			lostReused = lostReused || lost
+		}
+	}
+	if !lostReused {
+		return false
+	}
+	// different senders: the reused number was sent by a process that never sent the other number (the process that sent
+	// the number's first life may have sent the other one too: it is the new process that makes the duplicate)
+	for _, a := range ks {
+		b := ks[0]
+		if a == ks[0] {
+			b = ks[1]
+		}
+		for p0 := range f.truth.sent[a] {
+			if _, also := f.truth.sent[b][p0]; !also {
+				if f.truth.dupUnitRows == nil {
+					f.truth.dupUnitRows = map[identity]bool{}
+				}
+				f.truth.dupUnitRows[id] = true // the rollups follow raw for this very row (rollupVerdict)
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// SimLongHeld counts the INSERTs a process sends for a token whose committed part it met young at least 30 minutes
+// before (a claim held that long, for instance by a silent replica, and then healed); SimLongHeldGone those of them
+// whose raw record was gone by then (a count window of less than an hour).
+var SimLongHeld, SimLongHeldGone atomic.Int64
+
+// longHeld: caller holds f.mu. It also notes, per hour of the rows, the last time an INSERT was sent AGAIN under a token
+// (an identical retry or a heal): retriedWithin.
+func (f *fakeCH) longHeld(proc int, req InsertRequest) {
+	f.sendStarts(proc, req)
+	tk := fmt.Sprintf("%d %s", req.Day, req.Token)
+	if f.sentTok[tk] {
+		if f.resentHour == nil {
+			f.resentHour = map[int64]time.Time{}
+		}
+		for _, r := range req.Rows {
+			f.resentHour[r.Time/3600] = f.clock.Now()
+		}
+	}
+	if f.sentTok == nil {
+		f.sentTok = map[string]bool{}
+	}
+	f.sentTok[tk] = true
+	for _, p := range f.parts {
+		if !p.inKeeper || p.day != req.Day || p.token != req.Token {
+			continue
+		}
+		if at, ok := f.truth.seen[seenKey{p.id, proc}]; ok && f.clock.Now().Sub(at) >= 30*time.Minute {
+			SimLongHeld.Add(1)
+			if !f.keeper[0].has[bkey{p.shard, p.day, p.token}] {
+				SimLongHeldGone.Add(1)
+			}
+			return
+		}
+	}
+}
+
+// retriedWithin: an INSERT of rows of the hour was sent again (retry or heal) within d before now.
+func (f *fakeCH) retriedWithin(hour int64, d time.Duration) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	at, ok := f.resentHour[hour]
+	return ok && f.clock.Now().Sub(at) <= d
 }

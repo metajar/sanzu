@@ -53,8 +53,12 @@ type HTTPBackend struct {
 	client  *http.Client
 	cur     atomic.Int32
 	cluster atomic.Pointer[string] // resolved cluster name
-	// replicas of each shard (system.clusters host_name) as Check or the last refresh read them (nil: not read)
+	// replicas of each shard (system.clusters host_name) as Check or the last refresh of the same layout read them
+	// (nil: not read)
 	replicas atomic.Pointer[[][]string]
+	// layout (layoutOf) of the last Check that succeeded: the claims are cut by it. While the cluster shows another
+	// one, replicas stays and the identity map numbers the shards as before (placeHost).
+	layout   atomic.Pointer[[]int]
 	ident    identityState // hostName() <-> system.clusters host_name (identity.go)
 	window   atomic.Int64  // replicated_deduplication_window of LocalTable as Check or the last refresh read it (0: unknown)
 	tmu      sync.Mutex
@@ -361,6 +365,21 @@ func (b *HTTPBackend) readTopology(ctx context.Context) (Topology, error) {
 	if err != nil {
 		return topo, err
 	}
+	topo = topologyOf(entries, weights)
+	// also with SkipChecks: no query that reports hostName() can be read without it
+	b.ident.resolveMu.Lock()
+	err = b.loadIdentity(ctx, cluster, entries, b.otherLayout(topo))
+	b.ident.resolveMu.Unlock()
+	if err != nil {
+		return topo, err
+	}
+	if !b.otherLayout(topo) {
+		b.replicas.Store(&topo.Replicas)
+	}
+	return topo, nil
+}
+
+func topologyOf(entries []clusterEntry, weights []int) (topo Topology) {
 	for i, e := range entries {
 		sh := e.shard
 		for len(topo.Replicas) < sh {
@@ -374,21 +393,47 @@ func (b *HTTPBackend) readTopology(ctx context.Context) (Topology, error) {
 			topo.Weights[sh-1] = w
 		}
 	}
-	// also with SkipChecks: no query that reports hostName() can be read without it
-	b.ident.resolveMu.Lock()
-	err = b.loadIdentity(ctx, cluster, entries)
-	b.ident.resolveMu.Unlock()
-	if err != nil {
-		return topo, err
-	}
 	topo.Shards = len(topo.Replicas)
-	b.replicas.Store(&topo.Replicas)
-	return topo, nil
+	return topo
+}
+
+// otherLayout: the cluster has another shard layout than the one Check returned.
+func (b *HTTPBackend) otherLayout(t Topology) bool {
+	l := b.layout.Load()
+	return l != nil && !slices.Equal(*l, layoutOf(t))
+}
+
+// placeHost: the shard number of a host while the cluster has another layout: the one it had, or -1 (none) for a host
+// that was not in the cluster. So no new host answers for a shard of the claims under way.
+func (b *HTTPBackend) placeHost(host string) int {
+	if reps := b.replicas.Load(); reps != nil {
+		for i, shard := range *reps {
+			if slices.Contains(shard, host) {
+				return i + 1
+			}
+		}
+	}
+	return -1
 }
 
 // Check runs the start-up checks (3.3-3.6) and returns the topology. Start-up only: the periodic refresh
-// reads Topology.
+// reads Topology. The claims are cut by the layout it returns.
 func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
+	old, reps := b.layout.Swap(nil), b.replicas.Load()
+	topo, err := b.check(ctx)
+	if err != nil {
+		if old != nil { // a Check that fails changes nothing
+			b.layout.Store(old)
+			b.replicas.Store(reps)
+		}
+		return topo, err
+	}
+	l := slices.Clone(layoutOf(topo))
+	b.layout.Store(&l)
+	return topo, nil
+}
+
+func (b *HTTPBackend) check(ctx context.Context) (Topology, error) {
 	topo, err := b.readTopology(ctx)
 	if err != nil {
 		return topo, err
@@ -1448,6 +1493,10 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 		}
 	}
 	var recent recentCommits // see provablyOld
+	// Each costs the caller a read of raw. Those above the limit make the history incomplete, which is counted as no_log
+	// per claim, as is a part without an event that stands for several INSERTs.
+	const maxUnlogged = 8
+	var unlogged []PartOrigin
 	// One query for the window a retry could be about: every part event of the day partition younger than
 	// that (plus a margin), on the claim's shard. The chain of merges is hundreds of levels deep under
 	// load, so it is followed here, not one query per level. Only events that made a part (error = 0): an INSERT that
@@ -1509,7 +1558,10 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 			if err != nil {
 				return nil, "", err
 			}
-			if notOld != "" {
+			if lo, hi, ok := partBlocks(f.name); notOld != "" && ok && lo == hi && len(unlogged) < maxUnlogged {
+				// the caller finds its INSERT by the unit of its rows
+				unlogged = append(unlogged, PartOrigin{Part: f.name, Block: lo, Unlogged: "source without event, " + notOld})
+			} else if notOld != "" {
 				incomplete("source without event, %s (part %s, no part_log event in the last %d s)", notOld, f.name, window)
 			}
 			continue
@@ -1530,7 +1582,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 		}
 	}
 	if len(leaves) == 0 {
-		return nil, strings.Join(why, "; "), nil
+		return unlogged, strings.Join(why, "; "), nil
 	}
 	var qids []string
 	seenQ := map[string]bool{}
@@ -1583,7 +1635,8 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 	// other query that carried the same insert_deduplication_token, also one that failed later (an identical retry
 	// of this process or another, a heal): the rollup block of the token is stored whichever query made it.
 	mvOK := map[string]bool{} // by leaf query id
-	if len(b.cfg.RollupTables) > 0 && len(leaves) > 0 {
+	rollups, _ := b.judgedTables(ctx)
+	if len(rollups) > 0 && len(leaves) > 0 {
 		tokenOfLeaf := func(l leaf) string {
 			if t := tokOf[l.qid]; t != "" {
 				return t
@@ -1628,7 +1681,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 		}
 		sort.Strings(q)
 		var tl []string
-		for _, t := range b.cfg.RollupTables {
+		for _, t := range rollups {
 			tl = append(tl, sqlStr(t))
 		}
 		mrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT query_id, table FROM clusterAllReplicas(%s, view(`+
@@ -1657,7 +1710,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 				}
 			}
 			ok := true
-			for _, t := range b.cfg.RollupTables {
+			for _, t := range rollups {
 				if !tabs[t] {
 					ok = false
 				}
@@ -1667,7 +1720,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 			}
 		}
 	}
-	var out []PartOrigin
+	out := unlogged
 	done := map[string]bool{}
 	for _, l := range leaves {
 		tok := tokOf[l.qid]
@@ -1719,8 +1772,8 @@ func (b *HTTPBackend) PartRows(ctx context.Context, day int, partition int32, bl
 	}
 	var rows []map[string]json.RawMessage
 	if len(hl) > 0 {
-		rows, _, err = b.selectJSON(ctx, fmt.Sprintf(`SELECT kafka_offset AS o, toUnixTimestamp(time_received) AS t, kafka_partition AS p, sanzu_unit AS u `+
-			`FROM clusterAllReplicas(%s, %s) WHERE hostName() IN (%s) AND _partition_id = %s AND _block_number = %d GROUP BY o, t, p, u`,
+		rows, _, err = b.selectJSON(ctx, fmt.Sprintf(`SELECT kafka_offset AS o, toUnixTimestamp(time_received) AS t, kafka_partition AS p, sanzu_unit AS u, toString(exporter_address) AS e `+
+			`FROM clusterAllReplicas(%s, %s) WHERE hostName() IN (%s) AND _partition_id = %s AND _block_number = %d GROUP BY o, t, p, u, e`,
 			sqlStr(cluster), b.tbl(b.cfg.LocalTable), strings.Join(hl, ","), sqlStr(strconv.Itoa(day)), block), params, b.cfg.LookupTimeout+2*time.Second)
 		if err != nil {
 			return nil, nil, err
@@ -1729,10 +1782,10 @@ func (b *HTTPBackend) PartRows(ctx context.Context, day int, partition int32, bl
 	out := make([]RawRow, 0, len(rows))
 	for _, r := range rows {
 		if int32(jint(r, "p")) != partition {
-			return nil, nil, fmt.Errorf("%w: block %d holds rows of kafka partition %d, expected %d", ErrBlockReused, block, jint(r, "p"), partition)
+			return nil, nil, blockOfOther{block, int32(jint(r, "p"))}
 		}
 		gen, unit := splitUnit(juint(r, "u"))
-		out = append(out, RawRow{Offset: jint(r, "o"), Time: jint(r, "t"), Gen: gen, Unit: unit})
+		out = append(out, RawRow{Offset: jint(r, "o"), Time: jint(r, "t"), Gen: gen, Unit: unit, Exporter: ipv6Literal(jstr(r, "e"))})
 	}
 	rrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT hostName() AS h FROM clusterAllReplicas(%s, system.replicas) WHERE database = %s AND table = %s`,
 		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable)), params, b.cfg.LookupTimeout+2*time.Second)
