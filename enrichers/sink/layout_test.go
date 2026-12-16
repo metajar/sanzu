@@ -16,6 +16,37 @@ type changingCH struct {
 	*genCH
 	topo Topology
 	err  error
+	// the INSERT log as LastLayouts reads it
+	sent   []SentLayout
+	logErr error
+	asked  []LayoutQuery
+}
+
+func (c *changingCH) Insert(ctx context.Context, req InsertRequest) error {
+	err := c.genCH.Insert(ctx, req)
+	if ct, ok := parseClaimToken(req.Token); ok && ct.units && err == nil {
+		at := c.clock.Now()
+		c.gmu.Lock()
+		defer c.gmu.Unlock()
+		l := SentLayout{Gen: ct.gen, Shards: ct.shards, At: at}
+		if q, ok := ParseQueryID(req.QueryID); ok {
+			l.Weights = q.Weights
+		}
+		c.sent = append(c.sent, l)
+	}
+	return err
+}
+
+func (c *changingCH) LastLayouts(_ context.Context, q LayoutQuery) (out []SentLayout, err error) {
+	c.gmu.Lock()
+	defer c.gmu.Unlock()
+	c.asked = append(c.asked, q)
+	for _, l := range c.sent {
+		if l.Gen == q.Gen && !l.At.Before(q.Since) && l.At.Before(q.Until) {
+			out = append(out, l)
+		}
+	}
+	return out, c.logErr
 }
 
 func (c *changingCH) Check(context.Context) (Topology, error)    { return c.topo, c.err }
@@ -45,16 +76,21 @@ func newLayoutEnv(t *testing.T, weights ...int) *layoutEnv {
 
 func (e *layoutEnv) start(opts ...func(*Config)) *Sink {
 	e.t.Helper()
+	s, err := e.tryStart(opts...)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return s
+}
+
+func (e *layoutEnv) tryStart(opts ...func(*Config)) (*Sink, error) {
 	cfg := Config{Topic: "flows-raw", Now: e.clock.Now, Sleep: e.clock.Sleep, ReportInterval: -1, TopologyRefresh: time.Minute, Log: slog.New(e.log)}
 	for _, o := range opts {
 		o(&cfg)
 	}
 	s := New(cfg, e.ch)
 	e.t.Cleanup(s.Close)
-	if err := s.Start(context.Background()); err != nil {
-		e.t.Fatal(err)
-	}
-	return s
+	return s, s.Start(context.Background())
 }
 
 func (e *layoutEnv) refresh(s *Sink, weights ...int) {
@@ -191,5 +227,241 @@ func TestLayoutIsReadAgainSoon(t *testing.T) {
 	e.refresh(s, 1, 1)
 	if d := s.topologyEvery(); d != layoutRecheck {
 		t.Errorf("the next refresh after %s, want %s", d, layoutRecheck)
+	}
+}
+
+// Claims read the topology again too (a replica they do not know), several at once: two answers within one moment are
+// one sight of the layout.
+func TestLayoutTwoAnswersAtOnceAreOne(t *testing.T) {
+	e := newLayoutEnv(t, 1)
+	s := e.start()
+	e.refresh(s, 1, 1)
+	for range 5 {
+		s.refreshTopology()
+	}
+	if !free(s) {
+		t.Fatal("held after answers within one moment")
+	}
+	e.refresh(s, 1, 1)
+	if !held(s) {
+		t.Error("not held 10 s later")
+	}
+}
+
+// Review A2 (a): the old process still runs when one with the new layout starts. It does not start.
+func TestStartUpRefusesAnotherLayout(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		old, to []int
+	}{
+		{"a shard added", []int{1}, []int{1, 1}},
+		{"a shard removed", []int{1, 1}, []int{1}},
+		{"weights only", []int{1, 1}, []int{1, 3}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newLayoutEnv(t, 1, 1)
+			e.ch.topo = layoutTopo(c.old...)
+			a := e.start()
+			e.write(a, 1, span{0, 9})
+			e.clock.Add(30 * time.Hour) // also after a long stop
+			e.ch.topo = layoutTopo(c.to...)
+			_, err := e.tryStart()
+			if err == nil {
+				t.Fatal("it starts")
+			}
+			for _, want := range []string{"clickhouse/raise_generation.sh", "put the old layout back", layoutText(layoutOf(layoutTopo(c.old...))), layoutText(layoutOf(layoutTopo(c.to...)))} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the refusal does not say %q: %v", want, err)
+				}
+			}
+			// the way out: the old layout starts, and after a raise the new one does
+			e.ch.topo = layoutTopo(c.old...)
+			e.start()
+			e.raise(0)
+			e.clock.Add(time.Minute)
+			e.ch.topo = layoutTopo(c.to...)
+			b := e.start()
+			e.write(b, 1, span{10, 19})
+			e.start() // and restarts
+		})
+	}
+}
+
+// A wrong refusal stops ingestion. None of these may be one.
+func TestStartUpDoesNotRefuseWrongly(t *testing.T) {
+	at := func(e *layoutEnv, ago time.Duration) time.Time { return e.clock.Now().Add(-ago) }
+	for _, c := range []struct {
+		name string
+		prep func(e *layoutEnv)
+		warn bool
+	}{
+		{"no INSERT yet", func(*layoutEnv) {}, false},
+		{"the same layout", func(e *layoutEnv) { e.ch.sent = []SentLayout{{Shards: 2, Weights: []int{1, 1}, At: at(e, time.Hour)}} }, false},
+		{"an older sink, the same count", func(e *layoutEnv) { e.ch.sent = []SentLayout{{Shards: 2, At: at(e, time.Hour)}} }, false},
+		{"another layout before the own one", func(e *layoutEnv) {
+			e.ch.sent = []SentLayout{{Shards: 1, Weights: []int{1}, At: at(e, time.Hour)}, {Shards: 2, Weights: []int{1, 1}, At: at(e, 30*time.Minute)}}
+		}, false},
+		{"another layout newer by less than the clocks differ", func(e *layoutEnv) {
+			e.ch.sent = []SentLayout{{Shards: 1, Weights: []int{1}, At: at(e, 30*time.Second)}, {Shards: 2, Weights: []int{1, 1}, At: at(e, 70*time.Second)}}
+		}, false},
+		{"the same, across the first slice", func(e *layoutEnv) {
+			e.ch.sent = []SentLayout{{Shards: 1, Weights: []int{1}, At: at(e, layoutSlices[0]-20*time.Second)}, {Shards: 2, Weights: []int{1, 1}, At: at(e, layoutSlices[0]+20*time.Second)}}
+		}, false},
+		{"another layout in an older generation", func(e *layoutEnv) {
+			e.ch.sent = []SentLayout{{Gen: 0, Shards: 1, Weights: []int{1}, At: at(e, time.Hour)}}
+			e.raise(0)
+		}, false},
+		{"the log cannot be read", func(e *layoutEnv) {
+			e.ch.sent = []SentLayout{{Shards: 1, At: at(e, time.Hour)}}
+			e.ch.logErr = errors.New("no")
+		}, true},
+		{"no replica shows the generation", func(e *layoutEnv) {
+			e.ch.sent = []SentLayout{{Shards: 1, At: at(e, time.Hour)}}
+			for _, r := range e.f.allReplicas() {
+				setDown(e.handoffEnv, r, time.Hour)
+			}
+		}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newLayoutEnv(t, 1, 1)
+			c.prep(e)
+			if _, err := e.tryStart(); err != nil {
+				t.Errorf("refused: %v", err)
+			}
+			e.log.mu.Lock()
+			defer e.log.mu.Unlock()
+			if got := strings.Contains(strings.Join(e.log.recs, "\n"), "shard layout of earlier INSERTs"); got != c.warn {
+				t.Errorf("WARN %v, want %v: %q", got, c.warn, e.log.recs)
+			}
+		})
+	}
+	// rows mode (the DLQ replay) has tokens of its own
+	e := newLayoutEnv(t, 1, 1)
+	e.ch.sent = []SentLayout{{Shards: 1, At: at(e, time.Hour)}}
+	if _, err := e.tryStart(func(c *Config) { c.Mode = "rows" }); err != nil || len(e.ch.asked) > 0 {
+		t.Errorf("rows mode: %v, %d reads", err, len(e.ch.asked))
+	}
+}
+
+// How far the log is read: the first slice that has an INSERT ends it; after a raise not past usable_from.
+func TestStartUpReadsLittleOfTheLog(t *testing.T) {
+	e := newLayoutEnv(t, 1, 1)
+	e.ch.sent = []SentLayout{{Shards: 2, At: e.clock.Now().Add(-5 * time.Minute)}}
+	e.start()
+	if len(e.ch.asked) != 1 {
+		t.Errorf("%d reads with an INSERT 5 min ago, want 1", len(e.ch.asked))
+	}
+	e.ch.asked = nil
+	e.raise(0)
+	usable := e.clock.Now()
+	e.clock.Add(3 * time.Hour)
+	e.start()
+	for _, q := range e.ch.asked {
+		if q.Since.Before(usable.Add(-clockSkew - 2*time.Second)) {
+			t.Errorf("read back to %s, the generation is usable from %s", q.Since, usable)
+		}
+	}
+	e = newLayoutEnv(t, 1, 1)
+	now := e.clock.Now()
+	e.start()
+	last := e.ch.asked[len(e.ch.asked)-1].Since
+	if d := now.Sub(last); d < layoutBack-time.Minute || d > layoutBack+time.Minute {
+		t.Errorf("an empty log was read back %s, want %s", d, layoutBack)
+	}
+	for i := 1; i < len(e.ch.asked); i++ {
+		if !e.ch.asked[i].Until.Equal(e.ch.asked[i-1].Since) {
+			t.Errorf("a gap or an overlap between %v and %v", e.ch.asked[i-1], e.ch.asked[i])
+		}
+	}
+}
+
+// A hold ends by itself when the own layout is back in two refreshes in a row and no INSERT was sent under another
+// one meanwhile: what a restart would find.
+func TestLayoutHoldEndsWithTheOldLayout(t *testing.T) {
+	setup := func(t *testing.T) (*layoutEnv, *Sink) {
+		e := newLayoutEnv(t, 1, 1)
+		s := e.start()
+		e.refresh(s, 1)
+		e.refresh(s, 1)
+		if !held(s) {
+			t.Fatal("not held")
+		}
+		return e, s
+	}
+	t.Run("back", func(t *testing.T) {
+		e, s := setup(t)
+		e.refresh(s, 1, 1)
+		s.refreshTopology()
+		if !held(s) {
+			t.Fatal("free after one sight")
+		}
+		if d := s.topologyEvery(); d != layoutRecheck {
+			t.Errorf("the next refresh after %s", d)
+		}
+		e.refresh(s, 1, 1)
+		if !free(s) {
+			t.Errorf("still held: %q", s.layoutHold())
+		}
+	})
+	t.Run("back and gone again", func(t *testing.T) {
+		e, s := setup(t)
+		for range 3 {
+			e.refresh(s, 1, 1)
+			e.refresh(s, 1)
+		}
+		if !held(s) {
+			t.Error("free, the own layout never showed twice in a row")
+		}
+	})
+	t.Run("another process sent under the other layout", func(t *testing.T) {
+		e, s := setup(t)
+		e.ch.sent = append(e.ch.sent, SentLayout{Shards: 1, Weights: []int{1}, At: e.clock.Now()})
+		for range 5 {
+			e.refresh(s, 1, 1)
+		}
+		if !held(s) {
+			t.Error("free: rows of the other process can be stored twice")
+		}
+		e.raise(0)
+		e.clock.Add(time.Minute)
+		e.refresh(s, 1, 1)
+		if !free(s) {
+			t.Errorf("still held after a raise: %q", s.layoutHold())
+		}
+	})
+	t.Run("the log cannot be read", func(t *testing.T) {
+		e, s := setup(t)
+		e.ch.logErr = errors.New("no")
+		for range 5 {
+			e.refresh(s, 1, 1)
+		}
+		if !held(s) {
+			t.Error("free without knowing")
+		}
+		e.ch.logErr = nil
+		e.refresh(s, 1, 1)
+		if !free(s) {
+			t.Errorf("still held: %q", s.layoutHold())
+		}
+	})
+}
+
+// LastLayouts reads the sink's query ids, which a forwarded INSERT has as its initial_query_id.
+func TestLastLayouts(t *testing.T) {
+	id := QueryID{Process: "0a1b", Seq: 1, Weights: []int{1, 3}, Rows: RowSet{N: 5, Hash: "00112233445566ff"}}.String()
+	b := chReply(t, func(q string) string {
+		for _, want := range []string{"initial_query_id", "type = 'QueryFinish'", "event_time >= toDateTime(100)", "event_time < toDateTime(200)", "'flows-raw:'", ":g7:"} {
+			if !strings.Contains(q, want) {
+				t.Errorf("no %s in %s", want, q)
+			}
+		}
+		return `{"q":"` + id + `","s":"2","t":150}` + "\n" + `{"q":"sanzu-sink-0a1b-1","s":"1","t":"120"}` + "\n"
+	})
+	got, err := b.LastLayouts(context.Background(), LayoutQuery{Topic: "flows-raw", Gen: 7, Since: time.Unix(100, 0), Until: time.Unix(200, 0)})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	if !slices.Equal(got[0].Weights, []int{1, 3}) || got[0].Shards != 2 || !got[0].At.Equal(time.Unix(150, 0)) || got[1].Weights != nil || got[1].Shards != 1 {
+		t.Errorf("%+v", got)
 	}
 }

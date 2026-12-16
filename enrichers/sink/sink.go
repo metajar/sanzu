@@ -137,6 +137,9 @@ func (s *Sink) Start(ctx context.Context) error {
 		}
 		s.plainUsable.Store(why == "" || s.cfg.Variant.NoUsableWait)
 	}
+	if err := s.checkLayout(ctx, topo); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if old := s.topo.Load(); old != nil && !slices.Equal(layoutOf(*old), layoutOf(topo)) {
