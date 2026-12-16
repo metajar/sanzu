@@ -17,8 +17,8 @@ import (
 // other claim holds. Replicas are no part of the layout, they are taken over as they come.
 
 const (
-	// layoutRecheck: after a refresh that shows another layout the next one follows this soon. Only the second in a
-	// row counts: while a server reloads its configuration system.clusters can be wrong for a moment. Until then (up
+	// layoutRecheck: after a refresh that shows another layout the next one follows this soon. Only a second one in a
+	// row, at least this much later, counts: while a server reloads its configuration system.clusters can be wrong for a moment. Until then (up
 	// to TopologyRefresh + layoutRecheck after the change) the sink sends by the old layout.
 	layoutRecheck = 10 * time.Second
 	layoutLog     = 5 * time.Minute // the ERROR of a hold is repeated this often
@@ -33,7 +33,9 @@ const layoutSteps = "Scale Connect to 0. If its consumer group still has lag, pu
 
 type layoutState struct {
 	mu     sync.Mutex
-	seen   []int // the other layout that the last answer showed (nil: the own one)
+	seen   []int     // the other layout that the last answer showed (nil: the own one)
+	seenAt time.Time // since when
+	backAt time.Time // while held: since when the answers show the own layout again (zero: they do not)
 	logged time.Time
 
 	hold atomic.Pointer[string] // why nothing new is sent (nil: it is)
@@ -68,24 +70,34 @@ func (s *Sink) layoutHold() string {
 
 // noteLayout compares the topology a refresh read with the one this process works by. It returns whether they have
 // the same layout: only then may the sink take t over.
-func (s *Sink) noteLayout(_ context.Context, old, t Topology) bool {
+func (s *Sink) noteLayout(ctx context.Context, old, t Topology) bool {
 	l := &s.layout
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	own, now := layoutOf(old), layoutOf(t)
+	own, now, at := layoutOf(old), layoutOf(t), s.cfg.Now()
 	if slices.Equal(own, now) {
 		l.seen = nil
+		if l.hold.Load() != nil {
+			s.ownLayoutBack(ctx, own, at)
+		}
 		return true
 	}
-	again := slices.Equal(l.seen, now)
-	l.seen = slices.Clone(now)
-	if !again && l.hold.Load() == nil {
+	l.backAt = time.Time{}
+	first := !slices.Equal(l.seen, now)
+	if first {
+		l.seen, l.seenAt = slices.Clone(now), at
+	}
+	// claims refresh the topology too: answers within one moment are one
+	if l.hold.Load() == nil && at.Sub(l.seenAt) < layoutRecheck {
+		if !first {
+			return false
+		}
 		s.cfg.Log.Info("sink: the cluster definition shows another shard layout; it is read again before it counts", "own", layoutText(own), "now", layoutText(now))
 		return false
 	}
 	why := fmt.Sprintf("the cluster has %s, this process works with %s", layoutText(now), layoutText(own))
 	l.hold.Store(&why)
-	if at := s.cfg.Now(); l.logged.IsZero() || at.Sub(l.logged) >= layoutLog {
+	if l.logged.IsZero() || at.Sub(l.logged) >= layoutLog {
 		l.logged = at
 		s.cfg.Log.Error("sink: the shard layout of the cluster changed while Connect runs: nothing new is sent, rows could be stored twice. "+layoutSteps,
 			"own", layoutText(own), "now", layoutText(now))
@@ -93,11 +105,43 @@ func (s *Sink) noteLayout(_ context.Context, old, t Topology) bool {
 	return false
 }
 
+// ownLayoutBack ends a hold once the own layout is back in two answers in a row and no INSERT of the current generation
+// was sent under another one: what a restart would find. Here an unreadable log keeps the hold. The caller holds
+// layout.mu.
+func (s *Sink) ownLayoutBack(ctx context.Context, own []int, at time.Time) {
+	l := &s.layout
+	if l.backAt.IsZero() {
+		l.backAt = at
+		return
+	}
+	if at.Sub(l.backAt) < layoutRecheck {
+		return
+	}
+	sent, err := s.sentByAnother(ctx, own)
+	why := ""
+	switch {
+	case err != nil:
+		why = fmt.Sprintf("the cluster has this process's layout again (%s), but whether another process sent INSERTs under another one is not known: %v", layoutText(own), err)
+	case sent != nil:
+		why = fmt.Sprintf("the cluster has this process's layout again (%s), but the newest INSERT (%s) was sent for %s", layoutText(own), sent.At.UTC().Format(time.RFC3339), sent.text())
+	default:
+		l.backAt, l.logged = time.Time{}, time.Time{}
+		l.hold.Store(nil)
+		s.cfg.Log.Warn("sink: the cluster has this process's shard layout again: the sink goes on", "layout", layoutText(own))
+		return
+	}
+	l.hold.Store(&why)
+	if l.logged.IsZero() || at.Sub(l.logged) >= layoutLog {
+		l.logged = at
+		s.cfg.Log.Error("sink: nothing new is sent: "+why+". "+layoutSteps, "layout", layoutText(own))
+	}
+}
+
 // topologyEvery: how long after a refresh the next one is due.
 func (s *Sink) topologyEvery() time.Duration {
 	s.layout.mu.Lock()
 	defer s.layout.mu.Unlock()
-	if s.layout.seen != nil && s.layout.hold.Load() == nil {
+	if held := s.layout.hold.Load() != nil; !held && s.layout.seen != nil || held && !s.layout.backAt.IsZero() {
 		return min(layoutRecheck, s.cfg.TopologyRefresh)
 	}
 	return s.cfg.TopologyRefresh
