@@ -542,7 +542,8 @@ type SpanMetrics interface {
 }
 
 // WindowMetrics is optional on Metrics: WindowReads counts the reads of the INSERT history ("units": one per
-// slice; "units_partial": a replica did not answer it) and of the deduplication records ("stats", "edges":
+// slice; "units_partial": a replica did not answer it; "units_short": a server's log does not reach back far enough;
+// "layout_unread": a start that could not compare the shard layout) and of the deduplication records ("stats", "edges":
 // span.go). In steady state "units" and "stats" move once per shard every 3 min.
 type WindowMetrics interface {
 	WindowReads(kind string, n int)

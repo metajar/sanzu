@@ -24,8 +24,13 @@ const (
 )
 
 // layoutSlices: the log is read back to so long ago, one slice after the other, until one has an INSERT. On a stack
-// that just restarted that is the first.
-var layoutSlices = []time.Duration{10 * time.Minute, time.Hour, 6 * time.Hour, 24 * time.Hour, layoutBack}
+// that just restarted that is the first; after a stop no more than about twice its length is read.
+var layoutSlices = func() (out []time.Duration) {
+	for d := 10 * time.Minute; d < layoutBack; d *= 2 {
+		out = append(out, d)
+	}
+	return append(out, layoutBack)
+}()
 
 // LayoutQuery asks for the layouts of the INSERTs under unit tokens of Topic and Gen that finished in [Since, Until).
 type LayoutQuery struct {
@@ -68,9 +73,10 @@ func (l SentLayout) text() string {
 }
 
 // sentByAnother returns the newest INSERT of the current generation if it was cut by another layout than own (nil:
-// there is none). It counts only when it is newer than every INSERT by own by more than the servers' clocks differ.
-// err: not known.
-func (s *Sink) sentByAnother(ctx context.Context, own []int) (*SentLayout, error) {
+// there is none). It counts only when it is newer than every INSERT by own by more than the servers' clocks differ,
+// and when every replica answered: a silent one may show a raise that the others have not received yet. err: not known.
+func (s *Sink) sentByAnother(ctx context.Context, topo Topology) (*SentLayout, error) {
+	own := layoutOf(topo)
 	lb, ok := s.be.(LayoutBackend)
 	if !ok || s.cfg.Mode == "rows" {
 		return nil, nil // rows mode: every row has a token of its own, which names no shard
@@ -122,15 +128,23 @@ func (s *Sink) sentByAnother(ctx context.Context, own []int) (*SentLayout, error
 	if other == nil || mine != nil && other.At.Sub(mine.At) <= clockSkew {
 		return nil, nil
 	}
+	for _, reps := range topo.Replicas {
+		for _, r := range reps {
+			if !slices.Contains(res.Answered, r) {
+				return nil, fmt.Errorf("the newest INSERT (%s) was sent for %s, but %s did not answer, which may show a newer generation", other.At.UTC().Format(time.RFC3339), other.text(), r)
+			}
+		}
+	}
 	return other, nil
 }
 
 // checkLayout is the check at start-up.
 func (s *Sink) checkLayout(ctx context.Context, topo Topology) error {
 	own := layoutOf(topo)
-	l, err := s.sentByAnother(ctx, own)
+	l, err := s.sentByAnother(ctx, topo)
 	if err != nil {
-		s.cfg.Log.Warn("sink: the shard layout of earlier INSERTs could not be read, so it is not compared with the cluster's. If the number of shards or their weights were changed, rows can be stored twice. "+layoutSteps, "now", layoutText(own), "err", err)
+		s.historyRead("layout_unread")
+		s.cfg.Log.Warn("sink: the shard layout of earlier INSERTs is not known, so it is not compared with the cluster's. If the number of shards or their weights were changed, rows can be stored twice. "+layoutSteps, "now", layoutText(own), "err", err)
 		return nil
 	}
 	if l == nil {

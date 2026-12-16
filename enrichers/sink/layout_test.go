@@ -311,9 +311,20 @@ func TestStartUpDoesNotRefuseWrongly(t *testing.T) {
 			e.ch.sent = []SentLayout{{Gen: 0, Shards: 1, Weights: []int{1}, At: at(e, time.Hour)}}
 			e.raise(0)
 		}, false},
+		{"a raise that may not be used yet", func(e *layoutEnv) { // claims wait for usable_from (R1)
+			e.ch.sent = []SentLayout{{Shards: 1, Weights: []int{1}, At: at(e, time.Minute)}}
+			e.raise(15 * time.Minute)
+			e.clock.Add(time.Minute)
+		}, false},
 		{"the log cannot be read", func(e *layoutEnv) {
 			e.ch.sent = []SentLayout{{Shards: 1, At: at(e, time.Hour)}}
 			e.ch.logErr = errors.New("no")
+		}, true},
+		{"the only replica that shows the raise does not answer", func(e *layoutEnv) {
+			e.ch.sent = []SentLayout{{Shards: 1, Weights: []int{1}, At: at(e, time.Hour)}}
+			r := e.f.allReplicas()[0]
+			e.raise(0, r)
+			setDown(e.handoffEnv, r, time.Hour)
 		}, true},
 		{"no replica shows the generation", func(e *layoutEnv) {
 			e.ch.sent = []SentLayout{{Shards: 1, At: at(e, time.Hour)}}
@@ -439,11 +450,76 @@ func TestLayoutHoldEndsWithTheOldLayout(t *testing.T) {
 			t.Error("free without knowing")
 		}
 		e.ch.logErr = nil
+		e.clock.Add(time.Minute)
 		e.refresh(s, 1, 1)
 		if !free(s) {
 			t.Errorf("still held: %q", s.layoutHold())
 		}
 	})
+}
+
+// A hold can last hours: after a check that did not free it the log is read again no sooner than after a minute
+// (TopologyRefresh, if longer), however often the topology is refreshed.
+func TestLayoutHoldReadsTheLogSeldom(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		every, pause time.Duration
+		prep         func(e *layoutEnv)
+	}{
+		{"not readable", time.Minute, time.Minute, func(e *layoutEnv) { e.ch.logErr = errors.New("no") }},
+		{"sent by another", time.Minute, time.Minute, func(e *layoutEnv) {
+			e.ch.sent = append(e.ch.sent, SentLayout{Shards: 1, Weights: []int{1}, At: e.clock.Now()})
+		}},
+		{"refreshed faster", 20 * time.Second, time.Minute, func(e *layoutEnv) { e.ch.logErr = errors.New("no") }},
+		{"refreshed more slowly", 5 * time.Minute, 5 * time.Minute, func(e *layoutEnv) { e.ch.logErr = errors.New("no") }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newLayoutEnv(t, 1, 1)
+			s := e.start(func(cfg *Config) { cfg.TopologyRefresh = c.every })
+			e.refresh(s, 1)
+			e.refresh(s, 1)
+			c.prep(e)
+			e.refresh(s, 1, 1)
+			n := len(e.ch.asked)
+			e.refresh(s, 1, 1)
+			if len(e.ch.asked) == n {
+				t.Fatal("the log was not read")
+			}
+			n = len(e.ch.asked)
+			if d := s.topologyEvery(); d != c.every {
+				t.Errorf("the next refresh after %s, want %s", d, c.every)
+			}
+			for range c.pause/layoutRecheck - 1 {
+				e.refresh(s, 1, 1)
+				s.refreshTopology() // claims do too
+			}
+			if got := len(e.ch.asked) - n; got != 0 {
+				t.Errorf("%d more reads within %s", got, c.pause)
+			}
+			e.refresh(s, 1, 1)
+			if len(e.ch.asked) == n {
+				t.Errorf("not read again after %s", c.pause)
+			}
+			if !held(s) {
+				t.Error("free")
+			}
+		})
+	}
+}
+
+// A start without the check is counted, so that it can be seen afterwards.
+func TestStartUpCountsAnUnreadLayout(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want int
+	}{{nil, 0}, {errors.New("no"), 1}} {
+		e, m := newLayoutEnv(t, 1, 1), &countMetrics{}
+		e.ch.logErr = c.err
+		e.start(func(cfg *Config) { cfg.Metrics = m })
+		if n := m.windowRead("layout_unread"); n != c.want {
+			t.Errorf("log error %v: layout_unread counted %d times, want %d", c.err, n, c.want)
+		}
+	}
 }
 
 // LastLayouts reads the sink's query ids, which a forwarded INSERT has as its initial_query_id.
