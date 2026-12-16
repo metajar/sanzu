@@ -62,6 +62,7 @@ type missKey struct {
 }
 
 type faultCfg struct {
+	liveOutage  bool    // Keeper outages shaped like the live one (see Insert)
 	pErrBefore  float64 // INSERT fails before any effect
 	pLostReply  float64 // INSERT applied, reply lost
 	pMVFail     float64 // a rollup push fails after the raw commit
@@ -193,28 +194,32 @@ type fakeCH struct {
 	inGap     func() // test hook: runs (f.mu not held) in the gap before a push
 	overtakes int    // pushes dropped because an INSERT with the same token and OTHER rows registered the record in between
 
-	outUntil          time.Time // Keeper is back
-	outRestart        time.Time // the table accepts INSERTs again
-	outages           int
-	outIv             []interval // every outage from its start to 6 min after its restart (the part check): what can hold a claim by itself
-	outCutPushes      int        // INSERTs whose rollup pushes an outage cut off after the raw commit
-	outageParts       int        // INSERTs cut off in their commit that left an unlisted part on one replica
-	detailForeignKept int        // one-part misses that dropped the part of the claim's own row while a foreign hit of that offset stayed
-	detailPartMisses  int        // detail misses that left out one part only
-	detailMisses      int        // detail queries that found nothing (pDetailMiss)
-	silentLookups     int        // lookups answered while every replica of some shard was silent
-	insertSizes       []int
-	dataErrCalls      int
-	trace             map[identity][]string
-	evlog             []string
-	logOn             bool
-	extraInsert       func(req InsertRequest) error // test hook, may fail an INSERT before any effect
-	afterInsert       func(req InsertRequest)       // test hook, after an INSERT's effect (f.mu held)
-	dropMV            func(req InsertRequest) bool  // test hook: the raw part commits, the rollup pushes die with the query (a cancelled INSERT)
-	noQueryLog        bool                          // part_log/query_log have no entry (PartOrigins incomplete)
-	originsErr        error                         // PartOrigins fails with this (a missing grant)
-	blockReused       bool                          // PartRows: the block number now holds another partition's rows
-	recPart           map[bkey]int                  // raw's deduplication records: the part (seq) that each names
+	outUntil     time.Time // Keeper is back
+	outRestart   time.Time // the table accepts INSERTs again
+	outages      int
+	outIv        []interval // every outage from its start to 6 min after its restart (the part check): what can hold a claim by itself
+	outCutPushes int        // INSERTs whose rollup pushes an outage cut off after the raw commit
+	// a claim's answers showed rows in a part Keeper did not list (unlistedShows, parts in shownUnlisted), and such a
+	// part was detached later
+	unlistedShows, shownThenDetached int
+	shownUnlisted                    map[int]bool
+	outageParts                      int // INSERTs cut off in their commit that left an unlisted part on one replica
+	detailForeignKept                int // one-part misses that dropped the part of the claim's own row while a foreign hit of that offset stayed
+	detailPartMisses                 int // detail misses that left out one part only
+	detailMisses                     int // detail queries that found nothing (pDetailMiss)
+	silentLookups                    int // lookups answered while every replica of some shard was silent
+	insertSizes                      []int
+	dataErrCalls                     int
+	trace                            map[identity][]string
+	evlog                            []string
+	logOn                            bool
+	extraInsert                      func(req InsertRequest) error // test hook, may fail an INSERT before any effect
+	afterInsert                      func(req InsertRequest)       // test hook, after an INSERT's effect (f.mu held)
+	dropMV                           func(req InsertRequest) bool  // test hook: the raw part commits, the rollup pushes die with the query (a cancelled INSERT)
+	noQueryLog                       bool                          // part_log/query_log have no entry (PartOrigins incomplete)
+	originsErr                       error                         // PartOrigins fails with this (a missing grant)
+	blockReused                      bool                          // PartRows: the block number now holds another partition's rows
+	recPart                          map[bkey]int                  // raw's deduplication records: the part (seq) that each names
 	// what PartOrigins answered from the logs (sim_origins.go): unlogged parts, and incomplete answers by cause
 	originsUnlogged, originsNoEvent, originsNoToken int
 	originsSince                                    []time.Duration // sinceSeen of every PartOrigins call
@@ -449,6 +454,9 @@ func (f *fakeCH) sweep() {
 	now := f.clock.Now()
 	for _, p := range f.parts {
 		if !p.discardAt.IsZero() && !p.discardAt.After(now) {
+			if p.visibleAt != nil && f.shownUnlisted[p.id] {
+				f.shownThenDetached++
+			}
 			p.visibleAt = nil
 		}
 	}
@@ -744,7 +752,14 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 	if f.cfg.pOutage > 0 && sc == nil && !errBefore && !bad && !f.tableRO() && f.outRNG.Float64() < f.cfg.pOutage {
 		outDetach = f.startOutage()
 		outPushOK = f.outRNG.Intn(f.cfg.rollups + 1) // the pushes 1..outPushOK commit before Keeper is gone, the rest fail
-		if f.outRNG.Intn(2) == 0 {
+		if f.cfg.liveOutage {
+			// the live outage (721 s, the parts detached 9.3 s after Keeper's return): 2 to 20 minutes, around
+			// ConfirmAge, the unlisted part detached 1 to 60 s after the return
+			f.outUntil = f.clock.Now().Add(2*time.Minute + time.Duration(f.outRNG.Int63n(int64(18*time.Minute))))
+			f.outRestart = f.outUntil.Add(time.Duration(f.outRNG.Int63n(int64(2 * time.Second))))
+			outDetach = f.outRestart.Add(time.Second + time.Duration(f.outRNG.Int63n(int64(59*time.Second))))
+		}
+		if f.outRNG.Intn(2) == 0 && (!f.cfg.liveOutage || f.outRNG.Intn(3) == 0) {
 			lost, unk = true, false // committed, the reply lost
 		} else {
 			unk, committed319 = true, false // not committed: an Active part on one replica
@@ -1129,6 +1144,13 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 				for _, row := range p.rows {
 					if row.p == q.Partition && want[row.o] {
 						name := f.partName(p)
+						if !p.inKeeper {
+							f.unlistedShows++
+							if f.shownUnlisted == nil {
+								f.shownUnlisted = map[int]bool{}
+							}
+							f.shownUnlisted[p.id] = true
+						}
 						if !p.inKeeper && now.Sub(p.created) >= 10*time.Minute && !f.oldSeen[p.id] {
 							if f.oldSeen == nil {
 								f.oldSeen = map[int]bool{}

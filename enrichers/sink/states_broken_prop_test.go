@@ -34,6 +34,7 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 	}{
 		{"baseline (nothing removed)", Variant{}, false, false, 0},
 		{"R1 no usable_from wait", Variant{NoUsableWait: true}, false, false, 3},
+		{"hits not confirmed", Variant{NoConfirm: true}, false, false, 3},
 		{"R4 no high-water mark", Variant{NoHighWater: true}, false, false, 3},
 		{"R1 heal of older generations", Variant{HealOldGen: true}, false, false, 3},
 		{"R2 a silent shard holds nothing", Variant{SilentIsEmpty: true}, false, false, 3},

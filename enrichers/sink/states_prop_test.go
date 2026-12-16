@@ -150,8 +150,9 @@ type statesScenario struct {
 	// rows then carry times of the scenario's own span (time_received is about the time the row is written), so that
 	// hours end while the log is still written. earlyRebuild: the broken variant, without the 60 minutes of quiet.
 	rebuild, earlyRebuild bool
-	// raiseBehind: now and then a raise right behind an INSERT whose pushes died (raiseBehindDrop). ghosts: more Keeper
-	// outages and more lookups that miss a replica part way: rows that one answer shows only in an uncommitted part
+	// raiseBehind: now and then a raise right behind an INSERT whose pushes died (raiseBehindDrop). ghosts: the live
+	// Keeper outage (unlisted parts on one replica, detached just after Keeper is back), and after a re-send committed
+	// elsewhere, its sender dies and that replica is silent for a moment (ghostTwin)
 	raiseBehind, ghosts bool
 	// holes: now and then a committed unit is deleted and the INSERT log lost (holeLoop): what R3 and R5 are about
 	holes   bool
@@ -241,8 +242,9 @@ func randStates(seed int64) statesScenario {
 	if rr := rand.New(rand.NewSource(sc.seed*5443 + 9)); !statesMixOld {
 		sc.raiseBehind = rr.Intn(3) == 0
 		if sc.ghosts = rr.Intn(3) == 0; sc.ghosts {
-			sc.pPartial = 0.1 + rr.Float64()*0.2
+			sc.pPartial = rr.Float64() * 0.3 // one or both replicas answer
 			sc.faults.pOutage = 0.05 + rr.Float64()*0.05
+			sc.faults.liveOutage = true
 		}
 	}
 	return sc
@@ -258,6 +260,7 @@ type statesSim struct {
 	server   inflight
 	lateRNG  *rand.Rand // lateSender
 	lateTok  map[string]bool
+	ghostRNG *rand.Rand // ghostTwin
 	loops    sync.WaitGroup
 	draining atomic.Bool // the last event is over: every shard takes INSERTs
 	ended    chan struct{}
@@ -645,6 +648,9 @@ func (p *proc) Insert(ctx context.Context, req InsertRequest) (err error) {
 	}()
 	select {
 	case err := <-done:
+		if err == nil && s.st.ghosts && s.ghostTwin(p, req) {
+			return errTrouble // the process is gone before it reads the OK
+		}
 		if told != nil {
 			close(told)
 		} else if drop {
@@ -1093,6 +1099,10 @@ func (s *statesSim) run() []string {
 	s.reach.add("old_generation_shown", s.fake.logs.oldGenShown)
 	s.reach.add("old_generation_commit", s.fake.logs.oldGenCommits)
 	s.reach.add("index_reused", len(s.fake.truth.reused))
+	for k, n := range map[string]int{"unlisted_part_shown_to_a_claim": s.fake.unlistedShows, "unlisted_part_shown_then_detached": s.fake.shownThenDetached} {
+		s.reach.add(k, n)
+		s.reach.add("seeds_of_"+k, min(n, 1))
+	}
 	for k, n := range map[string]int{"origins_unlogged_part": s.fake.originsUnlogged, "origins_no_event": s.fake.originsNoEvent, "origins_no_token": s.fake.originsNoToken} {
 		s.reach.add(k, n)
 		s.reach.add("seeds_of_"+k, min(n, 1))

@@ -1984,3 +1984,70 @@ func (s *statesSim) raiseBehind(slot int) {
 		s.handoff(int32(part), -1)
 	}
 }
+
+// ghostTwin: the state "counted as not stored at once" is about, from a real sequence: an INSERT's first attempt left its
+// part on one replica only (cut off before the Keeper commit), the identical re-send committed on the other. The sender
+// dies before it commits the offsets, and the replica with the committed part is silent for a moment, so that the next
+// claim's first answer shows only the unlisted part. Own random source.
+func (s *statesSim) ghostTwin(p *proc, req InsertRequest) bool {
+	f := s.fake
+	f.mu.Lock()
+	var committed string
+	ghost := false
+	for _, q := range f.parts {
+		if q.token != req.Token || q.visibleAt == nil {
+			continue
+		}
+		if q.inKeeper {
+			committed = q.local
+		} else if q.discardAt.After(f.clock.Now()) {
+			ghost = true
+		}
+	}
+	f.mu.Unlock()
+	slot := s.slotOf(p.w.id)
+	if !ghost || committed == "" || slot < 0 || p.killed.Load() {
+		return false
+	}
+	s.mu.Lock()
+	if s.ghostRNG == nil {
+		s.ghostRNG = rand.New(rand.NewSource(s.st.seed*6067 + 1))
+	}
+	silent := 3*time.Second + time.Duration(s.ghostRNG.Int63n(int64(30*time.Second)))
+	s.mu.Unlock()
+	select {
+	case s.ops <- struct{}{}:
+	default:
+		return false // an operator action runs
+	}
+	f.mu.Lock()
+	if f.down == nil {
+		f.down = map[string]time.Time{}
+	}
+	f.down[committed] = f.clock.Now().Add(silent)
+	f.mu.Unlock()
+	s.reach.add("ghost_twin_sender_dies", 1)
+	p.killed.Store(true)
+	p.die()
+	s.loops.Add(1)
+	go func() {
+		defer s.loops.Done()
+		defer func() { <-s.ops }()
+		s.mu.Lock()
+		id := s.slots[slot].w.id
+		var mine []int32
+		for part, kp := range s.kparts {
+			if kp.owner == id {
+				mine = append(mine, int32(part))
+			}
+		}
+		s.mu.Unlock()
+		s.end(slot, true)
+		for _, part := range mine {
+			s.handoff(part, slot)
+		}
+		time.Sleep(time.Second)
+		s.start(slot)
+	}()
+	return true
+}
