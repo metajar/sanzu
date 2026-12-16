@@ -491,6 +491,7 @@ func (h *harness) consume(w *writer, p int32, gen int, pos int64) {
 			if err != nil {
 				return
 			}
+			h.fake.ack(w.id, blk.Rows) // a claim that finished: what the SHORT verdict needs to see
 			h.mu.Lock()
 			for _, f := range res.Failures {
 				row := blk.Rows[f.Index]
