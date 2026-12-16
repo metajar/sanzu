@@ -126,6 +126,51 @@ func TestLiveInsertSettings(t *testing.T) {
 	}
 }
 
+// An INSERT whose view throws must fail, with a profile that has materialized_views_ignore_errors 1. The control sends the
+// same without the setting and gets OK. SINK_CH_IGNORE=1: SINK_CH_USER has such a profile. It creates a view on
+// sanzu.flows_local and drops it again.
+func TestLiveFailingView(t *testing.T) {
+	u, user, admin := os.Getenv("SINK_CH_URL"), os.Getenv("SINK_CH_USER"), os.Getenv("SINK_CH_ADMIN")
+	if u == "" || user == "" || admin == "" || os.Getenv("SINK_CH_IGNORE") != "1" {
+		t.Skip("needs SINK_CH_URL, SINK_CH_USER, SINK_CH_ADMIN and SINK_CH_IGNORE=1")
+	}
+	ctx := context.Background()
+	mk := func(user string) *HTTPBackend {
+		b, err := NewHTTPBackend(HTTPConfig{URLs: []string{u}, User: user, Database: "sanzu", Table: "flows", LocalTable: "flows_local", Cluster: "{cluster}"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	b, adm := mk(user), mk(admin)
+	sql := func(q string) {
+		t.Helper()
+		if _, err := adm.do(ctx, url.Values{}, []byte(q), 30*time.Second); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	const partition = 65534
+	sql("CREATE TABLE sanzu.live_throw (n UInt8) ENGINE = Null")
+	defer sql("DROP TABLE sanzu.live_throw SYNC")
+	sql(fmt.Sprintf("CREATE MATERIALIZED VIEW sanzu.live_throw_mv TO sanzu.live_throw AS SELECT toUInt8(throwIf(kafka_partition = %d, 'live_throw')) AS n FROM sanzu.flows_local", partition))
+	defer sql("DROP VIEW sanzu.live_throw_mv SYNC")
+
+	now := time.Now()
+	body := []byte(fmt.Sprintf(`{"time_received":%d,"kafka_partition":%d,"kafka_offset":%d,"bytes":7,"packets":1}`, now.Unix(), partition, now.UnixNano()))
+	v := url.Values{"query": {"INSERT INTO sanzu.flows FORMAT JSONEachRow"}}
+	setInsertSettings(v)
+	v.Del("materialized_views_ignore_errors")
+	if _, err := b.do(ctx, v, withUnit(body, 1), 20*time.Second); err != nil {
+		t.Errorf("the control, without the setting, fails too, so the profile is not wrong: %v", err)
+	}
+	err := b.Insert(ctx, InsertRequest{Partition: partition, Unit: 1, Token: fmt.Sprintf("live-throw-%d", now.UnixNano()), QueryID: fmt.Sprintf("sanzu-sink-throw-%d", now.UnixNano()),
+		Rows: []*Row{{Partition: partition, Offset: now.UnixNano(), Time: now.Unix(), Body: body}}})
+	if err == nil || !strings.Contains(err.Error(), "live_throw") {
+		t.Errorf("the INSERT must fail with the view's error, got %v", err)
+	}
+	t.Logf("the INSERT: %.300v", err)
+}
+
 // SINK_CH_TWOR names a cluster whose shard has two replicas and internal_replication false.
 func TestLiveReplicationWarning(t *testing.T) {
 	u, user, twor := os.Getenv("SINK_CH_URL"), os.Getenv("SINK_CH_USER"), os.Getenv("SINK_CH_TWOR")

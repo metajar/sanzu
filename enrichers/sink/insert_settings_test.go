@@ -26,7 +26,7 @@ func TestInsertSettings(t *testing.T) {
 	v := url.Values{}
 	setInsertSettings(v)
 	for k, want := range map[string]string{
-		"deduplicate_insert": "enable", "deduplicate_blocks_in_dependent_materialized_views": "1", "distributed_foreground_insert": "1",
+		"deduplicate_insert": "enable", "deduplicate_blocks_in_dependent_materialized_views": "1", "distributed_foreground_insert": "1", "materialized_views_ignore_errors": "0",
 		"log_queries": "1", "log_query_settings": "1", "log_queries_min_type": "QUERY_START", "log_queries_min_query_duration_ms": "0", "log_queries_probability": "1",
 		"async_insert": "0", "input_format_parallel_parsing": "0",
 	} {

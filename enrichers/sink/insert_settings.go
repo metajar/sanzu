@@ -22,6 +22,8 @@ var fenceSettings = map[string]string{
 	"deduplicate_blocks_in_dependent_materialized_views": "1",
 	// 0: the INSERT into the Distributed table returns before its rows are on the shard, and Kafka's offset is committed
 	"distributed_foreground_insert": "1",
+	// 1: an INSERT whose push to a rollup failed returns OK, and the rollup stays short without an error anywhere
+	"materialized_views_ignore_errors": "0",
 }
 
 // logSettings: every INSERT is in system.query_log on the server that takes it and on the one it is forwarded to, with
