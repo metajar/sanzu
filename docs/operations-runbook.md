@@ -588,6 +588,8 @@ Every command is run from the repo root. Write `--docker` as shown (add `--proje
    clickhouse/verify_rollups.sh --docker --from '2026-12-16 12:00' --to '2026-12-16 13:00'
    ```
 
+   **The hours that `raise_generation.sh` prints do not cover rows that were deleted or lost with a server:** they are those of the last rows Connect stored before the stop. Check the hours you deleted as well, in addition to the printed ones.
+
    Done when both end with 0.
    - **Audit 1, `unexplained`:** records are missing. Their rows may lie before the hour you gave: repeat steps 1, 2, 5, 6, 7 and 8 with an earlier `--from`; nothing needs to be deleted for that.
    - **Audit 1, `duplicate_rows`:** [SanzuProvenanceDuplicates](#sanzuprovenanceduplicates).
@@ -687,6 +689,8 @@ Not tested end to end.
    4. Start Connect. It holds for 15 minutes.
    5. `clickhouse/replay_offsets.sh --docker --caught-up --from '2026-12-16 10:00' --to '2026-12-16 12:00'` until it says `PAST`.
    6. Run the audit again. Still `unexplained` offsets: repeat 1, 3, 4, 5 and 6 with an earlier `--from`.
+
+   **The hours that `raise_generation.sh` prints do not cover rows that were deleted or lost with a server:** they are those of the last rows Connect stored before the stop. Name the hours around the failure yourself in step 4, in addition to the printed ones.
 4. **Compare the rollups with raw, and rebuild what differs,** but only now: `clickhouse/verify_rollups.sh --docker --from '2026-12-16 10:00' --to '2026-12-16 12:00'`. After a replay a difference is **expected**: a rollup that had kept the rows got them a second time. [Rebuild](rollups.md#rebuild-a-rollup-from-raw) the hours and tables it names, then run it again until it ends with 0. While Connect runs, rebuild only after the time that `--caught-up` printed with `PAST` (60 minutes later); or stop Connect, rebuild, raise, start. Rebuilding **before** the replay would remove the rows from the rollups too, and the replay would then be the only way to get them back.
 
 **Limit (the second case shown in the simulator, not on a real server; the rest reasoned, not tested).** A replica rebuilt from an empty disk shows the old generation until it has fetched the row. If every other replica is silent at that moment, a freshly started Connect could insert under the old generation, and a row of an INSERT in flight could be stored twice (reasoned, not tested). A second case: a day that was dropped or deleted, whose generation was raised, and that is **not yet replayed**, can then be written under the old generation, because no stored part of that day is left that would make the sink wait. Raw is right after a dropped partition; a rollup can come out short if it still holds the old token's deduplication record (reasoned, not shown). That the sink does not wait was shown in a simulator test (1 shard, 2 replicas); nothing of this was run on a real server. The conditions are the same: the rebuilt server has not fetched the row yet, every other server of every shard is silent, and Connect was freshly started. The guard: `clickhouse/raise_generation.sh --check` must pass before Connect starts. That is why the check comes before Connect starts.
@@ -720,7 +724,7 @@ Live test passed once (2026-12-15, Docker stack, 2 shards x 2 replicas, `tests/s
    ```
 
    `--from` is the hour **before** the server was lost. If its replication was behind (a full disk, `SanzuClickHouseReplicationLag`), take the hour before that began. When in doubt go back further: rows that are still in raw are not stored again, it costs only time. Exit status 4: part of it is gone from Kafka; run it with `--accept-deleted` to get back the rest. [All refusals](#when-replay_offsetssh-refuses).
-5. **Start Connect, wait, then check, in this order.** It holds until `usable_from` (15 minutes after the raise).
+5. **Start Connect, wait, then check, in this order.** It holds until `usable_from` (15 minutes after the raise). **The hours that `raise_generation.sh` prints do not cover rows that were deleted or lost with a server:** they are those of the last rows Connect stored before the stop. Use your own hours around the loss here, in addition to the printed ones.
    1. Wait until this says `PAST` (exit status 0). `--to` is the first full hour after the loss.
 
       ```sh
@@ -742,6 +746,8 @@ Live test passed once (2026-12-15, Docker stack, 2 shards x 2 replicas, `tests/s
       ```
 
       Differences are **expected** here: a rollup that had kept the rows got them a second time from the replay. [Rebuild](rollups.md#rebuild-a-rollup-from-raw) the hours and tables it names, then run it again until it ends with 0. The two distinct-address sketches (`flows_distinct_5m`, `flows_distinct_1h`) have [their own rebuild](rollups.md#rebuild-a-distinct-address-sketch-from-raw) (run in a single-server test, not on a replicated cluster). While Connect runs, rebuild only after the time that `--caught-up` printed with `PAST` (60 minutes later); or stop Connect, rebuild, raise, start. **Never rebuild before the replay is through:** that would make the rollups as short as raw, and every check would then say OK. It checks only hours that have ended and are not older than 6 days.
+**A server that came back with an empty disk while Keeper still lists it** (not tested live; static tests only): `clickhouse/raise_generation.sh --check --dropped-replica HOST` (Connect may run) raises nothing, ends with 5 and prints the `SYSTEM DROP REPLICA` commands only for the tables HOST lacks. Run them, then `clickhouse/rebuild_tables.sh --server HOST`, then `raise_generation.sh` **without** `--dropped-replica`. No command is printed if HOST has any row (add `--docker` or `--helm ...` to each as usual).
+
 6. **Afterwards, replace the server** (recommended), under the same name and with an empty disk:
    1. **Stop Connect** before the new server comes up. Kafka keeps the records meanwhile: 48 h, less the lag.
    2. Start the server.
@@ -975,7 +981,7 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
    kubectl -n $NS rollout status deployment/$REL-connect --timeout=10m
    ```
 
-6. **Required: when the hours around the stop have ended, and Connect is past them, check the rollups.** First run `clickhouse/replay_offsets.sh --helm --namespace $NS --release $REL --caught-up --from 'YYYY-MM-DD HH:00' --to 'YYYY-MM-DD HH:00'` until it says `PAST` (otherwise the check runs over hours that are not read yet). Then check from the hour before the time you noted in step 1 to the hour after Connect started (whole hours, `--to` exclusive; only hours that have ended and are not older than 6 days). If a rollup is short, [rebuild it from raw](rollups.md#when-connect-may-keep-running-exactly-once-mode) (case A or B of that rule).
+6. **Required: when the hours around the stop have ended, and Connect is past them, check the rollups.** Run the two commands that `raise_generation.sh` printed in step 4 (by hand: the hours of the last rows Connect stored before the stop, which with a backlog are older than the stop by the lag). First run `clickhouse/replay_offsets.sh --helm --namespace $NS --release $REL --caught-up --from 'YYYY-MM-DD HH:00' --to 'YYYY-MM-DD HH:00'` until it says `PAST` (otherwise the check runs over hours that are not read yet). Then check from the hour before the time you noted in step 1 to the hour after Connect started (whole hours, `--to` exclusive; only hours that have ended and are not older than 6 days). If a rollup is short, [rebuild it from raw](rollups.md#when-connect-may-keep-running-exactly-once-mode) (case A or B of that rule).
 
    ```sh
    clickhouse/verify_rollups.sh --helm --namespace $NS --release $REL --from 'YYYY-MM-DD HH:00' --to 'YYYY-MM-DD HH:00'
