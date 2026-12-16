@@ -26,7 +26,7 @@ func seedCount(short, long int) int {
 func TestPropertyExactlyOnce(t *testing.T) {
 	if v, err := strconv.ParseInt(os.Getenv("SANZU_ONE_SEED"), 10, 64); err == nil { // one seed, SINK_SEEDS times (default 20)
 		for i := range seedCount(20, 20) {
-			if f := runSeed(v, Variant{}); len(f) > 0 {
+			if f := runSeed(v, oneSeedVariant()); len(f) > 0 {
 				t.Errorf("seed %d run %d: %v", v, i, f)
 			}
 		}
@@ -170,4 +170,15 @@ func TestRunSeedsBudgetHangAndFailures(t *testing.T) {
 	if r.Ran != 5 || r.Failed != 1 || len(r.First) != 1 || r.Capped || r.Hung != 0 {
 		t.Errorf("failures: %+v", r)
 	}
+}
+
+// oneSeedVariant: SANZU_ONE_VARIANT=openabsent|ageevidence runs the SANZU_ONE_SEED seed with that broken variant (a control).
+func oneSeedVariant() Variant {
+	switch os.Getenv("SANZU_ONE_VARIANT") {
+	case "openabsent":
+		return Variant{OpenIsAbsent: true}
+	case "ageevidence":
+		return Variant{AgeIsEvidence: true}
+	}
+	return Variant{}
 }
