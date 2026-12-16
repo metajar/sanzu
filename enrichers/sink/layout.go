@@ -30,9 +30,10 @@ const ReasonLayout = "layout"
 // layoutSteps: the way out, in short. Lag is no condition: with Connect at 0 the collector goes on, so there always is
 // some, and rows that are stored but not committed are found on whatever shard they are. Fewer shards: the rows of the
 // removed one would be gone from every query, also from the sink's.
-const layoutSteps = "To change the layout (more shards or other weights, never fewer shards): scale Connect to 0, change it, " +
-	"raise the generation (clickhouse/raise_generation.sh), start Connect, then check the rollups (clickhouse/verify_rollups.sh). Lag is no condition. " +
-	"If the change was not intended, put the old layout back. See \"Changing the shard layout\" in the runbook"
+const layoutSteps = "To change the layout (more shards or other weights only, never fewer shards): scale Connect to 0 and wait until its pods are gone, " +
+	"change it, wait until every server of the new layout has the tables, raise the generation (clickhouse/raise_generation.sh), start Connect, then check the rollups (clickhouse/verify_rollups.sh). " +
+	"Lag is no condition. If the change was not intended, put the old layout back: Connect then goes on by itself. " +
+	"The commands are in the operations runbook, \"Changing the shard layout\""
 
 type layoutState struct {
 	mu     sync.Mutex
