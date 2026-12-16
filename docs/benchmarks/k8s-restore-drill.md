@@ -70,8 +70,8 @@ Not covered: raw is not in the backup and was not touched; `flows_1m` neither; o
 - ingestion in 60 s: Kafka +3,584, committed +3,488, raw rows +3,688;
 - 0 waiting claims, `sanzu_sink_partition_blocked_seconds` 0.
 
-Not exercised by the dry-run (so unproven until the first real drill): the backup job, the scale-down, TRUNCATE, RESTORE, the rebuild
-statements, the scale-up, and the post-drill comparisons. The README says the same of the restore ("not run on the live tables").
+Not exercised by this dry-run (the real drill of 2026-12-12, above, ran all of it): the backup job, the scale-down, TRUNCATE, RESTORE, the rebuild
+statements, the scale-up, and the post-drill comparisons.
 
 ## What is specific to exactly-once for a live restore
 

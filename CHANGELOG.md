@@ -278,8 +278,10 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   `deploy/helm/examples/lab/seaweedfs-s3.yaml`) on a 2 shard x 2 replica k3s cluster, and the backup was restored into a
   scratch database (own Keeper path, `allow_different_table_def=1`): restored `flows_5m` / `flows_1h` equal the source
   rollups and the raw count on every replica ([docs/benchmarks/k8s-backup.md](docs/benchmarks/k8s-backup.md)).
-  deploy/helm/README.md "Backups" has the S3 setup, an on-demand backup and the tested verification recipe; the
-  TRUNCATE + RESTORE procedure for live tables is documented but was not run on live tables.
+  deploy/helm/README.md "Backups" has the S3 setup, an on-demand backup and the tested verification recipe. The
+  restore of the live tables now also covers the hours after the backup (Connect stopped, rebuild from raw, check); without
+  that they stayed missing, partly with no alert. `tests/k8s/restore-drill.sh` ran TRUNCATE, RESTORE and rebuild on the live
+  lab tables ([docs/benchmarks/k8s-restore-drill.md](docs/benchmarks/k8s-restore-drill.md)).
 - **Monitoring proven on Kubernetes**: kube-prometheus-stack 96.2.1 on a 3-node k3s cluster selects the chart's monitors
   and rules (`monitoring.labels: {release: kube-prometheus-stack}`); every Sanzu scrape job UP, every rule group
   healthy, both Prometheus dashboards populated, `SanzuSinkConfigError` and `SanzuKafkaLagTimeHigh` fired and resolved

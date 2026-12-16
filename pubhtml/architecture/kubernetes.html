@@ -230,7 +230,10 @@
 <ol class="steps">
   <li><span class="step-title">Pick a backup</span><p>Each run is under <code>&lt;s3Endpoint&gt;&lt;yyyymmddThhmmssZ&gt;/</code>.</p></li>
   <li><span class="step-title">Match the cluster</span><p>The schema must exist (an install or upgrade runs the migrations Job), with the same number of shards as when the backup was taken.</p></li>
-  <li><span class="step-title">Empty the two tables and restore</span><p><code>RESTORE</code> needs empty targets, so this deletes their current rows.</p></li>
+  <li><span class="step-title">Stop Connect</span><p>Finish any DLQ replay, then scale Connect to 0. Kafka keeps the flows meanwhile, 48 hours by default.</p></li>
+  <li><span class="step-title">Empty the two tables and restore</span><p><code>RESTORE</code> needs empty targets, so this deletes their current rows. The command is below.</p></li>
+  <li><span class="step-title">Rebuild the hours since the backup from raw</span><p>The backup does not hold them. Without this step they stay missing, and hours older than about two days never alert.</p></li>
+  <li><span class="step-title">Check, then start Connect</span><p><code>clickhouse/verify_rollups.sh</code> compares raw with the rollups on every replica.</p></li>
 </ol>
 <pre><code>kubectl -n &lt;ns&gt; exec -it chi-&lt;chi&gt;-&lt;cluster&gt;-0-0-0 -c clickhouse -- clickhouse-client \
   --user sanzu_admin --ask-password --multiquery --query "
@@ -239,7 +242,7 @@
   RESTORE TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER '&lt;cluster&gt;'
     FROM S3(sanzu_backup, '&lt;yyyymmddThhmmssZ&gt;/')"</code></pre>
 <p><code>&lt;cluster&gt;</code> is <code>clickhouse.cluster</code> (default <code>sanzu</code>) and <code>&lt;chi&gt;</code> is the ClickHouseInstallation name (<code>clickhouse.name</code>, by default the release name).</p>
-<p>Replication fills the other replicas, and the rows show in <code>sanzu.flows_5m</code> and <code>sanzu.flows_1h</code> straight away. This <code>TRUNCATE</code> + <code>RESTORE</code> procedure is documented but was not run on live tables; <code>tests/k8s/restore-drill.sh</code> scripts it, and only its read-only dry run has been run.</p>
+<p>Replication fills the other replicas, and the rows show in <code>sanzu.flows_5m</code> and <code>sanzu.flows_1h</code> straight away. All commands, also for the rebuild and the check, are in <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a> under Backups. <code>tests/k8s/restore-drill.sh</code> runs this order as a drill; it passed on the k3s lab with a backup a few minutes old (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-restore-drill.md">results</a>).</p>
 <p>To check a backup without touching <code>sanzu.*</code>, restore into a scratch database whose tables have their own Keeper path, with <code>allow_different_table_def=1</code>; <code>RESTORE ... AS</code> another name alone is expected to fail with <code>REPLICA_ALREADY_EXISTS</code>. The tested recipe is in <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a> under Backups.</p>
 <p>Source: <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>.</p>
 

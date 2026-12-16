@@ -577,11 +577,18 @@ $CH -q "DROP DATABASE scratch_restore ON CLUSTER '<cluster>' SYNC"
 
 ClickHouse leaves an empty `/clickhouse/tables/<shard>/scratch_restore` Keeper node behind; it is harmless (`clickhouse-keeper-client -q "rm '/clickhouse/tables/<shard>/scratch_restore'"` removes it).
 
-**Real restore** (also in the comment at the top of `templates/clickhouse/backup.yaml`). This is the documented procedure; it was **not run on the live tables** (only the scratch restore above was):
+**Real restore.** `RESTORE` needs empty tables, so this deletes everything in `flows_5m` and `flows_1h` and brings back only what the backup holds. Hours after the backup have to be rebuilt from raw, or they stay missing; `SanzuRollupMismatch` looks back only about two days, so older missing hours never alert.
 
-1. Pick the backup: each run writes under `<s3Endpoint><yyyymmddThhmmssZ>/`.
-2. Make sure the schema exists (install/upgrade runs the migrations Job) and the cluster has the same number of shards as when the backup was taken.
-3. `RESTORE` needs empty target tables. This deletes their current rows:
+If the damaged hours are all younger than 15 days, raw still has them: [rebuild them from raw](../../docs/rollups.md#rebuild-a-rollup-from-raw) instead and leave the rest alone.
+
+1. **Pick the backup.** Each run writes under `<s3Endpoint><yyyymmddThhmmssZ>/`; the name is its start time in UTC. Hours that are newer than the backup and older than raw (15 days) are lost.
+2. **Check the schema.** The tables must exist (install or upgrade runs the migrations Job), and the cluster must have as many shards as when the backup was taken.
+3. **Stop everything that writes**, and note the replica count first. Finish any [DLQ replay](#replaying-the-dead-letter-topic) and delete its Job. Kafka keeps the flows meanwhile, for `kafka.topics.flowsRaw.retentionHours` (48): that is the time you have for steps 4 to 7.
+   ```sh
+   kubectl -n <ns> get deploy <release>-connect                     # note the replicas
+   kubectl -n <ns> scale deploy/<release>-connect --replicas=0      # wait until its pods are gone
+   ```
+4. **Empty the two tables and restore.**
    ```sh
    kubectl -n <ns> exec -it chi-<chi>-<cluster>-0-0-0 -c clickhouse -- clickhouse-client \
      --user sanzu_admin --ask-password --multiquery --query "
@@ -590,7 +597,23 @@ ClickHouse leaves an empty `/clickhouse/tables/<shard>/scratch_restore` Keeper n
      RESTORE TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER '<cluster>'
        FROM S3(sanzu_backup, '<yyyymmddThhmmssZ>/')"
    ```
-   Replication fills the other replicas, and `sanzu.flows_5m` / `sanzu.flows_1h` show the rows straight away.
+   Replication fills the other replicas.
+5. **Rebuild the newer hours from raw**, for `flows_5m` and for `flows_1h`, with the [rebuild block](../../docs/rollups.md#rebuild-a-rollup-from-raw). It deletes the range before it inserts, so nothing counts twice.
+   - From the start of the hour in which the backup began, to the end of the current hour. If Connect was behind when the backup ran, start at the oldest hour it was still writing.
+   - On one replica of **every** shard (`chi-<chi>-<cluster>-<shard>-0-0`), after `SYSTEM SYNC REPLICA sanzu.flows_local`.
+   - For a long range, one day at a time.
+6. **Check, before Connect starts:**
+   ```sh
+   clickhouse/verify_rollups.sh --helm --namespace <ns> --release <release> \
+     --from '<the hour before the backup, YYYY-MM-DD HH:00>' --to '<the current hour, YYYY-MM-DD HH:00>'
+   ```
+   Exit 0 means that raw and the rollups agree on every replica. It takes only hours that have ended and are at most 6 days old. For older ones compare, per hour, `count()` of `sanzu.flows` with `sum(flow_count)` of `sanzu.flows_5m` and `sanzu.flows_1h`. Rebuild what differs.
+   <!-- TODO(lead): raise of the generation between steps 6 and 7, as the sink lead rules (sink-panel-triage.md, rebuild rule) -->
+7. **Start Connect** with the replica count from step 3, and watch the lag go down.
+
+`flows_1m` (7 days), the distinct-address sketches and raw are not in the backup, and this does not touch them.
+
+`tests/k8s/restore-drill.sh` runs the same order as a drill. It passed on the k3s lab on 2026-12-12 with a backup a few minutes old and one hour to rebuild ([results](../../docs/benchmarks/k8s-restore-drill.md)). Not run: an older backup with days to rebuild, and step 6 as a part of it.
 
 ## Monitoring hooks
 
