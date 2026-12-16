@@ -17,6 +17,11 @@ type sendRec struct {
 	start, back time.Time // back zero: it never returned
 	heal        bool
 	failed      bool
+	qid         string
+	// from: the sink's line before it: lineHeal, lineClaim ("": none). retry: not the first INSERT since that line, and
+	// the one before it failed: the identical retry of an INSERT with an unknown outcome.
+	from  string
+	retry bool
 }
 
 // meeting: a detail query showed process proc rows of a part.
@@ -35,7 +40,12 @@ func (f *fakeCH) sendStarts(proc int, req InsertRequest) {
 	if f.truth.sends == nil {
 		f.truth.sends = map[bkey][]*sendRec{}
 	}
-	f.truth.sends[k] = append(f.truth.sends[k], &sendRec{proc: proc, start: f.clock.Now(), heal: heal})
+	rec := &sendRec{proc: proc, start: f.clock.Now(), heal: heal, qid: req.QueryID}
+	if l := f.sendLines[sendLineKey{proc, req.Token}]; l != nil {
+		rec.from, rec.retry = l.from, l.last != nil && l.last.failed
+		l.last = rec
+	}
+	f.truth.sends[k] = append(f.truth.sends[k], rec)
 }
 
 // sendReturns closes the oldest open INSERT of proc under the token. Caller holds f.mu.

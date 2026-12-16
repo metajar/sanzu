@@ -99,6 +99,8 @@ type fpart struct {
 	inKeeper    bool
 	discardAt   time.Time // zero: never
 	silentUntil time.Time // committed in Keeper, not Active anywhere and in no replica's queue yet
+	// pushes: per rollup (1..) what became of the push of this copy's rows (notePush, sim_ops.go)
+	pushes map[int]string
 }
 
 type frow struct {
@@ -133,6 +135,11 @@ type fakeCH struct {
 	logs serverLogs
 	// truth: what happened to every rollup push (sim_truth.go)
 	truth *truth
+	// rawRecordLost: when a fault took raw's deduplication record of a token (not the table's own eviction); dupHealed:
+	// the rows that dupRecordLostHealed excused (sim_ops.go)
+	rawRecordLost map[bkey][]time.Time
+	dupHealed     map[identity]string       // and the class
+	sendLines     map[sendLineKey]*sendLine // the sink's line before it sends under a token: a claim or a heal
 	// script (test hook): forces the outcome of an INSERT before the random faults are drawn
 	script func(req InsertRequest) *scripted
 	// mislabel (test hook): the identity a row is stored under (its JSON says another partition,
@@ -948,6 +955,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 				SimOutageCutPushes.Add(1)
 				f.note("OUTAGE CUT the push of %s to rollup %d (pushes before it: %d)", req.Token, j, outPushOK)
 				f.truth.pushFailed(j, k, func(j int) bool { return f.keeper[j].has[k] })
+				f.notePushCut(j, k, pushCutOutage)
 				return errKeeperGone
 			}
 			if f.keeper[j].has[k] {
@@ -968,6 +976,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 					f.outCutPushes++
 					SimOutageCutPushes.Add(1)
 					f.truth.pushFailed(j, k, func(j int) bool { return f.keeper[j].has[k] })
+					f.notePushCut(j, k, pushCutOutage)
 					return errKeeperGone
 				}
 				if f.keeper[j].has[k] {
@@ -992,6 +1001,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 				f.mvFail[k] = n - 1
 				f.logMV(req.QueryID, rep, j, false, false)
 				f.truth.pushFailed(j, k, func(j int) bool { return f.keeper[j].has[k] })
+				f.notePushCut(j, k, pushCutMVFail)
 				return NewCHError(500, 0, "Code: 999. DB::Exception: Keeper hiccup in materialized view")
 			}
 			for _, row := range rows {
@@ -1002,6 +1012,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 				}
 			}
 			f.truth.pushed(j, k, rows)
+			f.notePush(j, k, pushLanded)
 			f.register(j, k)
 			if f.logRNG != nil && f.logRNG.Float64() < f.cfg.pLogLost {
 				// the INSERT's time limit (159) struck between the commit and the log row: the part exists, system.part_log

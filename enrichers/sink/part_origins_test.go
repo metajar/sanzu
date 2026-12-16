@@ -107,7 +107,7 @@ func (f *partLogCH) ask(t *testing.T, names []string) ([]PartOrigin, string) {
 		case strings.Contains(q, "system.part_log") && strings.Contains(q, "merged_from"):
 			win := sqlInt(windowRe, q)
 			for _, e := range f.events {
-				if !shows(q, e["error"]) {
+				if !shows(q, e["error"]) || strings.Contains(q, "hostName() IN (") && !strings.Contains(q, "'"+e["h"].(string)+"'") {
 					continue
 				}
 				if age, ok := f.eventAge[e["part_name"].(string)]; ok && win >= 0 && age > win {
