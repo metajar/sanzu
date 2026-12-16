@@ -908,6 +908,9 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			continue
 		}
 		// R2: the rows that were not found are not stored, and no unit is missing from the count
+		// One answer is enough: its rows, its units and the list of replicas that answered come from one query, which reads
+		// one snapshot per server only because lookupParams sends enable_shared_storage_snapshot_in_query = 1. Without
+		// that setting a unit can show whose rows do not, and the claim would store them again under the next unit.
 		if !s.evidence(lk, needKeeper) {
 			if err := hold(ReasonVisibility, "a replica did not answer, or Keeper lists a committed part that no answering replica holds", lk); err != nil {
 				return nil, err
