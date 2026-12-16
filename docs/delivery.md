@@ -324,7 +324,7 @@ modes on that bench, and ClickHouse's per-part cost dominates sizing ([benchmark
 | `sanzu_provenance_duplicate_rows`, `sanzu_provenance_check_age_seconds` | the scheduled check for duplicate (partition, offset) pairs in raw ([migration 0204](schema.md)) |
 | `sanzu_provenance_cross_shard_copies` | the same record stored on more than one shard (migration 0220), one number for the cluster; replicas of other shards export no series |
 
-Alerts: SanzuSinkPartitionBlocked, SanzuSinkUnverified, SanzuSinkConfigError, SanzuSinkForeignOffsets, SanzuProvenanceDuplicates,
+Alerts: SanzuSinkPartitionBlocked, SanzuSinkUnverified, SanzuSinkRollupsUnchecked, SanzuSinkConfigError, SanzuSinkForeignOffsets, SanzuProvenanceDuplicates,
 SanzuProvenanceCheckStale, SanzuRollupMismatch.
 Each has an entry in the [runbook](operations-runbook.md).
 

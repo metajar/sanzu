@@ -171,7 +171,7 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
     sets `enable_block_number_column = 1` on `flows_local` (`_block_number` persisted per row, +0.17 % compressed size) so the sink can
     heal the rollups of a part an interrupted INSERT left short, even after the part was merged.
   - Metrics `sanzu_sink_*` and `sanzu_block_*`; alerts SanzuSinkPartitionBlocked, SanzuSinkUnverified,
-    SanzuSinkConfigError, SanzuSinkForeignOffsets, SanzuProvenanceDuplicates, SanzuProvenanceCheckStale, each with a
+    SanzuSinkRollupsUnchecked, SanzuSinkConfigError, SanzuSinkForeignOffsets, SanzuProvenanceDuplicates, SanzuProvenanceCheckStale, each with a
     runbook entry; `SanzuRollupMismatch` has a new triage (audit first).
   - docs: [schema](docs/schema.md) (what exactly-once needs, deleting raw rows with `ALTER TABLE ... DELETE`),
     [DLQ replay](docs/dlq-replay.md), [rollups](docs/rollups.md), Helm README.

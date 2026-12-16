@@ -441,7 +441,7 @@ Walk this before go-live. The file does not install as is: the lines marked `REP
 **Delivery (exactly-once)**
 
 - [ ] `connect.delivery: exactly-once` (the default). Settings left at the defaults unless a measurement says otherwise (`connect.blocks.*`, `connect.sink.*`); the mechanism and its limits are in [docs/delivery.md](../../docs/delivery.md).
-- [ ] Alerts for the sink are routed: `SanzuSinkConfigError`, `SanzuSinkPartitionBlocked`, `SanzuSinkUnverified`, `SanzuProvenanceDuplicates`, `SanzuRollupMismatch`.
+- [ ] Alerts for the sink are routed: `SanzuSinkConfigError`, `SanzuSinkPartitionBlocked`, `SanzuSinkUnverified`, `SanzuSinkRollupsUnchecked`, `SanzuProvenanceDuplicates`, `SanzuRollupMismatch`.
 - [ ] Alerts for the collector are routed: `SanzuCollectorKafkaDrops`, `SanzuCollectorUdpLoss`, `SanzuCollectorReceiveDrops`, `SanzuUnknownExporter`, `SanzuExporterClusterAddress`.
 - [ ] `monitoring.clusterCIDRs` lists this cluster's pod and service CIDRs; empty, `SanzuExporterClusterAddress` cannot fire and an exporter behind NAT shows only as unknown ([Collector placement](#collector-placement)).
 - [ ] Never switch `connect.delivery` on a running release without scaling Connect to 0 first (install notes).

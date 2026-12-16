@@ -22,8 +22,8 @@ and check after every upgrade that it is still 0), helm upgrade with the new lay
 again, run clickhouse/raise_generation.sh, then start Connect (the normal replicas, or
 kubectl scale to connect.autoscaling.minReplicas). Lag is no condition. Every command:
 docs/operations-runbook.md, "Changing the shard layout".
-Watch: alerts SanzuSinkPartitionBlocked, SanzuSinkUnverified, SanzuSinkConfigError
-and SanzuProvenanceDuplicates; sanzu_sink_rows_total{result="already_stored"}
+Watch: alerts SanzuSinkPartitionBlocked, SanzuSinkUnverified, SanzuSinkRollupsUnchecked,
+SanzuSinkConfigError and SanzuProvenanceDuplicates; sanzu_sink_rows_total{result="already_stored"}
 counts the duplicates the sink prevented.
 ##############################################################################
 {{- end }}

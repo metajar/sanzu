@@ -443,7 +443,7 @@ A silent replica does not make a hole by itself: the sink logs a WARN, counts it
 
 **Unreleased: exactly-once delivery mode only.** Critical, no `for`.
 
-**Limit: counts in the last seconds before Connect ends are never read** (from the code and the rules, not tested live). Prometheus reads the counters every 15 s on Docker (`prometheus/prometheus.yaml`) and every 30 s with the chart's default (`monitoring.serviceMonitors.interval`), so what Connect counts just before it ends raises no alert. That holds for a kill and also for an orderly stop, because the sink checks its own last INSERTs while it stops (3 s at most). What remains is the WARN line with `verify_rollups` in Connect's log, and the comparison `rollup_reconcile` (`SanzuRollupMismatch`), which does not depend on Connect. So after every stop that was not planned, look for that WARN line in the log of the ended Connect, or run `clickhouse/verify_rollups.sh` for those hours. On Kubernetes the old pod's log goes with the pod unless it is collected (`kubectl logs --previous` helps only after a restart in the same pod). The same holds for `SanzuSinkRollupsUnchecked` (not in this branch yet).
+**Limit: counts in the last seconds before Connect ends are never read** (from the code and the rules, not tested live). Prometheus reads the counters every 15 s on Docker (`prometheus/prometheus.yaml`) and every 30 s with the chart's default (`monitoring.serviceMonitors.interval`), so what Connect counts just before it ends raises no alert. That holds for a kill and also for an orderly stop, because the sink checks its own last INSERTs while it stops (3 s at most). What remains is the WARN line with `verify_rollups` in Connect's log, and the comparison `rollup_reconcile` (`SanzuRollupMismatch`), which does not depend on Connect. So after every stop that was not planned, look for that WARN line in the log of the ended Connect, or run `clickhouse/verify_rollups.sh` for those hours. On Kubernetes the old pod's log goes with the pod unless it is collected (`kubectl logs --previous` helps only after a restart in the same pod). The same holds for [SanzuSinkRollupsUnchecked](#sanzusinkrollupsunchecked).
 
 The expression (from `prometheus/rules/sanzu-alerts.yaml`):
 
@@ -490,11 +490,9 @@ It also counts the first counts of a fresh process (the counter exists at 0 from
 | `foreign_token`, `rowset_mismatch` | the token is not the sink's, or the rows are not exactly the INSERT's (a block number used twice, as after a re-created table, counts here) | may be short, counted |
 | `insert_failed` | the re-send failed | may be short, counted |
 
-**`sanzu_sink_rollups_unchecked_total` once, right after the upgrade of a cluster that ran the pre-release exactly-once sink: expected.** The query ids of the old version do not say which rows an INSERT carried, so the sink cannot prove that the rollups of its last INSERTs are right. Compare the hours named in the WARN; if they match raw, nothing else is to be done. If the counter keeps rising, the upgrade is not the reason. [Code not merged]
-
 **Impact on accuracy.** Raw is right in every case. Only the rows of a counted case can be missing from `flows_1m`, `flows_5m`, `flows_1h`. It is also uncounted if Connect stays down for more than 10 minutes after the hard stop.
 
-**Check.** Every unverified count has one WARN with the attribute `verify_rollups`, ready to paste: `--from '...' --to '...'`. For `other_insert` it names the whole day, because the other INSERT's rows are not known. `verify_rollups.sh` refuses a `--to` that has not ended, so for the current day set `--to` to the last full hour. A token that could not be checked (`sanzu_sink_rollups_unchecked_total`: the server logs could not tell whether the rollups hold the same rows as raw; not known, not wrong; a server down for more than 10 minutes raises it for the INSERTs on its shard) has a WARN with the same text in the attribute `compare`. Run `clickhouse/verify_rollups.sh` for those hours and [rebuild](rollups.md#rebuild-a-rollup-from-raw) what differs from raw; the two distinct-address tables have [their own rebuild](rollups.md#rebuild-a-distinct-address-sketch-from-raw). One WARN names no hours, "too many wait for the server logs": take the time from that line. The name is final, it has no label, and the reason is in the WARN. A token also counts as unchecked when a server of the shard restarted in the period, or when its `query_log` or `part_log` does not reach back far enough and only the logs of the other INSERT could have told. It does not rise only after those 10 minutes: the heal counts at once when a claim finds rows stored by another process and the logs cannot exclude another INSERT's rows, for example while a replica is silent or within about 1 h 20 min after a ClickHouse restart (2 x `identical_retry_timeout` + 1 h). [Code not merged.] `rate(sanzu_sink_rollup_heals_total[1h])` by `result`; `mv_ok` and `healed` are fine. For any other result, `SanzuRollupMismatch` reports the affected hours about 30 minutes after the hour ends. For `no_log`: `SELECT count() FROM system.query_log` and `system.part_log` as `sanzu_ingest` (both tables must exist, be enabled, and be granted to it by column, `event_date` of `part_log` included: `users.xml`, or `chi.yaml` in the chart).
+**Check.** Every unverified count has one WARN with the attribute `verify_rollups`, ready to paste: `--from '...' --to '...'`. For `other_insert` it names the whole day, because the other INSERT's rows are not known. `verify_rollups.sh` refuses a `--to` that has not ended, so for the current day set `--to` to the last full hour. A token that could not be checked at all is counted apart: [SanzuSinkRollupsUnchecked](#sanzusinkrollupsunchecked). `rate(sanzu_sink_rollup_heals_total[1h])` by `result`; `mv_ok` and `healed` are fine. For any other result, `SanzuRollupMismatch` reports the affected hours about 30 minutes after the hour ends. For `no_log`: `SELECT count() FROM system.query_log` and `system.part_log` as `sanzu_ingest` (both tables must exist, be enabled, and be granted to it by column, `event_date` of `part_log` included: `users.xml`, or `chi.yaml` in the chart).
 
 **After a ClickHouse crash: counted, often not short.** A crashed replica loses the part_log and query_log rows it had not flushed.
 For about 12 minutes afterwards (`identical_retry_timeout` + 2 min; the alert then stays up to 30 minutes) a heal that meets parts committed shortly before the crash cannot prove their rollup pushes and counts them
@@ -508,6 +506,35 @@ catches up after downtime, is added, or re-fetches a broken part does not count 
 minutes ago (Keeper's deduplication records show it); unit-tested; under faults, `connect-kill` right after a ClickHouse SIGKILL counted 0 and 1 where the earlier rule counted 27 and 33 (benchmarks/insert-faults.md).
 
 **Act.** `mv_ok`: nothing; it is normal, and a high `mv_ok` count after a hard kill is expected. `healed`: nothing. `not_in_claim`: check the reconciliation (`SanzuRollupMismatch`); if it reports a difference for the hour, run the provenance audit and rebuild the hour from raw. Anything else: wait for `SanzuRollupMismatch`, run the provenance audit ([schema.md](schema.md#audit)); if raw is clean, [rebuild](rollups.md#rebuild-a-rollup-from-raw) the hours. For `no_log`, fix the logs or grants first, or every hard stop leaves a counted gap. A stop must be graceful where possible: Connect's `shutdown_timeout` is 45 s and the stop grace period 60 s (compose `stop_grace_period`, Helm `terminationGracePeriodSeconds`); do not shorten them. Connect refuses to start (config error) if `deduplicate_blocks_in_dependent_materialized_views` is not 1 or the deduplication window in seconds is below twice `identicalRetryTimeout`.
+
+## SanzuSinkRollupsUnchecked
+
+**Unreleased: exactly-once delivery mode only.** Warning, no `for`. [Code not merged]
+
+The expression (from `prometheus/rules/sanzu-alerts.yaml`):
+
+```
+sum by (instance) (
+  increase(sanzu_sink_rollups_unchecked_total{job="connect"}[30m]) > 0
+  or
+  (
+    (sanzu_sink_rollups_unchecked_total{job="connect"} unless sanzu_sink_rollups_unchecked_total{job="connect"} offset 30m)
+    and on (instance) (up{job="connect"} offset 30m == 1)
+  ) + 0
+  or
+  (sanzu_sink_rollups_unchecked_total{job="connect"} and on (instance) (time() - process_start_time_seconds{job="connect"} < 1800)) + 0
+) > 0
+```
+
+**Meaning.** Not known, not wrong: for an INSERT the server logs do not say whether the rollups (`flows_1m`, `flows_5m`, `flows_1h`) and the two distinct-address tables hold the same rows as raw. Inserting goes on. A single count fires, the first of a process too: a ClickHouse server that died after it stored the rows in raw and before it pushed them to the rollups, and lost its log, shows only here, as one short burst about 10 minutes after the crash. The alert clears by itself about 30 minutes after the last count; clearing does not mean the hours were checked.
+
+**When it is counted.** A server that is down for more than 10 minutes raises it for the INSERTs on its shard. A token also counts when a server of the shard restarted in the period, or when its `query_log` or `part_log` does not reach back far enough and only the logs of the other INSERT could have told. It does not rise only after those 10 minutes: the heal counts at once when a claim finds rows stored by another process and the logs cannot exclude another INSERT's rows, for example while a replica is silent or within about 1 h 20 min after a ClickHouse restart (2 x `identical_retry_timeout` + 1 h). The metric has no label; the reason is in the WARN.
+
+**Once, right after the upgrade of a cluster that ran the pre-release exactly-once sink: expected.** The query ids of the old version do not say which rows an INSERT carried, so the sink cannot prove that the rollups of its last INSERTs are right.
+
+**Act.** Take the hours from the WARN's attribute `compare` (`--from '...' --to '...'`; `--to` must have ended) and run `clickhouse/verify_rollups.sh`. [Rebuild](rollups.md#rebuild-a-rollup-from-raw) what differs from raw; the two distinct-address tables have [their own rebuild](rollups.md#rebuild-a-distinct-address-sketch-from-raw). One WARN names no hours, "too many wait for the server logs": take the time from that line.
+
+**If it keeps rising:** a ClickHouse replica does not answer, or `system.query_log` and `system.part_log` are off, kept too short, or not readable by `sanzu_ingest`.
 
 ## SanzuSinkConfigError
 
