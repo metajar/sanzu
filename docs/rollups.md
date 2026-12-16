@@ -376,6 +376,8 @@ Record what happened: a mismatch means an insert went wrong somewhere.
 
 ## Rebuild a rollup from raw
 
+This section rebuilds `flows_1m`, `flows_5m` and `flows_1h`; the two distinct-address sketches have [their own rebuild](#rebuild-a-distinct-address-sketch-from-raw) (run in a single-server test, not on a replicated cluster).
+
 Delete the rollup rows of the time range, then insert them again from the raw rows. **Never run the `INSERT` on its own**: the rollups are SummingMergeTree tables, so rows inserted a second time are added to the first, and the range counts twice (reconciliation then shows a negative difference).
 
 ### When Connect may keep running (exactly-once mode)
