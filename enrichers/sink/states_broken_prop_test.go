@@ -44,7 +44,10 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 		{"age is evidence again (Keeper outage)", Variant{AgeIsEvidence: true}, false, false, 3},
 		// rare (about 5 of 250): it needs an unlisted part on one replica, a committed copy of the same rows on the other,
 		// and the next claim's answer missing just that replica; in every other case "not stored" is the right answer
-		{"a row in an uncommitted part only counts as not stored", Variant{OpenIsAbsent: true}, false, false, 3},
+		// The count here is reported, not required (min 0; gate row S2, 2026-12-19): eight runs gave 0, 0, 2, 2, 4, 4, 4, 5
+		// of 250, so a minimum of 3 failed by chance on the intact sweep. TestBrokenVariantsFail (property_test.go)
+		// requires this safeguard's catches with its own seeds (6 and 7 of 250 in the gate runs).
+		{"a row in an uncommitted part only counts as not stored", Variant{OpenIsAbsent: true}, false, false, 0},
 		{"a hold that does not mark its partition blocked (the unseen-hold watch)", Variant{SilentHold: true}, false, false, 3},
 		{"R4 without the QueryFinish filter", Variant{}, true, false, 3},
 		// The hour rebuild without the 60 minutes of quiet is not in this list: random events do not put a late push behind

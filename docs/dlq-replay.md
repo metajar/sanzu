@@ -185,7 +185,7 @@ A replay that was interrupted (Ctrl-C, a killed container or Job pod) or ended w
    - Kubernetes: `clickhouse/verify_rollups.sh --helm --namespace NS --release NAME --from ... --to ...`
 
    Exit 0 means every hour agrees on every replica; 1 means a difference (one line per difference on stdout); 4 means no difference, but a named hour has no row at all, neither in raw nor in the five tables (nothing was compared there; check that you named the right hours); 5 means it could not check (a replica does not answer, or an hour is still changing).
-3. **If it reports a shortfall, rebuild those hours from raw** as in [rollups.md](rollups.md#rebuild-a-rollup-from-raw) (with the [rule](rollups.md#when-connect-may-keep-running-exactly-once-mode) for Connect, and no replay running), and run the check again until it exits 0.
+3. **If it reports a shortfall, rebuild those hours from raw** as in [rollups.md](rollups.md#rebuild-a-rollup-from-raw) (with the [rule](rollups.md#connect-during-a-rebuild-exactly-once-mode) for Connect, and no replay running), and run the check again until it exits 0.
 
 A run killed hard prints nothing, so do this after any replay you know or suspect was interrupted. An earlier run's hours are not known to the next run.
 

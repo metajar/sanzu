@@ -15,9 +15,7 @@
 #   --apply               set the offsets. Without it the plan is printed and nothing is changed. Run the plan BEFORE
 #                         you delete: if it ends with 4, Kafka can no longer give the rows back
 #   --caught-up           read-only, Connect may run: has every partition's committed offset passed the records of the
-#                         hours from --from to --to (exclusive)? Says "not yet" rather too often than too rarely. When
-#                         they are, it prints from when a rollup of these hours may be rebuilt while Connect runs: in 60
-#                         minutes, or the deduplication window of flows_local if a server has a longer one
+#                         hours from --from to --to (exclusive)? Says "not yet" rather too often than too rarely
 #   --margin-minutes N    0 to 1440. Plan: look N minutes before the hour (default 10). --caught-up: N minutes after the
 #                         range (default 30). See "Time"
 #   --accept-deleted      only after exit status 4: go on from the oldest record Kafka still has in the partitions that
@@ -205,29 +203,8 @@ if [ "$caught" = 1 ]; then
         say "NOT YET for $from to $to ($tz).$why Run this again later. No offset was changed."
         exit 1
     fi
-    # The sink can send an INSERT again as long as ClickHouse would recognise it. That window is a setting of the table
-    # on each server (ALTER ... MODIFY SETTING is not replicated), or else the server's default: the longest counts.
-    _w=replicated_deduplication_window_seconds
-    windows=$(ch "SELECT rep, n, d, e FROM clusterAllReplicas('{cluster}', view(SELECT getMacro('replica') AS rep, engine_full AS e,
-                    (SELECT count() FROM system.clusters WHERE cluster = getMacro('cluster') AND host_name != '$lost') AS n,
-                    (SELECT value FROM system.replicated_merge_tree_settings WHERE name = '$_w') AS d
-                    FROM system.tables WHERE database = 'sanzu' AND name = 'flows_local'))
-                  WHERE rep != '$lost' SETTINGS skip_unavailable_shards = $([ -n "$lost" ] && echo 1 || echo 0) FORMAT TSVRaw") &&
-        window=$(printf '%s\n' "$windows" | awk -F'\t' -v w="$_w" '
-            { v = $3; if (match($4, w " *= *[0-9]+")) { v = substr($4, RSTART, RLENGTH); sub(/.*= */, "", v) }
-              if (v !~ /^[0-9]+$/ || length(v) > 9) bad = 1
-              if (v + 0 > max) max = v + 0; want = $2 }
-            END { if (bad || !NR || NR != want) exit 1; print max }') ||
-        die 5 "every partition has passed $from to $to, but the deduplication window of sanzu.flows_local ($_w) cannot be read on every server, so the time from which a rebuild is allowed is not known. $nothing"
-    wait_s=3600 span="60 minutes from now"
-    if [ "$window" -gt 3600 ]; then
-        wait_s=$window
-        [ $((window % 3600)) = 0 ] && span="$((window / 3600)) h" || span="$(((window + 59) / 60)) minutes"
-        span="$span from now, the deduplication window of flows_local"
-    fi
-    when=$(ch "SELECT formatDateTime(now() + toIntervalSecond($wait_s), '%Y-%m-%d %H:%i:%S') FORMAT TSVRaw") && [ -n "$when" ] || die 5 "cannot read the time of ClickHouse. $nothing"
     say "PAST: every partition has passed $from to $to ($tz)."
-    say "A rebuild of rollups for these hours while Connect runs is allowed from $when ($tz), $span, if no DLQ replay is started before it is done."
+    say "clickhouse/verify_rollups.sh can compare these hours now. This is no permission to rebuild while Connect runs: stop Connect first, rebuild, raise the generation (clickhouse/raise_generation.sh), start Connect."
     exit 0
 fi
 

@@ -222,9 +222,18 @@ def host_load():
     return "host load %.1f %.1f %.1f on %d CPUs" % (os.getloadavg() + (os.cpu_count() or 0,))
 
 
+SLOW = 5  # how much longer than on an idle host a helper may take (2026-12-16: `docker cp` hit 120 s at load 68)
+
+
+def limit(seconds):
+    """The time limit of a helper: docker, compose, an operator's script, an HTTP query to ClickHouse. It judges neither the
+    sink nor Connect: those limits (wait(), the drain, the holds, the polls of /ready and /metrics) are not scaled."""
+    return max(seconds, min(seconds * SLOW, 1800))
+
+
 def run(cmd, data=None, timeout=120):
     CONNECT_WATCH.note_command(cmd)
-    p = subprocess.run(cmd, input=data, capture_output=True, timeout=timeout)
+    p = subprocess.run(cmd, input=data, capture_output=True, timeout=limit(timeout))
     if p.returncode:
         raise Fail("%s: exit %d: %s" % (" ".join(cmd[:8]), p.returncode,
                                          p.stderr.decode(errors="replace")[-600:]))
@@ -326,7 +335,7 @@ class ConnectWatch:
         block from the last such line on (up to 40 lines), since the stack comes after the message."""
         try:
             out = subprocess.run(["docker", "logs", "--until", str(int(when) + 1), "--tail", "300", name],
-                                 capture_output=True, text=True, timeout=30)
+                                 capture_output=True, text=True, timeout=limit(30))
             lines = (out.stdout + out.stderr).splitlines()
             if str(exit_code) == "2":
                 hits = [i for i, l in enumerate(lines) if cls.FATAL.search(l)]
@@ -373,7 +382,7 @@ def ch(sql, data=None, user=None, timeout=120, params=""):
     if user:
         req.add_header("X-ClickHouse-User", user)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with urllib.request.urlopen(req, timeout=limit(timeout)) as r:
             return r.read().decode()
     except urllib.error.HTTPError as e:
         raise Fail("ClickHouse: %s" % e.read().decode(errors="replace")[:600])
@@ -432,9 +441,9 @@ def wait_healthy(*services):
         wait("%s not healthy" % s, lambda: state(cid) == ["running", "healthy"], 120)
 
 
-def restore():
+def restore(services=SERVICES):
     """Leave the stack running and unpaused, whatever happened."""
-    for s in SERVICES:
+    for s in services:
         if s == "connect" and RAISE_PENDING:
             log("restore: Connect stays stopped: rows were deleted and the generation is not raised yet")
             continue
@@ -448,7 +457,7 @@ def restore():
         except Exception as e:  # keep restoring the others
             log("restore %s: %s" % (s, e))
     try:
-        wait_healthy(*(s for s in SERVICES if not (s == "connect" and RAISE_PENDING)))
+        wait_healthy(*(s for s in services if not (s == "connect" and RAISE_PENDING)))
     except Fail as e:
         log("restore: %s" % e)
 
@@ -459,7 +468,7 @@ def save_log(container_id, name):
     """One `docker logs -t` of a container, stdout and stderr together, into LOG_DIR/name."""
     os.makedirs(LOG_DIR, exist_ok=True)
     with open(os.path.join(LOG_DIR, name), "wb") as f:
-        subprocess.run(["docker", "logs", "-t", container_id], stdout=f, stderr=subprocess.STDOUT, timeout=120)
+        subprocess.run(["docker", "logs", "-t", container_id], stdout=f, stderr=subprocess.STDOUT, timeout=limit(120))
     LOG_FILES.setdefault(LOG_LABEL.partition("#")[0], []).append(name)
 
 
@@ -789,7 +798,7 @@ def insert_errors():
     """Failed batch INSERT attempts of Connect. Exactly-once: the sink's log lines with op=insert, since its counter
     (sanzu_sink_errors_total) also counts failed lookups: a ch-kill that had only hit a lookup passed as a hit."""
     if MODE == "exactly-once":
-        p = subprocess.run(["docker", "logs", container("connect")], capture_output=True, text=True, timeout=60)
+        p = subprocess.run(["docker", "logs", container("connect")], capture_output=True, text=True, timeout=limit(60))
         return sum("clickhouse error" in l and "op=insert" in l for l in (p.stdout + p.stderr).splitlines())
     return connect_metric("output_error", "clickhouse")
 
@@ -809,8 +818,10 @@ def table_uuids():
 def unfinished_parts(cid, uuids):
     """tmp_insert_* directories of the flow tables in a stopped server's data: parts an
     INSERT was still writing when the process died."""
-    listing = run(["sh", "-c", "docker cp %s:/var/lib/clickhouse/store - | tar -t" % cid],
-                  timeout=120).decode()
+    # names only, from a container beside the stopped one: a copy of the whole store kept the server down for minutes
+    image = run(["docker", "inspect", "-f", "{{.Image}}", cid]).decode().strip()
+    listing = run(["docker", "run", "--rm", "--network", "none", "--volumes-from", cid + ":ro", "--entrypoint", "find", image,
+                   "/var/lib/clickhouse/store", "-mindepth", "3", "-maxdepth", "3", "-name", "tmp_insert_*"]).decode()
     return len({m.group(0) for m in re.finditer(
         r"(%s)/tmp_insert_[^/\n]+" % "|".join(uuids), listing)})
 
@@ -1927,7 +1938,7 @@ def fault_mv_fail_handover(ds, info, meter):
             "SELECT DISTINCT Settings['insert_deduplication_token'] FROM clusterAllReplicas('sanzu', system.query_log) WHERE "
             "user = 'sanzu_ingest' AND query_kind = 'Insert' AND type = 'QueryFinish' AND event_time >= toDateTime(%d)" % killed)}
         p = subprocess.run(["docker", "logs", "--since", log_since, container("connect")], capture_output=True, text=True,
-                           timeout=60)
+                           timeout=limit(60))
         return what_became_of(left_behind, p.stdout + p.stderr, resent)
     info["evidence"] = evidence
 
@@ -2460,7 +2471,7 @@ def blocked_now():
 def waiting_lines(since, reason=None, message="claim is waiting"):
     """Connect's log lines with `message` (default: the WARN of a hold) since `since` (with this reason, if given)."""
     p = subprocess.run(["docker", "logs", "--since", since, container("connect")], capture_output=True, text=True,
-                       timeout=60)
+                       timeout=limit(60))
     return [l for l in (p.stdout + p.stderr).splitlines() if message in l
             and (reason is None or re.search(r"""\breason["']?[=:]\s*["']?%s\b""" % re.escape(reason), l))]
 
@@ -2618,7 +2629,7 @@ def operator_call(cmd, timeout):
     LOG_DIR/operator-scripts.log, also when it does not end in time."""
     def text(x):
         return x.decode(errors="replace") if isinstance(x, bytes) else x or ""
-    t0, status, out, err = time.time(), "not started", "", ""
+    t0, status, out, err, timeout = time.time(), "not started", "", "", limit(timeout)
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         status, out, err = p.returncode, p.stdout, p.stderr
@@ -3780,6 +3791,13 @@ def judge_exactly_once(fault, ds, part, note, info):
         if d < 0:
             bad.append("%s: %s hour %d holds %d flows more than raw (before the heal's rebuild)"
                        % (fault, f["table"], f["hour"], -d))
+        elif "dups" in allow and d <= note["new_duplicates_whole_table"]:
+            # the fault that sets the dedup window to 0 (outside the guarantee, reported only): a re-sent INSERT is
+            # stored in raw a second time, and a rollup that missed the first one's push holds those rows once. The
+            # rollup is short of raw by no more than raw's duplicates, so it is not short of the records produced
+            # (gate row S3 on 1219ed4: raw 633000 with 33000 duplicates, rollups 600000 to 613000)
+            note.setdefault("rollup_short_within_raw_duplicates", []).append(
+                {"table": f["table"], "hour": f["hour"], "short": d, "raw_duplicates": note["new_duplicates_whole_table"]})
         elif STRICT_EO or "rollups_unverified" not in allow or not sk.get("rollups_unverified"):
             bad.append("%s: %s hour %d is %d flows short of raw (before the heal's rebuild), not a counted case"
                        % (fault, f["table"], f["hour"], d))
@@ -3974,6 +3992,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
             problems.append("%s: %s [%s]" % (fault, e, host_load()))  # some of these are a missed moment too
             problems += info.get("violations", [])
             stop = True
+            # a server that the fault left killed, stopped or paused; after_fault() and the recovery need it. Connect is theirs
+            restore([s for s in SERVICES if s != "connect"])
         if not stop and fault not in RB:
             try:
                 info["drain_seconds"] = drain(ds)
@@ -4139,7 +4159,7 @@ def claim_waiting_warnings(since):
     for n in names:
         try:
             out = subprocess.run(["docker", "logs", "--since", since, n], capture_output=True, text=True,
-                                 timeout=60)
+                                 timeout=limit(60))
             lines = [l for l in (out.stdout + out.stderr).splitlines() if "claim is waiting" in l]
         except Exception:
             continue
@@ -4187,7 +4207,7 @@ def heal_reasons(since):
     out = {}
     for n in [container("connect")] + [c for c in CLONES]:
         try:
-            p = subprocess.run(["docker", "logs", "--since", since, n], capture_output=True, text=True, timeout=60)
+            p = subprocess.run(["docker", "logs", "--since", since, n], capture_output=True, text=True, timeout=limit(60))
         except Exception:
             return None
         for u in unverified_lines(p.stdout + p.stderr):
@@ -4924,7 +4944,7 @@ def committed_but_absent(start, end, table=None):
 def audit(fault, ds, duplicates):
     """clickhouse/audit/provenance.py over the minutes that hold the fault's records."""
     p = subprocess.run([sys.executable, AUDIT, "--docker", "--json", "--from", str(ds.window[0]),
-                        "--to", str(ds.window[1])], capture_output=True, text=True, timeout=300,
+                        "--to", str(ds.window[1])], capture_output=True, text=True, timeout=limit(300),
                        env=dict(os.environ, ENV_FILE=ENV_PATH or ""), cwd=ROOT)
     if p.returncode not in (0, 1):
         raise Fail("provenance audit exit %d: %s" % (p.returncode, p.stderr[-400:]))
