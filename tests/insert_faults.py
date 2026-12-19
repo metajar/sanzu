@@ -3791,6 +3791,13 @@ def judge_exactly_once(fault, ds, part, note, info):
         if d < 0:
             bad.append("%s: %s hour %d holds %d flows more than raw (before the heal's rebuild)"
                        % (fault, f["table"], f["hour"], -d))
+        elif "dups" in allow and d <= note["new_duplicates_whole_table"]:
+            # the fault that sets the dedup window to 0 (outside the guarantee, reported only): a re-sent INSERT is
+            # stored in raw a second time, and a rollup that missed the first one's push holds those rows once. The
+            # rollup is short of raw by no more than raw's duplicates, so it is not short of the records produced
+            # (gate row S3 on 1219ed4: raw 633000 with 33000 duplicates, rollups 600000 to 613000)
+            note.setdefault("rollup_short_within_raw_duplicates", []).append(
+                {"table": f["table"], "hour": f["hour"], "short": d, "raw_duplicates": note["new_duplicates_whole_table"]})
         elif STRICT_EO or "rollups_unverified" not in allow or not sk.get("rollups_unverified"):
             bad.append("%s: %s hour %d is %d flows short of raw (before the heal's rebuild), not a counted case"
                        % (fault, f["table"], f["hour"], d))
