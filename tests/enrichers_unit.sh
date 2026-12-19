@@ -23,7 +23,8 @@ docker run --rm -v "$root:/repo:ro" -v sanzu-go-cache:/cache \
         flags="$flags -modfile=$modfile"
       fi
       GOFLAGS="$flags" go vet ./...
-      GOFLAGS="$flags" go test -race -count=1 ./...
+      # -timeout: the sink package alone needs more than the 10 minutes of go test under -race (gate row R1, 2026-12-19)
+      GOFLAGS="$flags" go test -race -count=1 -timeout 60m ./...
       if [ "$m" = build/connect ]; then
         (cd /tmp/sanzu-mod/connect && go test -count=1 -run "^TestUnordered" ./internal/impl/kafka)
       fi
