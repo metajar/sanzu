@@ -131,6 +131,10 @@ def image_step(env):
         with open(os.path.join(d, "docker"), "w") as f:
             f.write('#!/bin/sh\necho "$*" >> "%s"\n[ "$1" != exec ] || cat >/dev/null\n' % calls)
         os.chmod(os.path.join(d, "docker"), 0o755)
+        # a git of its own: the tag comes from `git rev-parse`, and a copy of the tree without .git (make test-enrichers-newcomer) has none
+        with open(os.path.join(d, "git"), "w") as f:
+            f.write('#!/bin/sh\necho abc1234\n')
+        os.chmod(os.path.join(d, "git"), 0o755)
         script = 'set -Eeuo pipefail\nphase() { :; }; die() { echo "$*"; exit 1; }; work=$1; name=n\n' + head + step
         p = subprocess.run(["bash", "-c", script, "x", d], cwd=ROOT, env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"], **env),
                            capture_output=True, text=True)
