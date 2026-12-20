@@ -146,10 +146,17 @@ func (f *fakeCH) sending(proc int, req InsertRequest) {
 	}
 }
 
+// healSend: the INSERT is a heal's identical re-send of a stored part, sent under the part's own index with the part's
+// own rows. It chooses no number: a lookup that showed a higher unit, or an OK of that process for one, says nothing
+// about it (seed 159: a heal's INSERT landed after the operator deleted the rows, with Connect stopped, before the raise).
+func (f *fakeCH) healSend(k bkey, queryID string) bool {
+	return queryID != "" && slices.ContainsFunc(f.truth.sends[k], func(s *sendRec) bool { return s.qid == queryID && s.from == lineHeal })
+}
+
 // noteUse runs when an INSERT under k reaches raw. If k's unit was used before and its rows are gone, the index is
 // used again: truth.reused says whether the INSERT log could have told the sink so.
 func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32, queryID string) {
-	if unit == 0 {
+	if unit == 0 || f.healSend(k, queryID) {
 		return
 	}
 	c := cellGen{partition, k.day, k.shard, gen}
@@ -245,8 +252,8 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32, queryID stri
 			// raise after it; (2) the only log evidence is a failed INSERT (the rule order above gives it last);
 			// (3) raw exact at the end (checked in check())
 			switch {
-			case f.noRaiseAfter(f.truth.opDeleted, c):
-			case f.noRaiseAfter(f.truth.replicaLost, c):
+			case f.noRaiseSeen(f.truth.opDeleted, c, first):
+			case f.noRaiseSeen(f.truth.replicaLost, c, first):
 				// SYSTEM DROP REPLICA lost committed rows of the very cell, no raise after: a residual of its own
 				rule = "reuse_failed_row_replica_lost"
 			case f.diskLostUnit(k, c):
@@ -437,6 +444,14 @@ func (f *fakeCH) noRaiseAfter(m map[cellGen]time.Time, c cellGen) bool {
 		}
 	}
 	return true
+}
+
+// noRaiseSeen: the operator did something to the cell and no raise showed between that and the claim's last lookup
+// (by). A raise after the lookup that chose the index cannot have told the claim anything, also when its INSERT lands
+// after the raise (an identical retry). A raise in the instant of the operation or of the lookup counts.
+func (f *fakeCH) noRaiseSeen(m map[cellGen]time.Time, c cellGen, by time.Time) bool {
+	at, ok := m[c]
+	return ok && !f.raisedBetween(c.gen, at, by)
 }
 
 // readSeen: the process that sent this attempt had read the INSERT history that holds the row after the row was
