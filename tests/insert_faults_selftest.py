@@ -123,7 +123,7 @@ f.ch = real["ch"]
 # the evidence line: a fault that hit nothing is not a hit, and every fault has a rule
 ds1 = type("D", (), {"n": 1000})()
 for fault, window, note, want in (
-        ("ch-kill", {}, {"unfinished_insert_parts": 2}, True), ("ch-kill", {}, {"connect_failed_batches": 0}, False),
+        ("ch-kill", {}, {"unfinished_insert_parts": 2}, True), ("ch-kill", {}, {"inserts_sent_again": 1}, True), ("ch-kill", {}, {"connect_failed_batches": 0}, False),
         ("midnight-alt", {"stored_but_uncommitted": 0, "stored_at_kill": 1000}, {}, False),
         ("rebalance-stall", {"inserts_in_flight_during_the_pause": 0}, {}, False),
         ("zombie-late", {"delayed_inserts_after_the_join": 3, "of_them_for_a_partition_the_second_had_written": 0}, {}, False),
@@ -434,6 +434,14 @@ f.container, f.state, f.wait_healthy = lambda s: s, lambda c: [states[c]], lambd
 f.run = lambda cmd, *a, **k: did.append(cmd[1:])
 f.restore(["a", "b", "c"])
 check(did == [["start", "a"], ["unpause", "b"]], "restore: %r" % did)
+
+# 9. ch-kill: the INSERTs that ran at the kill and that a server finished afterwards
+asked = []
+f.system_on = lambda *a: None
+f.rows = lambda sql: asked.append(sql) or [["2"]]
+check(f.finished_after([], 5) == 0 and not asked, "finished_after: nothing running, nothing asked")
+check(f.finished_after(["q1", "q2"], 1.5) == 2 and "'q1','q2'" in asked[0] and "fromUnixTimestamp64Micro(1500000)" in asked[0]
+      and "!= 'QueryStart'" in asked[0], "finished_after: %r" % asked)
 
 for m in fails:
     print("insert_faults_selftest: FAIL: %s" % m, file=sys.stderr)

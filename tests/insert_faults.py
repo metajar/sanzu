@@ -846,12 +846,30 @@ def wait_part_stored(ds):
 
 
 def wait_insert_running(timeout=30):
-    """Wait (a miss is not an error here) until an INSERT of Connect runs on clickhouse-01."""
+    """Wait (a miss is not an error here) until an INSERT of Connect runs on clickhouse-01; returns their query ids."""
     deadline = time.time() + timeout
-    while time.time() < deadline and not int(rows(
-            "SELECT count() FROM remote('clickhouse-01', system.processes) WHERE query LIKE "
-            "'INSERT INTO sanzu.flows%' AND elapsed > 0.05")[0][0]):
+    while True:
+        ids = [r[0] for r in rows("SELECT query_id FROM remote('clickhouse-01', system.processes) WHERE query LIKE "
+                                  "'INSERT INTO sanzu.flows%' AND elapsed > 0.05 AND is_initial_query")]
+        if ids or time.time() >= deadline:
+            return ids
         time.sleep(0.05)
+
+
+def finished_after(ids, t):
+    """How many of the INSERTs `ids` some server finished (or failed) after time t: the sink sent them again. A sink
+    that fails over sends the same query id to the other server and logs no error, and on an idle host an INSERT
+    spends too little time writing its part for a kill to leave a tmp_insert part behind."""
+    if not ids:
+        return 0
+    for r in REPLICAS:
+        try:
+            system_on(r, "SYSTEM FLUSH LOGS")
+        except Fail:
+            pass
+    return int(rows("SELECT uniqExact(query_id) FROM clusterAllReplicas('sanzu', system.query_log) WHERE type != 'QueryStart' "
+                    "AND is_initial_query AND event_time_microseconds > fromUnixTimestamp64Micro(%d) AND query_id IN (%s)"
+                    % (int(t * 1e6), ",".join("'%s'" % i for i in ids)))[0][0])
 
 
 def inserts_across(t0, t1):
@@ -892,11 +910,11 @@ def fault_ch_kill(ds, info):
     uuids = table_uuids()
     cid = container("clickhouse-01")
     info["stored_at_fault"] = wait_part_stored(ds)
-    attempts, unfinished = [], 0
+    attempts, unfinished, repeated = [], 0, 0
     for attempt in range(1, KILL_ATTEMPTS + 1):
         # kill while an INSERT of Connect is on the server, so the kill hits one (INSERTs are short: killing at an
         # arbitrary moment often lands between two of them)
-        wait_insert_running(20)
+        running = wait_insert_running(20)
         run(["docker", "kill", cid])
         killed = time.time()
         global CH_CRASHED_AT
@@ -907,17 +925,20 @@ def fault_ch_kill(ds, info):
         time.sleep(max(0, 8 - (time.time() - killed)))
         run(["docker", "start", cid])
         wait_healthy("clickhouse-01")
-        hit = bool(found or insert_errors() - before)
-        attempts.append({"attempt": attempt, "unfinished_insert_parts": found, "hit": hit})
+        again = finished_after(running, killed)
+        repeated += again
+        hit = bool(found or again or insert_errors() - before)
+        attempts.append({"attempt": attempt, "unfinished_insert_parts": found, "running_at_kill": len(running),
+                         "sent_again": again, "hit": hit})
         if hit or ds.stored() >= ds.n * 0.9:  # hit, or not enough backlog left for another kill
             break
-    info["window"] = {"unfinished_insert_parts": unfinished, "kill_attempts": attempts}
+    info["window"] = {"unfinished_insert_parts": unfinished, "inserts_sent_again": repeated, "kill_attempts": attempts}
     # batches Connect gave up on after its own retries; it then retries them forever
     errors = insert_errors() - before
     # the kill hit an INSERT when it left unfinished (tmp) parts, or when Connect counted a failed INSERT; the sink
     # fails over to clickhouse-02, so in exactly-once the unfinished parts are the usual evidence
     info["evidence"] = lambda: {"connect_failed_batches": errors or insert_errors() - before,
-                                "unfinished_insert_parts": unfinished}
+                                "unfinished_insert_parts": unfinished, "inserts_sent_again": repeated}
 
 
 STALL_ATTEMPTS = int(os.environ.get("STALL_ATTEMPTS", "3"))
@@ -1965,10 +1986,14 @@ def fault_midnight(ds, info, meter):
         raise Miss("midnight missed its window: %d of %d records stored at the kill" % (stored, ds.n))
     if not info["window"]["stored_but_uncommitted"]:
         raise Miss("%s: no stored record was uncommitted at the kill: nothing is replayed in other blocks" % info["fault"])
-    days = int(ch("SELECT uniqExact(toYYYYMMDD(time_received)) FROM %s WHERE %s" % (RAW, ds.where)))
-    info["window"]["day_partitions_in_raw"] = days
-    if days != 2 and not os.environ.get("SABOTAGE"):
-        raise Fail("midnight: the records fell in %d day partition(s), need 2" % days)
+    def days_in_raw():
+        # after the drain: at the kill only the first ~15 % (by offset, so all of the first day) may be stored
+        days = int(ch("SELECT uniqExact(toYYYYMMDD(time_received)) FROM %s WHERE %s" % (RAW, ds.where)))
+        info["window"]["day_partitions_in_raw"] = days
+        return [] if days == 2 or os.environ.get("SABOTAGE") else [
+            "%s: the records fell in %d day partition(s), need 2" % (info["fault"], days)]
+    info.setdefault("violations", [])
+    info["after_drain"] = days_in_raw
 
 
 REBALANCE_FAULTS = ("rebalance-join", "rebalance-leave-kill", "rebalance-leave-graceful", "rebalance-stall", "zombie-late")
@@ -3616,8 +3641,10 @@ def hit_line(fault, ds, info, note):
         return dedup > 0, "%d INSERTs of the same 4 blocks, %d parts deduplicated" % (info["inserts_sent"], dedup)
     if fault == "ch-kill":
         parts, errors = note.get("unfinished_insert_parts", 0), note.get("connect_failed_batches", 0)
-        return parts + errors > 0, "%d unfinished INSERT parts on the killed server, %d INSERTs failed in Connect, %s at " \
-            "15%% mark, %d kill(s)" % (parts, errors, at, len(w.get("kill_attempts", ())))
+        again = note.get("inserts_sent_again", 0)
+        return parts + errors + again > 0, "%d unfinished INSERT parts on the killed server, %d INSERTs failed in Connect, " \
+            "%d INSERTs running at the kill finished by a server afterwards, %s at 15%% mark, %d kill(s)" % (
+                parts, errors, again, at, len(w.get("kill_attempts", ())))
     if fault == "connect-kill":
         return get("stored_but_uncommitted") > 0, "%d records stored but not committed at the kill, %s" % (
             get("stored_but_uncommitted"), at)
@@ -3929,7 +3956,9 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
              (fault in ("stall", "keeper-stall", "keeper-stall-nodedup", "mv-fail-transient", "mv-fail-data", "replica-down-wait", "replica-down-timeout", "keeper-outage") and MODE == "exactly-once")
              # connect-kill freezes Connect while it is still inserting: at-least-once stores 150k before that too
              # replay-late too, after a second Connect has joined: 150k are all committed by then
-             or fault in ("connect-kill", "replay-late"))
+             or fault in ("connect-kill", "replay-late")
+             # at-least-once stores 150k before Keeper is paused (2026-12-19): the replay then duplicates live traffic only
+             or fault == "keeper-stall-nodedup")
          else RECORDS)
     try:
         hour = empty_hour() if fault == "delete-and-replay" else None
