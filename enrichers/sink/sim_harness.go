@@ -6,11 +6,14 @@ package sink
 // property test through their own output component.
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"log/slog"
 	"math/rand"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -19,12 +22,17 @@ import (
 )
 
 type countMetrics struct {
-	inserted, already, dlq                     atomic.Int64
-	claimsLost, unverifiedBlocks, rollupsUnver atomic.Int64
-	errs                                       [3]atomic.Int64
-	detail, settles, foreign                   atomic.Int64
-	mu                                         sync.Mutex
-	heals                                      map[string]int
+	onStored                 func() // rows resolved as already stored: progress of the process for the unseen-hold watch
+	inserted, already, dlq   atomic.Int64
+	claimsLost, rollupsUnver atomic.Int64
+	errs                     [3]atomic.Int64
+	detail, settles, foreign atomic.Int64
+	future                   atomic.Int64
+	windowReads              map[string]int     // guarded by mu
+	spans                    map[string]float64 // DedupWindowSpan by "shard/table", guarded by mu
+	mu                       sync.Mutex
+	heals                    map[string]int
+	blockedMax               map[string]float64
 }
 
 func (m *countMetrics) healCount(result string) int {
@@ -33,20 +41,51 @@ func (m *countMetrics) healCount(result string) int {
 	return m.heals[result]
 }
 
+// healsCounted: heals that gave up and counted their INSERT.
+func (m *countMetrics) healsCounted() (n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for r, c := range m.heals {
+		if r != HealOK && r != HealMVOK {
+			n += c
+		}
+	}
+	return n
+}
+
 func (m *countMetrics) Rows(r string, n int) {
 	switch r {
 	case "inserted":
 		m.inserted.Add(int64(n))
 	case "already_stored":
 		m.already.Add(int64(n))
+		if n > 0 && m.onStored != nil {
+			m.onStored()
+		}
 	case "dlq":
 		m.dlq.Add(int64(n))
 	}
 }
-func (m *countMetrics) PartitionBlocked(int32, string, float64) {}
-func (m *countMetrics) ClaimsLost(n int)                        { m.claimsLost.Add(int64(n)) }
-func (m *countMetrics) UnverifiedBlocks(n int)                  { m.unverifiedBlocks.Add(int64(n)) }
-func (m *countMetrics) RollupsUnverified(n int)                 { m.rollupsUnver.Add(int64(n)) }
+func (m *countMetrics) PartitionBlocked(_ int32, reason string, sec float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.blockedMax == nil {
+		m.blockedMax = map[string]float64{}
+	}
+	m.blockedMax[reason] = max(m.blockedMax[reason], sec)
+}
+
+// maxBlocked: the largest sanzu_sink_partition_blocked_seconds reported for reason.
+func (m *countMetrics) maxBlocked(reason string) float64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.blockedMax[reason]
+}
+
+// UnverifiedBlocks: no longer a possible outcome of the sink. It goes with the method of Metrics.
+func (m *countMetrics) UnverifiedBlocks(int)    { panic("sink: a block was given up as unverified") }
+func (m *countMetrics) ClaimsLost(n int)        { m.claimsLost.Add(int64(n)) }
+func (m *countMetrics) RollupsUnverified(n int) { m.rollupsUnver.Add(int64(n)) } // the WARN line names the token (countLog)
 func (m *countMetrics) RollupHeals(result string, n int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -61,10 +100,41 @@ func (m *countMetrics) LookupSeconds(float64)      {}
 func (m *countMetrics) InsertSeconds(float64)      {}
 func (m *countMetrics) LookupRowsRead(int64)       {}
 func (m *countMetrics) Settles(n int)              { m.settles.Add(int64(n)) }
-func (m *countMetrics) ForeignOffsets(n int)       { m.foreign.Add(int64(n)) }
-func (m *countMetrics) DetailLookups(n int)        { m.detail.Add(int64(n)) }
-func (m *countMetrics) InsertRows(int)             {}
-func (m *countMetrics) Inserts(int)                {}
+func (m *countMetrics) DedupWindowSpan(shard int, table string, seconds float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.spans == nil {
+		m.spans = map[string]float64{}
+	}
+	m.spans[fmt.Sprintf("%d/%s", shard, table)] = seconds
+}
+
+func (m *countMetrics) span(shard int, table string) (float64, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.spans[fmt.Sprintf("%d/%s", shard, table)]
+	return v, ok
+}
+
+func (m *countMetrics) WindowReads(kind string, n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.windowReads == nil {
+		m.windowReads = map[string]int{}
+	}
+	m.windowReads[kind] += n
+}
+
+func (m *countMetrics) windowRead(kind string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.windowReads[kind]
+}
+func (m *countMetrics) ForeignOffsets(n int) { m.foreign.Add(int64(n)) }
+func (m *countMetrics) FutureRows(n int)     { m.future.Add(int64(n)) }
+func (m *countMetrics) DetailLookups(n int)  { m.detail.Add(int64(n)) }
+func (m *countMetrics) InsertRows(int)       {}
+func (m *countMetrics) Inserts(int)          {}
 
 type kpart struct {
 	end       int64
@@ -127,6 +197,11 @@ type scenario struct {
 	factory     SimFactory
 	pStop       float64 // per INSERT: the sending writer is stopped after the raw commit (rollup pushes lost)
 	maxStops    int
+	// zombies: a consumer that lost its partition keeps writing zombieBlocks more blocks after skipping
+	// zombieHole offsets of its stream (the Docker p13 trace: the old owner's stream skipped 240 records
+	// the new owner stored, then went on; redpanda connect kafka_franz on a revoke)
+	zombieBlocks int
+	zombieHole   int64
 }
 
 type harness struct {
@@ -144,6 +219,8 @@ type harness struct {
 	dead      map[int]bool      // writers stopped by a cancelled INSERT
 	stops     int
 	decSet    map[identity]bool
+	gone      map[identity]bool // rows an operator deleted for good (until they are read again)
+	classes   map[string]int    // rollup deviations of documented classes (rows), filled by check
 }
 
 func randScenario(seed int64) scenario {
@@ -192,11 +269,30 @@ func newHarness(sc scenario) *harness {
 		h.sc.pStop = 0.01 + sr.Float64()*0.05
 		h.sc.maxStops = 1 + sr.Intn(2)
 	}
+	// Zombies with a hole (drawn separately, like the ghosts)
+	if zr := rand.New(rand.NewSource(sc.seed * 49979687)); sc.writers > 1 && zr.Intn(2) == 0 {
+		h.sc.zombieBlocks = 1 + zr.Intn(4)
+		h.sc.zombieHole = 1 + int64(zr.Intn(30))
+	}
 	// Foreign identities (drawn separately: the scenarios of the fixed seeds stay as they were)
 	if fr := rand.New(rand.NewSource(sc.seed * 104729)); fr.Intn(3) == 0 {
 		h.fake.ghost = map[identity]bool{}
 		for i, n := 0, 1+fr.Intn(3); i < n; i++ {
 			h.fake.ghost[identity{int32(fr.Intn(sc.partitions)), int64(fr.Intn(sc.rows)), 0}] = true
+		}
+		// a third of them also show in the detail answer (drawn after every existing draw: the ghosts stay as they were)
+		ids := make([]identity, 0, len(h.fake.ghost))
+		for id := range h.fake.ghost {
+			ids = append(ids, id)
+		}
+		slices.SortFunc(ids, func(a, b identity) int { return cmp.Or(cmp.Compare(a.p, b.p), cmp.Compare(a.o, b.o)) })
+		for _, id := range ids { // sorted: the draws must not depend on the map order
+			if fr.Intn(3) == 0 {
+				if h.fake.ghostShow == nil {
+					h.fake.ghostShow = map[identity]bool{}
+				}
+				h.fake.ghostShow[id] = true
+			}
 		}
 	}
 	pick := func() (int32, int64) { return int32(h.rng.Intn(sc.partitions)), int64(h.rng.Intn(sc.rows)) }
@@ -221,13 +317,16 @@ func newHarness(sc scenario) *harness {
 	}
 	for i := 0; i < sc.writers; i++ {
 		m := &countMetrics{}
+		m.onStored = func(id int) func() { return func() { h.fake.watchProc(id) } }(i)
 		cfg := Config{Topic: "flows-raw", MaxRows: sc.maxRows, ClaimConcurrency: 1, MinInsertInterval: time.Duration(h.rng.Intn(3)) * time.Second,
 			IdenticalRetryTimeout: 10 * time.Minute, VisibilityTimeout: visibility, MaxInFlight: 4,
-			BackoffInitial: time.Second, BackoffMax: 10 * time.Second, Now: h.clock.Now, Sleep: h.clock.Sleep,
+			BackoffInitial: time.Second, BackoffMax: 10 * time.Second, Now: h.clock.Now, Sleep: h.fake.watchSleep(i, h.clock.Sleep),
 			Metrics: m, Variant: sc.variant, ReportInterval: -1, Settle: 10 * time.Second, NoHeal: sc.variant.NoHeal}
+		var dump slog.Handler
 		if os.Getenv("SINK_DUMP") != "" {
-			cfg.Log = slog.New(&evHandler{f: h.fake, id: i})
+			dump = &evHandler{f: h.fake, id: i}
 		}
+		cfg.Log = slog.New(&countLog{t: h.fake.truth, f: h.fake, proc: i, next: dump})
 		mk := sc.factory
 		if mk == nil {
 			mk = coreFactory
@@ -302,12 +401,28 @@ type stopBackend struct {
 	id int
 }
 
-func (b *stopBackend) Insert(ctx context.Context, req InsertRequest) error {
+// FinishedUnits: the embedded Backend does not promote it.
+func (b *stopBackend) FinishedUnits(ctx context.Context, q FinishedQuery) ([]FinishedUnit, []string, error) {
+	return b.h.fake.FinishedUnitsBy(b.id, ctx, q)
+}
+
+func (b *stopBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string, error) {
+	hits, answered, err := b.Backend.Detail(ctx, q)
+	b.h.fake.met(b.id, q.Day, q.Partition, hits, b.h.clock.Now())
+	return hits, answered, err
+}
+
+func (b *stopBackend) Insert(ctx context.Context, req InsertRequest) (err error) {
+	defer func() { b.h.fake.outcome(b.id, req, err) }()
+	b.h.fake.mu.Lock()
+	b.h.fake.longHeld(b.id, req)
+	b.h.fake.mu.Unlock()
 	if !b.h.shouldStop(b.id) {
 		return b.Backend.Insert(ctx, req)
 	}
+	defer b.h.fake.gone(b.id)
 	req.dropMV = true // the raw part commits, the rollup pushes die with the query
-	err := b.Backend.Insert(ctx, req)
+	err = b.Backend.Insert(ctx, req)
 	b.h.writers[b.id].sink.Close() // the process stops: no identical retry
 	if err == nil {
 		err = context.Canceled
@@ -342,7 +457,20 @@ func (h *harness) consume(w *writer, p int32, gen int, pos int64) {
 	var amu sync.Mutex
 	done := map[int64]int64{} // block start -> end
 	cur := pos
-	for pos < kp.end && h.isOwner(p, w.id, gen) {
+	zombie := 0 // blocks written after the partition was revoked
+	for pos < kp.end {
+		if !h.isOwner(p, w.id, gen) {
+			if zombie >= h.sc.zombieBlocks {
+				break
+			}
+			if zombie == 0 {
+				pos = min(pos+h.sc.zombieHole, kp.end) // the hole: records the new owner stores
+				if pos >= kp.end {
+					break
+				}
+			}
+			zombie++
+		}
 		n := int64(1 + r.Intn(h.sc.maxBlock))
 		if pos+n > kp.end {
 			n = kp.end - pos
@@ -356,11 +484,14 @@ func (h *harness) consume(w *writer, p int32, gen int, pos int64) {
 		h.wg.Add(1)
 		go func() {
 			defer h.wg.Done()
+			endWatch := h.fake.watchBegin(w.id, blk.Partition, w.sink)
 			res, err := w.sink.Write(context.Background(), blk)
+			endWatch()
 			<-depth
 			if err != nil {
 				return
 			}
+			h.fake.ack(w.id, blk.Rows) // a claim that finished: what the SHORT verdict needs to see
 			h.mu.Lock()
 			for _, f := range res.Failures {
 				row := blk.Rows[f.Index]
@@ -447,8 +578,8 @@ func (h *harness) run(timeout time.Duration) []string {
 	elapsed := h.clock.Now().Sub(virtualStart) // before settle(), which jumps the clock
 	h.fake.settle()
 	v := h.check()
-	if len(h.fake.ghost) > 0 && elapsed > 6*time.Hour {
-		v = append(v, fmt.Sprintf("WEDGED: a foreign identity held a claim for %v of virtual time", elapsed.Round(time.Minute)))
+	if w := wedged(len(h.fake.ghost) > 0, elapsed, outageCredit(h.fake.outIv, virtualStart, virtualStart.Add(elapsed))); w != "" {
+		v = append(v, w)
 	}
 	return v
 }
@@ -459,28 +590,47 @@ func (h *harness) consumersIdleLocked(kp *kpart) bool { return false }
 // SimMVExplained counts rollup deviations (short or doubled positions) explained by an MV failure.
 var SimMVExplained atomic.Int64
 
+// Detail misses of the older sweep: all, those that dropped one part only, and those of them that dropped the part of
+// the claim's own row while a foreign hit of that offset stayed.
+var SimDetailMisses, SimDetailPartMisses, SimDetailForeignKept atomic.Int64
+
 // SimHealed / SimHealCounted: heals done and heal attempts that only counted, over all scenarios.
 var SimHealed, SimHealCounted atomic.Int64
 
+// failOnShownReuse: an index used again although the INSERT log showed it is a violation by itself. SANZU_FAIL_SHOWN=0 turns it off.
+// amplify (SANZU_AMPLIFY=1, older sweep, default off, no draw changes): a detail miss in most claims, many unknown
+// Keeper outcomes, and uncommitted local parts that live 1 ms to 8 s instead of 1 to 300 s. It makes the class of
+// seed 3111 (a unit that shows uncommitted and commits under the same token during the settle) frequent. It does NOT
+// show the revert of 8f18b31 (a foreign row of the claim's time range counted as found): measured 0 of 6000 without
+// outages; that behaviour is protected by TestVanishedRowBesideAForeignOneThatShows and by 0e458f0 (openOnly settles).
+var amplify = os.Getenv("SANZU_AMPLIFY") != ""
+
+var failOnShownReuse = os.Getenv("SANZU_FAIL_SHOWN") != "0"
+
 func (h *harness) check() []string {
-	var v []string
-	// Rollup deviations are allowed only where the fake recorded an MV failure for the position
-	// (a rollup write that fails inside ClickHouse after the raw write: the accepted residual,
-	// reported by the hourly reconciliation). Every other deviation fails.
-	// A touched position is excused only if the sink also could not heal it: a counted
-	// rollups_unverified/unverified block (identical retry given up) or a same-token-different-
-	// content INSERT (the shorter winner's rollup push failed, the loser's rows healed it). Without
-	// that condition a sink that never retries identically would pass.
-	var unver int64 = int64(h.fake.mismatch)
+	v := slices.Clone(h.fake.truth.unnamed)
+	if failOnShownReuse {
+		v = append(v, h.fake.truth.shown...)
+	}
+	// Raw: every row once. The rollups: every row once, or a documented deviation that the fake's ledger proves
+	// for that very row (sim_truth.go).
+	giveUps := map[int]int{}
 	for _, w := range h.writers {
 		SimHealed.Add(int64(w.metrics.healCount(HealOK)))
-		SimHealCounted.Add(w.metrics.rollupsUnver.Load())
-		unver += w.metrics.rollupsUnver.Load() + w.metrics.unverifiedBlocks.Load()
+		counts := w.metrics.rollupsUnver.Load()
+		if m := h.fake.countsWithoutLine(w.id, counts); m != "" && !noCountLineCheck {
+			v = append(v, m)
+		}
+		SimHealCounted.Add(counts)
+		// a heal that gave up is counted under its reason too; the rest are identical retries given up
+		giveUps[w.id] = int(counts) - w.metrics.healsCounted()
 	}
-	explained := 0
 	var dups int
 	for si, reps := range h.fake.reps {
 		for _, rep := range reps {
+			if h.fake.dropped[rep] {
+				continue
+			}
 			raw := h.fake.rawCount(rep)
 			for p := 0; p < h.sc.partitions; p++ {
 				for o := int64(0); o < int64(h.sc.rows); o++ {
@@ -499,8 +649,32 @@ func (h *harness) check() []string {
 						if n != 0 {
 							v = append(v, fmt.Sprintf("ILLEGAL %s: row (%d,%d) must not be stored, found %d", rep, p, o, n))
 						}
+					case n == 0 && h.gone[id] && !h.fake.truth.diskRaws[id].IsZero():
+						if h.classes == nil {
+							h.classes = map[string]int{}
+						}
+						h.classes["disk_loss_acked"]++ // raw lost the only copy of a row whose offset was acked before the crash
+					case n == 0 && h.fake.diskLossConfirmed(id):
+						if h.classes == nil {
+							h.classes = map[string]int{}
+						}
+						h.classes["disk_loss_confirmed"]++ // confirmed before the crash, its block acknowledged after it
+					case n == 0 && h.gone[id]:
+						// deleted, and not read from Kafka since
 					case n == 0:
 						v = append(v, fmt.Sprintf("LOSS %s: row (%d,%d) missing", rep, p, o))
+					case n > 1 && h.fake.dupPowerLossUnitReuse(id):
+						if h.classes == nil {
+							h.classes = map[string]int{}
+						}
+						h.classes["power_loss_unit_reused_duplicate"]++ // documented limit: both servers lost the disk, the log that showed the unit was gone
+					case n > 1 && h.fake.dupSilentLost(id):
+						if h.classes == nil {
+							h.classes = map[string]int{}
+						}
+						h.classes["dup_records_lost_without_raise_silent_part"]++ // documented: a restore from a snapshot needs a raise
+					case n > 1 && h.fake.dupRecordLostHealed(id) != "":
+						// documented: Keeper lost its records, and no raise yet. Counted below, once per row
 					case n > 1:
 						dups++
 						v = append(v, fmt.Sprintf("DUP %s: row (%d,%d) stored %d times", rep, p, o, n))
@@ -509,40 +683,63 @@ func (h *harness) check() []string {
 			}
 		}
 	}
-	short := 0
-	for j, tbl := range h.fake.rollup {
+	holder := map[identity]*fpart{}
+	h.fake.mu.Lock()
+	for _, p := range h.fake.parts {
+		if p.inKeeper {
+			for _, r := range p.rows {
+				holder[identity{r.p, r.o, r.t}] = p
+			}
+		}
+	}
+	for j := range h.fake.rollup {
 		for p := 0; p < h.sc.partitions; p++ {
 			for o := int64(0); o < int64(h.sc.rows); o++ {
 				row := h.kparts[p].rows[o]
 				id := identity{row.Partition, row.Offset, row.Time}
 				key := identity{row.Partition, row.Offset, 0}
-				n := tbl[id]
 				if h.badSet[key] || h.decSet[key] {
-					if n != 0 {
+					if h.fake.rollup[j][id] != 0 {
 						v = append(v, fmt.Sprintf("ROLLUP%d ILLEGAL row (%d,%d)", j, p, o))
 					}
 					continue
 				}
-				touched := h.fake.mvTouched[[2]int64{int64(p), o}]
-				if n > 1 || n == 0 {
-					// a part of a cancelled INSERT first seen after identical_retry_timeout is the documented
-					// residual (nobody can recover its token in time; the reconciliation reports it)
-					if h.fake.staleDropped[[2]int64{int64(p), o}] {
-						explained++
-					} else if touched && unver > 0 {
-						explained++
-					} else if n > 1 {
-						v = append(v, fmt.Sprintf("ROLLUP%d DOUBLE row (%d,%d) counted %d without an MV failure", j, p, o, n))
-					} else {
-						short++
-						v = append(v, fmt.Sprintf("ROLLUP%d SHORT row (%d,%d) without an MV failure", j, p, o))
+				part := holder[id]
+				if part == nil {
+					continue // reported above
+				}
+				if h.fake.dupHealed[id] != "" {
+					continue // dupRecordLostHealed has compared every rollup with raw
+				}
+				class, bad := h.fake.rollupVerdict(j+1, id, part, giveUps)
+				if bad != "" {
+					v = append(v, fmt.Sprintf("ROLLUP%d row (%d,%d) %s", j, p, o, bad))
+				} else if class != "" {
+					if h.classes == nil {
+						h.classes = map[string]int{}
 					}
+					h.classes[class]++
+					SimMVExplained.Add(1)
 				}
 			}
 		}
 	}
-	_ = short
-	SimMVExplained.Add(int64(explained))
+	for _, class := range h.fake.dupHealed {
+		if h.classes == nil {
+			h.classes = map[string]int{}
+		}
+		h.classes[class]++ // rows
+		h.classes["seeds_of_"+class] = 1
+	}
+	for _, lr := range h.fake.truth.lostRows {
+		if h.fake.rollup[lr.j-1][lr.id] == 1 {
+			if h.classes == nil {
+				h.classes = map[string]int{}
+			}
+			h.classes["rollup_disk_lost_row_healed"]++
+		}
+	}
+	h.fake.mu.Unlock()
 	for k := range h.badSet {
 		if !h.failed[k] {
 			v = append(v, fmt.Sprintf("BAD row (%d,%d) was not dead-lettered", k.p, k.o))
@@ -553,6 +750,9 @@ func (h *harness) check() []string {
 			v = append(v, fmt.Sprintf("DECODE row (%d,%d) was not returned", k.p, k.o))
 		}
 	}
+	v = append(v, h.fake.truth.failedRowRawNotExact(v)...)
+	v = append(v, h.fake.truth.diskLostReuseOtherRows()...)
+	v = append(v, h.fake.watchViolations()...)
 	if len(v) > 12 {
 		sort.Strings(v)
 		v = append(v[:12], fmt.Sprintf("... and %d more", len(v)-12))
@@ -569,6 +769,9 @@ func runSeed(seed int64, variant Variant) []string {
 // RunSimulation runs the randomized multi-writer scenario of the given seed and
 // returns the violations of the exactly-once guarantee (empty: it held). A nil
 // factory drives the core Sink directly.
+// Which rules this older sweep checks: R4 (a unit used again although the INSERT log showed it), short rollups, doubles and
+// losses. Only the states sweep checks R3 and R5 (what the claim's lookup showed, what the process got OK for): it alone
+// records the lookups.
 func RunSimulation(seed int64, variant Variant, timeout time.Duration, factory SimFactory) []string {
 	sc := randScenario(seed)
 	sc.variant = variant
@@ -579,13 +782,37 @@ func RunSimulation(seed int64, variant Variant, timeout time.Duration, factory S
 	if variant.NoIdenticalRetry {
 		sc.faults.pMVFail = 0.3
 	}
+	if variant.NoSettle || seed%3 == 0 && os.Getenv("SANZU_NO_DETAIL_MISS") == "" {
+		// a hit missing from ONE detail answer with every replica answering, there again in the next: what the settle is about (a third of the seeds, without a new draw)
+		sc.faults.pDetailMiss = 0.15
+	}
+	if amplify {
+		sc.faults.pDetailMiss, sc.faults.p319 = 0.75, 0.35
+	}
+	// Keeper away for 1 to 40 minutes at an INSERT's commit, in a third of the seeds (own source: no other draw moves)
+	if or := rand.New(rand.NewSource(seed * 86028121)); or.Intn(3) == 0 && !noOutage {
+		sc.faults.pOutage = 0.01 + or.Float64()*0.03
+	}
+	// a rollup push whose part_log row is lost (the INSERT's time limit), in a third of the seeds (own source)
+	if lr := rand.New(rand.NewSource(seed * 6151)); lr.Intn(3) == 0 && !noLogLost {
+		sc.faults.pLogLost = 0.005 + lr.Float64()*0.02
+	}
+	if overtake {
+		sc.faults.pOvertake = 1 // other INSERTs run between the raw commit and every push (own source)
+	}
 	h := newHarness(sc)
 	dump := os.Getenv("SINK_DUMP") != ""
-	h.fake.logOn = dump
+	h.fake.logOn = dump || os.Getenv("SANZU_EVHASH") != ""
 	if dump {
 		h.fake.trace = map[identity][]string{}
 	}
 	v := h.run(timeout)
+	if os.Getenv("SANZU_EVHASH") != "" { // replay measurement: the same seed, the same event log?
+		h.fake.mu.Lock()
+		x := sha256.Sum256([]byte(strings.Join(h.fake.evlog, "\n")))
+		fmt.Fprintf(os.Stderr, "EVHASH seed=%d %x events=%d violations=%d\n", seed, x[:6], len(h.fake.evlog), len(v))
+		h.fake.mu.Unlock()
+	}
 	if dump && len(v) > 0 {
 		var b strings.Builder
 		fmt.Fprintf(&b, "%+v\n%v\n", sc, v)
@@ -641,7 +868,7 @@ func RunSeeds(n, workers int, budget, hang time.Duration, run func(seed int64) [
 					r.Ran++
 					if len(v) > 0 {
 						r.Failed++
-						if len(r.First) < 3 {
+						if len(r.First) < 3 || os.Getenv("SANZU_PROP_ALL") != "" { // every failing seed with SANZU_PROP_ALL=1
 							r.First = append(r.First, fmt.Sprintf("seed %d: %v", seed, v))
 						}
 					}
@@ -779,3 +1006,9 @@ func (b *SimBackend) Total() int {
 	}
 	return n
 }
+
+// noCountLineCheck (SANZU_NO_COUNT_LINES=1): an older sink without the WARN line of every count.
+var noCountLineCheck = os.Getenv("SANZU_NO_COUNT_LINES") != ""
+
+// noLogLost (SANZU_NO_LOGLOST=1) switches off the rollup push whose part_log row is lost.
+var noLogLost = os.Getenv("SANZU_NO_LOGLOST") != ""

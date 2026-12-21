@@ -5,7 +5,8 @@
 #                               fragment check, enrichment checks, dashboards static check,
 #                               helm lint/template/kubeconform, promtool rules, release record)
 #   push to main,      suite  = ci/run.sh suite  (the full suite: stack up, smoke, every `test*`
-#   cron, manual:               make target, stack down; ~6 min, needs ~8 GB RAM and 4+ cores)
+#   cron, manual:               make target, stack down; needs ~8 GB RAM and 4+ cores; duration of the
+#                               current target list not re-measured)
 #
 # What it needs from the agent (be honest: these are host privileges):
 #   - Docker on the agent host, reached through /var/run/docker.sock. Every test runs the

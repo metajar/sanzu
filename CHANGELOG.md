@@ -7,573 +7,186 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 
 ## [Unreleased]
 
-- Fixed: valid records with a protobuf tag padded to 10 bytes (a non-minimal encoding the spec allows) went to `flows-dlq` with
-  `hyperpb: ... variable length integer overflow`. `sanzu_protobuf_check` now re-encodes, with the official runtime, every valid
-  record that has a non-minimal tag or length anywhere Connect's decoder reads, whatever `drop_large_unknown_fields` says
-  (minimal tags and lengths, unknown fields left out; no output uses them). Rows are unchanged; `sanzu_raw` and DLQ payloads keep
-  the original bytes. Tags of 2 to 9 bytes decoded before and still do. Replay such records with
-  `make dlq-replay ARGS="--class '^decode'"` (`--dry-run` first). New counter
-  `sanzu_protobuf_reencoded_total{reason="overlong_varint"|"large_field_number"}`.
-- Alert `SanzuFlowNativeFallback` (warning, 10 minutes): stored flows keep taking the Bloblang path (6.9x the Connect CPU per
-  stored row): reason `enum`, `metadata`, `data` or `data_file` at any rate, or `decode` beyond the malformed records sent to
-  `flows-dlq`. Runbook section and a Pipeline health row "Connect hot path" (fallbacks and re-encodings by reason).
-- k3s load kit: node CPU steal per run (INVALID verdict above 5 %), CPU per stored row and a replica-scaling driver (`loadtest/k8s/p3.sh`).
-- Benchmarks: the k3s lab's ceiling at a 50,000 flows/s target (`docs/benchmarks/k8s-lab-ceiling.md`): 50k is not reachable on that lab. It stores 8.6k rows/s with the loader running and 14.1-14.6k rows/s from a backlog, the same with 2, 4 or 6 Connect replicas, under 17-47 % CPU steal. The limit is hypervisor CPU, driven by ClickHouse's per-part cost on 2 shards x 2 replicas (1,073-2,120 CPU-us per row at 8.6-14.6k rows/s, 3,930 at 4.5k: mostly a per-part cost; Connect 70-142). goflow2 took 50k flows/s of NetFlow/IPFIX into Kafka with 0 drops. Includes a per-part cost breakdown and ranked levers (not implemented).
+## [0.2.0] - 2026-12-12
 
-Operations monitoring (Kafka lag in records and time, retention headroom, 23 operations alerts and the
-"Sanzu operations" dashboard) and accuracy guards: the collector's decode queue is bounded, Connect's ClickHouse insert settings are
-pinned and fault-tested, rollups are reconciled against raw flows, and every raw flow records the
-Kafka record it came from. Delivery into ClickHouse is exactly-once for raw flows by default; the 0.1.x
-at-least-once pipeline stays as a selectable mode ([docs/delivery.md](docs/delivery.md)).
-Raw flows move to a cold disk after 3 days, and heavy searches get their own query lane; both are tested
-on a Docker stack, and the Helm chart was installed on kind (single node).
+Each Kafka record is now stored once in raw flows, the new native pipeline needs about a seventh of the CPU of the old one, old raw flows
+move to a second disk, and there are alerts for lag, loss and wrong rollups. The upgrade needs a window with Connect stopped; Kafka keeps the flows
+meanwhile (48 h by default). Two changes are one-way. Upgrading from 0.1.1: follow [docs/upgrade-0.2.0.md](docs/upgrade-0.2.0.md).
+
+### Before you upgrade
+
+- **Migration `0213` sets the retention of raw flows to 15 days, also if you had changed it.** To keep your own value, run the two statements in
+  [Before you start](docs/upgrade-0.2.0.md#before-you-start) right after the upgrade. Otherwise ClickHouse deletes what is older than 15 days.
+- Finish any DLQ replay and delete its Job or container.
+- Stop Connect before the upgrade; old and new Connect writing the same partitions can store rows twice
+  ([step 7](docs/upgrade-0.2.0.md#7-stop-connect)). The same holds for every later change of the delivery mode.
+- Helm: set `images.connect` and `images.goflow2` to the two Sanzu images; the stock images no longer render.
+- Helm: add the key `forensics-password` to the ClickHouse users Secret, and set `monitoring.clusterCIDRs`.
+- Helm: delete `connect.pipeline.inputBatchCount` and `inputBatchPeriod` from your values; keep `clickhouse.queryLogTTLDays` at 5 or more.
+- Helm: pass your values file. `helm upgrade --reuse-values` fails, because it leaves out the new defaults.
+- Helm: apply the new ClickHouseInstallation before `helm upgrade`
+  ([step 6](docs/upgrade-0.2.0.md#6-apply-the-new-clickhouseinstallation-before-helm-upgrade)).
+- Helm: choose `clickhouse.coldStorage.enabled` now; a later switch does not copy the files on the cold disk.
+- Docker: Compose 2.17 or later. Restart both ClickHouse containers after `make up`, then Connect.
+- Own ClickHouse users, profiles or log configuration: `sanzu_ingest` and `sanzu_metrics` need new grants, the profile must not forbid the
+  settings that Connect sends, and `system.query_log` and `system.part_log` must exist. Otherwise Connect does not start and names
+  what is missing ([conditions](docs/delivery.md#conditions)).
+- More than one shard: use the `migrate.sh` of 0.2.0, never the one of 0.1.1 with the new migration files.
+
+### Behaviour changes
+
+- **One way:** after `0213` never go back to a chart revision or Docker files without tiered storage: ClickHouse cannot load
+  `sanzu.flows_local` without the storage policy `sanzu_tiered`.
+- **One way:** `0214` keeps the 5-minute distinct-address sketches 30 days instead of 90; ClickHouse deletes the older ones.
+- Delivery is exactly-once by default. Connect's memory limit on Helm is 1 GiB in this mode (3 GiB at-least-once); on Docker 1 GB, up from 512 MB.
+- A partition waits instead of risking a duplicate, without a timeout. Kafka's retention is then your deadline (Known limitations).
+- A row older than the raw retention minus 2 days goes to the DLQ with the reason `expired`. The chart refuses a longer Kafka retention.
+- A row with a field that the table lacks is held until the migration is applied; before, it was stored without the value.
+- After you delete raw or rollup rows by hand, rebuild a rollup, restore a backup, lose a replica's data or change the number of shards, run
+  `clickhouse/raise_generation.sh` with Connect stopped ([runbook](docs/operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)).
+- goflow2 queues at most 1,500 packets per listener and counts what it drops (`goflow2.queueSize`); before, it grew until it was killed.
+- goflow2 waits for a Kafka broker to come back (`acks=all`, up to about 3 minutes) and takes up to 90 s to stop.
+- Dashboard answers can be 60 s old (query cache). Setting the `grafana` user's limits to 0 no longer lifts them.
+- All ClickHouse system logs expire: query logs after 15 days, the others after 7. The server logs at `information`. The old log
+  tables stay as `system.<name>_0` until you drop them.
+- Keeper's memory limit in the chart is 3 GiB, up from 1 GiB; more than 4 shards or very high INSERT rates need more
+  ([memory](deploy/helm/README.md#memory)).
+- `sanzu_error` of an undecodable record has another text: match on the stage `decode`. The `label` and `path` labels of
+  `sanzu_enrich_*` are different: aggregate by `processor`.
+- A Bloblang processor of your own goes into `flow_bloblang` and needs `connect.pipeline.mode: bloblang` (Docker `CONNECT_PIPELINE`).
+- `flows-raw` starts a new Kafka segment every 6 hours, so 48 h of retention means at most about 54 h.
 
 ### Added
 
-- **Native hot path** (`sanzu_flow`, [docs/enrichment.md](docs/enrichment.md#pipeline-forms)), the new default:
-  one Go processor in the Sanzu builds of Connect and Bento decodes, normalizes and enriches each record and writes
-  the row. Connect CPU per stored row: 67 CPU-µs against 464 for the Bloblang form (6.9x less), exactly-once at 8,000
-  flows/s on the Docker load-test stack, same host state (docs/benchmarks/connect-profile.md); mallocs per row 145
-  against 1,510. (The processor alone, in-process `BenchmarkPipeline` on the golden records: about 19 against 183 µs per
-  flow on 1 core.) Rows, `enrich_missing` flags, `sanzu_enrich_*` metrics and DLQ records are the same
-  byte for byte: a golden test for both forms, a differential test (fleet data, every field and enum, address
-  lengths, missing, zero and max values, broken and unusual data files) and a fuzz test check it in `make test`.
-  A record it does not model exactly (6 of the 2,044 golden records that fail decode, 5 with a bad address
-  length) is handed to the Bloblang form unchanged; `sanzu_flow_fallback_total{reason}` counts them.
-  `CONNECT_PIPELINE=bloblang` (Docker) or `connect.pipeline.mode: bloblang` (Helm) selects the Bloblang form,
-  for a Bloblang processor of your own in the hot path. A broken data file no longer costs 5-300 ms of CPU per
-  flow in the native form (the Bloblang form still tries to build the processor for every flow).
-  Under `CONNECT_PIPELINE=native` (`connect.pipeline.mode: native`) the `sanzu_enrich_*` series of the four
-  processors carry `label="flow_native"` and that resource's `path` instead of the Bloblang form's per-step
-  `label`/`path` values: aggregate them by `processor` (every shipped rule and dashboard does;
-  `tests/enrich_metric_labels.py` in `make test` keeps it so).
-- **Exactly-once delivery into raw** ([docs/delivery.md](docs/delivery.md)), the new default
-  (`connect.delivery: exactly-once`, Docker `SANZU_DELIVERY`). Connect cuts each partition into blocks with a
-  gapless sequence, looks up which (partition, offset) pairs ClickHouse already holds (projection `prov_bm`,
-  migration 0203, about 0.007 bytes per row) and inserts only the rest, one claim (rows of one day) per INSERT with a
-  deterministic `insert_deduplication_token`; an unknown outcome is retried identically, which also heals rollups
-  after a failed materialized-view push. Raw holds each record once across Connect kills, lost replies, replica
-  crashes, rebalances and replays while the row is in raw; rollups are exact except after an in-ClickHouse
-  materialized-view write failure (then short), or that combined with a same-position race (then short or over):
-  counted when the sink can see it, reported by the reconciliation, and fixed by a rebuild from raw after the
-  provenance audit shows raw is clean. Conditions and what is not
-  covered: docs/delivery.md. The fault evidence is in docs/benchmarks/insert-faults.md#exactly-once-mode; throughput
-  and CPU against at-least-once in docs/benchmarks/exactly-once.md: at 8,000 flows/s both modes keep up, exactly-once uses about 40 %
-  less Connect CPU and about twice the ClickHouse CPU per row (about +5 % in total); at a 50,000 flows/s target both stop at
-  about 18,000 rows/s (at-least-once limited by Connect CPU, exactly-once most likely by ClickHouse: its INSERT replica was
-  CPU-throttled in 98-100 % of periods in the later profile runs, docs/benchmarks/connect-profile.md). The single-block INSERT makes a 50,000-row INSERT about 28 % slower and halves its memory.
-  - A stop of Connect during an INSERT of unknown outcome no longer leaves the rollups short uncounted. A graceful stop keeps
-    the identical retry (`shutdown_timeout` 45 s; compose `stop_grace_period` and Helm `terminationGracePeriodSeconds` 60 s).
-    After a hard stop the next owner heals: for rows stored in a part younger than `identical_retry_timeout` that it did not
-    send, it recovers the original token from `system.query_log` (via `system.part_log`) and re-sends the identical INSERT
-    when it can prove the exact row set; otherwise it counts `sanzu_sink_rollups_unverified_total` and
-    `sanzu_sink_rollup_heals_total{result}` with a WARN. When the creating INSERT's rollup parts are all in `system.part_log`
-    (`rollup_tables` option of the sink) the pushes happened and the result is `mv_ok`, nothing counted. A heal read that fails 3 times
-    counts `no_log`; a block number used twice (a re-created table) counts `rowset_mismatch`. A merged part heals exactly too (migration 0205,
-    `enable_block_number_column`); only parts merged before 0205, or whose rows were deleted, are counted. A part (or merge or mutation source) with no creating event in
-    the logs is skipped only when Keeper's deduplication records prove it older than `identical_retry_timeout`, else counted (`no_log`); for about
-    12 minutes after a ClickHouse replica crash this can count with nothing short (lost log rows): the rollup reconciliation confirms. Needs `system.part_log` and `system.query_log` enabled and column grants for
-    `sanzu_ingest` (users.xml, chi.yaml); without them the heal counts (`no_log`) and never blocks ingestion. Connect refuses to
-    start if `deduplicate_blocks_in_dependent_materialized_views` is not 1 or the deduplication window in seconds is below twice
-    `identical_retry_timeout`.
-  - Every sink INSERT is parsed as one block (`input_format_parallel_parsing=0`, `max_insert_block_size=1048576`,
-    `max_insert_block_size_bytes=0`, set per query): on ClickHouse 26.8 an HTTP INSERT body over 10 MiB is parsed in chunks
-    with a per-chunk deduplication id, which would let two writers' same-token INSERTs with different rows both be stored.
-  - `connect/pipeline.yaml` is exactly-once; the 0.1.x pipeline is `connect/pipeline-at-least-once.yaml`. Both need the
-    Sanzu Connect image.
-  - New Helm values `connect.delivery`, `connect.blocks.{count,period,fetchMaxBytes}`,
-    `connect.sink.{maxRows,identicalRetryTimeout,visibilityTimeout,settle,maxInFlightRows,claimConcurrency}`;
-    `connect.pipeline.inputBatchCount` and `inputBatchPeriod` are removed and fail the render. Render checks: checkpoint
-    limit at least `maxRows` + `blocks.count`, enough `max_in_flight`, `retentionHours` + 24 h below the 15-day raw TTL.
-  - Migration 0203 raises `replicated_deduplication_window` to 100,000 on `flows_local` and the rollup tables and
-    re-creates `sanzu.flows` with sharding key `kafka_partition + kafka_offset`; migration 0204 adds
-    `sanzu.provenance_check` (duplicate pairs per hour, refreshable view every 15 minutes, kept 30 days); migration 0205
-    sets `enable_block_number_column = 1` on `flows_local` (`_block_number` persisted per row, +0.17 % compressed size) so the sink can
-    heal the rollups of a part an interrupted INSERT left short, even after the part was merged.
-  - Metrics `sanzu_sink_*` and `sanzu_block_*`; alerts SanzuSinkPartitionBlocked, SanzuSinkUnverified,
-    SanzuSinkConfigError, SanzuSinkForeignOffsets, SanzuProvenanceDuplicates, SanzuProvenanceCheckStale, each with a
-    runbook entry; `SanzuRollupMismatch` has a new triage (audit first).
-  - docs: [schema](docs/schema.md) (what exactly-once needs, deleting raw rows with `ALTER TABLE ... DELETE`),
-    [DLQ replay](docs/dlq-replay.md), [rollups](docs/rollups.md), Helm README.
-- **Tiered raw retention** (migration `0213`, [docs/benchmarks/tiered-retention.md](docs/benchmarks/tiered-retention.md)):
-  raw flows stay 3 days on the ClickHouse data disk, then move to a `cold` disk (storage policy
-  `sanzu_tiered`); deletion stays at 15 days. Docker and the Helm chart are wired; on Helm,
-  `clickhouse.coldStorage.enabled` (default `false`: a directory of the data volume) chooses a second
-  volume. On Helm: installed on kind (single node;
-  [results](docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt)): the upgrade from 0.1.1 lost no row in raw or
-  the rollups and a fresh install with the second volume worked; several nodes or shards, a real storage driver (`fsGroup`), Helm 3, `existingSecret`, switching `coldStorage` and moves by TTL over days were not tested.
-  On a Docker stack `make test-tiered-retention` passes on a fresh stack
-  ([results](docs/benchmarks/results/20261209T224047Z-T13-stack-tests.txt)) and so does the upgrade from a stack without `0213`/`0214`, with
-  identical raw and rollup totals and no unfinished mutation ([results](docs/benchmarks/results/20261209T224047Z-T13-upgrade.txt)). Deletion at
-  day 15, a full disk and speed were not tested.
-- **Query lanes** ([docs/benchmarks/query-lanes.md](docs/benchmarks/query-lanes.md)): a second ClickHouse
-  user `grafana_forensics` (profile `forensics`) and Grafana data source **ClickHouse (forensics)** with
-  their own time (600 s), memory (800 MB per query, 1.2 GB for all of them), thread (4) and concurrency (4) limits (Docker values), used by
-  Raw flow search. Dashboards run at a higher query priority. Helm:
-  `clickhouse.forensicsLimits` (default 600 s, 2 GB per query and 4 GB for all of them, 4 threads, 4 queries), `clickhouse.queryCache`
-  (512 MiB per replica) and the Secret key `forensics-password`; installed on kind (single node;
-  [results](docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt)): both data sources answered as their users; the limits and the
-  cache were not exercised there.
-- **Dashboard query cache**: queries of the `grafana` user are cached in ClickHouse for 60 s, so a
-  dashboard answer can be up to 60 s old. `make test-query-cache` checks that bound on a Docker stack
-  (largest observed age of a missed row 59.64 s in two consecutive passes; not run on Kubernetes).
+Delivery and accuracy
 
-- **Enrichers** ([docs/enrichers.md](docs/enrichers.md)): add columns from sources outside the flow,
-  through a Go SDK or a small HTTP protocol (`remote`), cached inside Connect. Three ship, all off by
-  default: `netbox_device`, `netbox_interface` (NetBox 4.x) and `customer` (a CSV file or URL of
-  customer prefixes). New columns (migrations `0300`-`0302`, additive) and `enrich_missing` flags
-  `<name>`, `<name>:unavailable`, `<name>:stale`. `sanzu-enrich` scaffolds, tests and previews an
-  enricher; `make enrichers-gen` writes every file derived from it, including its Compose variables and
-  a disabled Helm values block. `make test-enrichers-newcomer` checks that a new enricher passes
-  `make check` with no other file edited.
-- Helm values `enrichers.*`, `connect.goMemLimit`, `connect.extraCaSecrets`, `connect.enrichSnapshots`;
-  Docker `make up-enrichers` (with a NetBox test double); alerts in
-  `prometheus/rules/sanzu-enrichers.yaml`; `make test-enrichers-e2e`.
-- **Rollup reconciliation**: every 15 minutes each ClickHouse replica compares flows, bytes and
-  packets of `flows_local` with `flows_1m`, `flows_5m` and `flows_1h` per closed hour (the last 3
-  closed hours, one rotating older hour, every hour again 48-49 h after it ends so late data within
-  Kafka's 48 h is covered, and hours still differing within 6 days) and records the
-  result in `sanzu.rollup_reconcile` (migrations 0201 and 0202, refreshable view
-  `sanzu.rollup_reconcile_mv`, kept 30 days). Alerts `SanzuRollupMismatch` (the two newest checks
-  show the same non-zero difference) and `SanzuRollupReconcileStale` (no check for 1 h), from the
-  new `clickhouse-rollup-reconcile` scrape (Docker, and an endpoint on the Helm ClickHouse
-  PodMonitor); `sanzu_metrics` may read `sanzu.rollup_reconcile`. docs/rollups.md: how to rebuild
-  a rollup hour from raw without double counting. `make test-rollups` checks that a deliberate
-  double count is recorded as a mismatch; promtool tests cover both alerts.
-- **Provenance**: every raw flow records the `flows-raw` record it came from (`kafka_partition`,
-  `kafka_offset`; migration 0200, about 1.8 bytes per row on load-test data; rows stored before it
-  read as 65535 / 2^64-1). `clickhouse/audit/provenance.py` reports duplicate rows and missing
-  offsets for a time window, and Pipeline health has a collapsed *Provenance* row. What the audit
-  can and cannot see (nothing before Kafka, window edges, expired data): docs/schema.md.
-- `flows-dlq` records carry a `sanzu_source` header (`topic:partition:offset` of the original record).
-- **Insert fault injection** (`make test-insert-faults`, docs/benchmarks/insert-faults.md): kills
-  and pauses Connect, ClickHouse and Keeper during inserts, then compares the
-  acknowledged marker IDs with the stored IDs, and expected flows/bytes/packets with raw and each
-  rollup; also replays after a lost reply, with different batch boundaries and outside the dedup
-  window, checks that no offset is committed before ClickHouse acknowledges (`connect-kill-ch-down`,
-  shown to fail with an early-committing pipeline), and runs the provenance audit and the
-  reconciliation after each fault. Rollups are compared with raw per exporter and minute bucket.
-- `make test-provenance` (stack: provenance per row, the audit finds injected duplicates and gaps,
-  a row with an unknown column is held, not dead-lettered) and `make audit-provenance ARGS=...`
-  (the audit on the running Docker stack). `make test` also runs `tests/provenance.py --static`.
-- Grafana dashboard **Sanzu operations** (uid `sanzu-operations`). The top row shows whether the pipeline is
-  keeping up: age of the oldest unconsumed record, keep-up ratio, catch-up ETA, retention headroom, data
-  freshness, collector loss and firing alerts. Rows below cover Kafka lag per partition, the consumer group,
-  brokers and disks, Connect, ClickHouse and the collector.
-- Operations recording rules (`prometheus/rules/sanzu-ops-recording.yaml`, `sanzu-ops-retention.yaml`):
-  - Kafka lag in records and in time. Time is estimated from the offset history, with a lower and an upper
-    bound; the rules are generated by `prometheus/tools/gen_lag_ladder.py`.
-  - Keep-up ratio, catch-up estimate, retention headroom, partition skew and stalled partitions.
-  - Disk, freshness, collector-loss and Connect CPU series.
-- 23 operations alerts (`prometheus/rules/sanzu-ops-alerts.yaml`): consumer backlog and data-loss risk,
-  Kafka brokers, disks, ClickHouse inserts and replication, and end-to-end freshness. Each alert links to
-  its own section in [docs/operations-runbook.md](docs/operations-runbook.md), which also explains how to
-  read the lag estimate.
-- The retention alerts need Prometheus to keep at least 42 h of history for the default 48 h retention
-  (the smallest lag-ladder step above three quarters of the retention). `SanzuPrometheusHistoryTooShort`
-  fires while it keeps less (for example after a new Prometheus, or when retention size cuts the history),
-  or when Prometheus does not scrape its own metrics, so those alerts are never blind without notice.
-- New scrape jobs (`prometheus/scrape.d/ops.yaml`):
-  - `kafka-broker`: the JMX exporter on the Docker broker, with the same rules as the chart.
-  - `kafka-disk`, `keeper`, and `clickhouse-ops` (newest row time, parts per partition, bytes per table).
-  - A Helm PodMonitor for `clickhouse-ops`, rendered only while the operations rules or the operations
-    dashboard are enabled.
-  - Connect exports process and Go runtime metrics.
-- New Helm values `monitoring.prometheusRules.ops.enabled` and `grafana.dashboards.operations.enabled`
-  (default `true`). The operations retention rule follows `kafka.topics.flowsRaw.retentionHours`.
-- Kafka lag drill, `make lag-drill` (about an hour, not in the suite; it replaces this checkout's Docker
-  stack, `down -v` like `make down`). It slows and then stops Connect until Kafka deletes unread records,
-  restarts it, and checks the order and recovery of the lag alerts and the age estimate against real record
-  timestamps. Its assertions fail on altered recordings. Method and a recorded run are in
-  [docs/benchmarks/lag-drill.md](docs/benchmarks/lag-drill.md).
-- Tests:
-  - promtool unit tests for the new rules and alerts.
-  - `tests/ops_rules_mutation.sh`: breaks each alert in turn and requires a failing test for each
-    change: an alert that never fires or always fires, each threshold moved by 10 % or by a factor of 2,
-    and each hold time doubled or halved.
-  - `gen_lag_ladder.py --check` and a static check of the operations dashboard run in
-    `make test-monitoring-rules`; a live check of every panel runs in `make test-monitoring`.
-  - Helm render checks `tests/helm/assert_ops.py` and `assert_ops_scrape.py` (with values cases
-    `ops-disabled`, `ops-retention`, `ops-rules-only`, `ops-dashboard-only`) run in `make test-helm`.
-- **Sampling error on dashboards** ([docs/rollups.md](docs/rollups.md#sampling-error)): Top talkers
-  tables show `±% bytes (95%)` and `±% packets (95%)` next to every scaled value; Traffic overview has
-  error stats next to Total traffic and Total packets, a "Sampling error by exporter" table and a
-  "Sampling error per bucket" time series. Model: random packet sampling. The packets interval is
-  exact in expectation for any mix of sampling rates; the bytes interval is an upper bound using the
-  largest packet size (hidden dashboard variable `max_packet_bytes`, default 1522; set 9216 for jumbo
-  frames). Cells with fewer than 50 sampled packets show `too few samples`. Cells whose rows have
-  no known rate show `unknown rate` (not `unsampled`, which needs rate 1), and the ±% of a cell that
-  also holds rate-0 rows carries `(excl. unknown rate)`. Deterministic 1-in-N sampling is covered
-  when the traffic is not periodic at the sampler's period (simulated coverage 0.944-0.992). Not covered: traffic phase-locked to the
-  sampler, rate-0 rows, flow sampling, exporter or UDP loss, top-N selection bias. The bytes bar is
-  about 1.3 times the exact width on a typical mix and about 2.7 times on small-packet traffic.
-  A seeded Monte Carlo with known truth (`tests/sampling_error.py --static`, in `make test`) measures
-  packets coverage 0.940-0.957 and bytes coverage 0.941-1.000 over 25 scenarios;
-  `make test-sampling-error` checks the panel SQL against the formula on `flows` and every rollup.
-- **Realistic-cardinality load generator** ([loadtest/README.md](loadtest/README.md#realistic-cardinality-zipf-mode)):
-  `LOADTEST_CARDINALITY=zipf` draws src/dst addresses, ports and (src_as, dst_as) pairs per flow from
-  Zipf-like rank laws with configurable distinct counts and skews (`LOADTEST_SRC_ADDRS`,
-  `LOADTEST_AS_PAIRS`, ...), through the same loader → Kafka → Connect → ClickHouse path.
-  Populations are fixed by the seed; `loadtest/cardinality_check.py` (run by the report) compares
-  `uniqExact` per field with the expected distinct count for the stored rows (±3 %). Pool mode
-  (the default) is byte-identical to before. `tests/loadtest_gen.py` (in `make test`) checks the
-  sampler against its exact pmf, the value mappings, seed determinism, and that the loader's Bloblang
-  draws equal the Python reference.
-- **Distinct addresses beyond 15 days** ([docs/rollups.md](docs/rollups.md#distinct-addresses-beyond-15-days-sketch-tables),
-  [docs/benchmarks/distinct-sketch.md](docs/benchmarks/distinct-sketch.md)): `flows_distinct_5m` (30 days, see `0214` under Changed)
-  and `flows_distinct_1h` (365 days, migration `0211`) keep `uniqCombined64(14)` states of the source and
-  destination addresses per bucket, exporter, interface pair and boundary pair. Traffic overview shows
-  "Distinct source addresses", "Distinct destination addresses" and a per-bucket series, each labelled
-  `estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)` (measured against `uniqExact` over 40 seeds and the shared zipf dataset, which gives the 2.9 % max; cardinalities
-  1,000 to 1,000,000; exact below about 1,000 addresses per row). The margin is thin (worst RMSE
-  0.963 %; the measurement is deterministic, but other or more seeds could land above 1.0 % and pick precision 17). Limits: new rows only, no backfill; with sampling the value is
-  a lower bound of the hosts; a row costs up to 2 x 12.3 KB; the two views add about 48 ms CPU (+16 %,
-  spread +-30 %, loaded host) per 50,000 inserted rows; not covered by the reconciliation; Connect rows/s
-  with the views is not measured here. `make test-distinct-sketch`.
-- **Raw flows searched by address** ([docs/rollups.md](docs/rollups.md#searching-raw-flows-by-address),
-  [docs/benchmarks/addr-lookup.md](docs/benchmarks/addr-lookup.md)): bloom_filter skip indexes
-  `src_addr_bf` and `dst_addr_bf` on `flows_local` (`bloom_filter(0.01)`, granularity 4, migration `0212`;
-  1.39 B/row for the pair = 3.7 % of `flows_local`; INSERT CPU +0.8 % per 50,000 rows). On 102M rows over
-  15 days an exact rare address used 363 ms of CPU instead of 10,816 ms; the Raw flows dashboard now adds
-  an exact-address conjunct, results unchanged. **Equality only:** CIDR searches (x1.04) and busy hosts
-  (x0.97) are not helped and still scan the time range. The migration's `MATERIALIZE INDEX` runs as a
-  background mutation on every replica and is not waited for (watch `system.mutations`); until it
-  finishes, existing parts answer as before, only slower. Wall-clock p50/p95 under concurrency was not
-  measured.
-- **Rollup ratio and bytes per flow measured** ([docs/rollups.md](docs/rollups.md#sizing-rows-and-disk-per-flow),
-  [docs/benchmarks/rollup-ratio.md](docs/benchmarks/rollup-ratio.md),
-  [docs/benchmarks/storage.md](docs/benchmarks/storage.md); scripts `loadtest/study/dataset.sh`,
-  `rollup_ratio.py`, `bytes_per_flow.py`). On 3,000,000 zipf flows the rollups hold 0.93 to 0.97 rows per
-  raw row (0.998 at 60,000 flows per bucket); a raw flow costs 38.6 bytes and a rollup row 16.0 / 14.5 /
-  13.8 bytes (1m / 5m / 1h), so the three rollups together cost 43.3 bytes per raw flow. Worked sizing per
-  replica: 0.59 TB at 1,000 flows/s, 5.7 TB at 10,000, 27.8 TB at 50,000 (the larger rates include fitted
-  extrapolations). **These are upper bounds for the independent-dimension zipf generator, not forecasts:**
-  a synthetic correlated model gives 0.38 to 0.77 rows per raw row at 3,000,000 flows. Measure your own
-  ratio before sizing. **Per-column codecs are not adopted (no migration 0210):** four candidates save
-  15.1 to 27.0 % of `flows_local` but raise the dashboard query CPU by 10 to 36 % (limit 5 %) and INSERT
-  CPU by 3 to 16 % (limit 10 %); the IPv6-only `ZSTD(3)` saves 11.5 %. The sketch tables cost 10.4 to 12.2
-  bytes per raw flow covered where measured (300,000 to 3,000,000 flows per bucket); extrapolated per
-  replica, up to 9.6 GB/day for `flows_distinct_1h` and up to 45 GB/day for `flows_distinct_5m` at 50,000
-  flows/s (upper bounds, not forecasts).
-- **Prefix talkers rollup: evaluated, not kept** ([docs/benchmarks/prefix-talkers.md](docs/benchmarks/prefix-talkers.md)):
-  a 1-hour rollup by /24 (/48) prefix pair would be about 21 % of `flows_local`'s bytes per day at 50,000
-  flows/s (extrapolated; threshold 5 %). No table or panel was added.
-- **Docs site: "Coming from Apache Druid"** (`pubhtml/druid/`): a comparison with Druid and Imply,
-  a step-by-step move of a Druid NetFlow setup, and what you lose or is still missing, from the
-  signed-off study in `docs/research/druid-v2/`, refreshed for the work merged since 0.1.1.
+- **Exactly-once delivery into raw flows** ([docs/delivery.md](docs/delivery.md)). Connect numbers its INSERTs per Kafka partition, day and
+  shard, looks up which records ClickHouse already holds, and sends only the rest. Raw holds each record once across Connect crashes,
+  lost replies, rebalances and replays. `connect.delivery: at-least-once` (Docker `SANZU_DELIVERY`) keeps the 0.1.x behaviour.
+- **Provenance:** every raw flow records the Kafka partition and offset it came from. `clickhouse/audit/provenance.py` reports duplicate and
+  missing records; ClickHouse checks for duplicates every 15 minutes, within a shard and across shards.
+- **Rollup reconciliation:** every 15 minutes each replica compares the rollups and the distinct-address sketches with raw flows
+  ([docs/rollups.md](docs/rollups.md)). `clickhouse/verify_rollups.sh` checks a range by hand.
+- Scripts for recovery: `raise_generation.sh`, `replay_offsets.sh` (read deleted hours from Kafka again) and `rebuild_tables.sh` (the tables of
+  a replaced server), all in `clickhouse/` ([runbook](docs/operations-runbook.md)).
+- `flows-dlq` records carry the header `sanzu_source` (topic, partition and offset of the original record).
 
-- **Grafana exposure on Kubernetes**: `grafana.service.nodePort` pins the node port (NodePort / LoadBalancer only,
-  30000-32767, refused with ClusterIP) and `grafana.ingress` renders an optional `networking.k8s.io/v1` Ingress
-  (Traefik-compatible, TLS block with `tls.secretName`; `GF_SERVER_ROOT_URL` derived from the host unless set).
-  Production guidance in deploy/helm/README.md "Grafana access" (SSO or an auth proxy in front, no admin login over
-  plain HTTP on an untrusted network).
-- **Production values and checklist**: `deploy/helm/examples/production-values.yaml` (10,000 flows/s, exactly-once,
-  2 shards x 2 replicas, monitoring, backups, Grafana Ingress with TLS; 50,000 flows/s as commented, extrapolated
-  overrides), every size cited to a measurement; Kafka storage from ~110 bytes per `flows-raw` record measured on the
-  k3s lab. deploy/helm/README.md "Production checklist"; `tests/helm/assert_production.py` checks the render.
-- **Connect restarts are diagnosable**: every exit Sanzu causes logs one `sanzu_exit: reason=... code=N` ERROR line and
-  writes it to `/dev/termination-log`, including the engine returning without a stop signal (an input that closed,
-  which stock Connect logs only at INFO); the Helm Connect container has `terminationMessagePolicy:
-  FallbackToLogsOnError` and a startupProbe (5 min) before liveness. New alert `SanzuConnectRestartLoop`
-  (`changes(process_start_time_seconds{job="connect"}[15m]) > 2`, no kube-state-metrics needed) and a runbook section
-  with every exit code. The fault harness reports Connect exits it did not cause. The restart loop of one earlier
-  fault run was not reproduced (two warm runs of its four faults, a consumer-group delete, a Kafka broker restart:
-  every Connect exit was one the harness caused); its cause is unknown
-  ([insert-faults.md](docs/benchmarks/insert-faults.md)).
-- **Backups proven on Kubernetes**: the backup CronJob ran against an in-cluster S3 store (SeaweedFS 4.57, lab manifest
-  `deploy/helm/examples/lab/seaweedfs-s3.yaml`) on a 2 shard x 2 replica k3s cluster, and the backup was restored into a
-  scratch database (own Keeper path, `allow_different_table_def=1`): restored `flows_5m` / `flows_1h` equal the source
-  rollups and the raw count on every replica ([docs/benchmarks/k8s-backup.md](docs/benchmarks/k8s-backup.md)).
-  deploy/helm/README.md "Backups" has the S3 setup, an on-demand backup and the tested verification recipe; the
-  TRUNCATE + RESTORE procedure for live tables is documented but was not run on live tables.
-- **Monitoring proven on Kubernetes**: kube-prometheus-stack 96.2.1 on a 3-node k3s cluster selects the chart's monitors
-  and rules (`monitoring.labels: {release: kube-prometheus-stack}`); every Sanzu scrape job UP, every rule group
-  healthy, both Prometheus dashboards populated, `SanzuSinkConfigError` and `SanzuKafkaLagTimeHigh` fired and resolved
-  in controlled tests ([docs/benchmarks/k8s-monitoring.md](docs/benchmarks/k8s-monitoring.md)); install steps in
-  deploy/helm/README.md "Monitoring hooks".
-- **Collector producer that rides out a Kafka broker restart** ([goflow2/README.md, Producer](goflow2/README.md#producer),
-  [docs/benchmarks/goflow2-producer.md](docs/benchmarks/goflow2-producer.md)): the chart and the Docker stack run a Sanzu build of
-  goflow2 v2.2.7 (`images.goflow2`, default `ghcr.io/metajar/sanzu-goflow2`, `make goflow2-image`) with a patch that adds producer
-  flags and moves to IBM/sarama v1.62.0. Defaults (`goflow2.producer.*`): acks=all, idempotent producer with one in-flight produce
-  per broker, produce and metadata retries of 600 x 100 ms (against a refusing broker a flow was given up only after about
-  3 minutes: sarama runs several ~61 s metadata refreshes in a row; measured with a mock broker), metadata refresh 1 m, a
-  100,000-flow buffer. A flow the producer still gives up on is counted in `goflow2_kafka_dropped_flows_total` (new alert
-  `SanzuCollectorKafkaDrops`, critical), at shutdown too: on SIGTERM goflow2 delivers what it can for at most
-  `goflow2.producer.closeTimeout` (`-transport.kafka.closetimeout`, 60 s, started when shutdown begins), then counts every flow not
-  delivered and logs it (`kafka producer closed`, `flows_not_delivered`, ERROR when above 0); the goflow2 pod's
-  `terminationGracePeriodSeconds` is 90 (`goflow2.terminationGracePeriodSeconds`; the chart refuses a closeTimeout that is not below
-  it) and the Docker collector's `stop_grace_period` 90s. Flows are lost uncounted only when the process dies before that (OOM
-  kill, node loss, SIGKILL); the counter can over-count a flow that was stored but reported failed.
-  Stock goflow2 (acks=1, 3 retries in about 0.3 s, failures only logged) lost 24 and 72 flows in 2 of 4 broker-delete / drain runs on
-  the k3s lab; the Sanzu build, in 3 broker kills and 1 node drain on the same lab, gave goflow2's count = Kafka's offsets exactly,
-  0 missing and 0 duplicated rows, drop counter 0, and two SIGTERMs under traffic lost nothing. Measured at a low rate (about 40-70
-  flows/s): the throughput limit of one in-flight produce per broker is not measured; a shutdown during a broker outage is tested with
-  a mock broker and the built binary only (all 42,000 flows counted, exit at a 5 s test deadline). A mock-broker
-  test in the image build (30 runs per failure mode: broker restart, lost reply) checks 0 missing and consistent sequence numbers.
-- **Chaos tests on Kubernetes** (`tests/k8s/chaos.sh`, [docs/benchmarks/k8s-chaos.md](docs/benchmarks/k8s-chaos.md)): node drain, Kafka
-  broker delete and Keeper leader delete against a live release, each audited end to end (goflow2 count = Kafka offsets, raw rows =
-  offsets per partition with none missing or twice, replicas and shards agree, rollups = raw per replica, provenance audit, DLQ,
-  waiting claims, Connect restarts, replication, integrity alerts). On the 3-node k3s lab every record that reached Kafka was stored
-  exactly once in every run; a Keeper leader loss recovered in 10 s. `tests/k8s/restore-drill.sh`
-  ([docs/benchmarks/k8s-restore-drill.md](docs/benchmarks/k8s-restore-drill.md)) scripts the documented rollup restore (backup,
-  TRUNCATE + RESTORE of `flows_5m_local` / `flows_1h_local` with Connect at 0, audit); only its read-only dry run has been run.
-- **ClickHouse and Keeper anti-affinity choices**: `clickhouse.antiAffinity` / `keeper.antiAffinity` (`preferred`, the default, or
-  `required`) with `topologyKey`; `production-values.yaml` uses `required` for both. deploy/helm/README.md "Production checklist" now
-  covers draining a node: with node-pinned volumes and the operator's PodDisruptionBudget (maxUnavailable 1) a drain of a node that
-  holds two ClickHouse pods cannot finish (seen on the lab).
-- **Collector placement** (deploy/helm/README.md "Collector placement",
-  [docs/benchmarks/k8s-collector-placement.md](docs/benchmarks/k8s-collector-placement.md)): `goflow2.kind: DaemonSet` (or `Deployment`,
-  the default) from one shared pod template, with `goflow2.nodeSelector`, `tolerations` and `affinity`; the Service stays
-  `externalTrafficPolicy: Local` so `sampler_address` is the exporter's own. On the k3s lab, deleting one DaemonSet pod lost 2 s of
-  the exporter that sends to that node and nothing of the others. Exporters belong on a VIP that only nodes with a local collector
-  announce (MetalLB documented, not tested): with k3s ServiceLB a node without a goflow2 pod delivers through the svclb pod with that
-  pod's IP as the exporter address, and a flow already open to a node whose pod went away is lost until the pod returns.
-  `hostPort` / `hostNetwork` collectors are not offered: Pod Security `baseline` forbids them and the chart's namespace is
-  `restricted` (on the lab such a DaemonSet created no pods). The README has a MetalLB-beside-ServiceLB recipe (load-balancer class,
-  not tested with MetalLB); on k3s v1.37.3 ServiceLB was measured to ignore a Service that carries a `loadBalancerClass`.
-- **Misattributed or unknown exporters are detected**: new series `sanzu_exporter_unknown_flows{exporter, cluster_address}` in the
-  `clickhouse-exporters` scrape (flows in the last 15 minutes from addresses not in `exporters.csv`; `cluster_address="1"` when the address
-  is inside Helm `monitoring.clusterCIDRs`), alerts `SanzuUnknownExporter` (warning) and `SanzuExporterClusterAddress` (critical: NAT in front
-  of goflow2, per-exporter data attributed to a pod address). On the k3s lab traffic sent through the ServiceLB path made
-  `SanzuExporterClusterAddress` pend at the first scrape and fire about four minutes later. `sanzu_metrics` gains SELECT on
-  `flows_1m(_local).flow_count`. The Docker demo's generators (dynamic addresses) fire `SanzuUnknownExporter`.
-  The shipped sample `exporters.csv` holds no lab addresses: the k3s lab keeps its generator host in its own enrichment data
-  (`connect.dataVolume`). Its fixture row `192.168.1.1` (`edge-1`, sampling rate 1000), older than this release, is a common
-  LAN address: it is sample data only (`connect.sampleData`, the Docker demo), and a real device at that address would be
-  labelled `edge-1` and kept out of `SanzuUnknownExporter` by it. Use your own `exporters.csv` for real traffic.
-- **Install notes warn when `monitoring.clusterCIDRs` is empty** with ServiceMonitors on: `SanzuExporterClusterAddress` cannot
-  fire then. The production example and checklist set it (REPLACE placeholder), name both Sanzu-built images
-  (`images.connect`, `images.goflow2`, REPLACE_ME placeholders) and route the collector alerts.
-- **Every ClickHouse system log expires, and the server logs at information on Kubernetes too**: TTLs on all 23 system logs
-  ClickHouse 26.8 enables (text_log, metric_log, asynchronous_metric_log, part_log, trace_log, processors_profile_log, error_log,
-  ...; before, most had none and grew forever): the query-text logs after `clickhouse.queryLogTTLDays` (15, as before), every other
-  one after the new `clickhouse.systemLogTTLDays` (7); Docker the same (config.d/sanzu.xml). New `clickhouse.logger` (level
-  `information`, 5 files of 100M) replaces the Altinity operator's `debug` with 10 x 1000M files, and `system.text_log` logs at
-  the same level (ClickHouse's own default for it is `trace`). On the k3s lab at `debug`, text_log took about 5,700 lines/s and
-  1 GiB per replica. Checked by `tests/helm/assert_clickhouse.py` (render), `tests/security_docker.sh` (every system `*_log`
-  table on both replicas, text_log free of debug lines) and `tests/helm_kind.sh`.
-### Changed
+Pipeline and collector
 
-- **The `sanzu_error` of an undecodable record** (DLQ stage `decode`) is now the official protobuf runtime's
-  text, the same for every such record: `unmarshalling protobuf message: 'sanzu.FlowEnvelope': proto: cannot
-  parse invalid wire-format data`, in Connect and Bento. It was the text of Connect's `hyperpb` decoder, which named
-  an offset and varied with the records decoded before (Bento's read `failed to unmarshal protobuf message ...`).
-  Match on the stage, not the text. Valid records in encodings goflow2 does not write still decode, now
-  including those with unknown fields numbered 2^22 or more (see Fixed).
-- The flow pipeline moved from `connect/pipeline.yaml` into the resources `flow_native` and `flow_bloblang` of
-  `connect/processors/flow.yaml`; a Bloblang processor of your own goes into `flow_bloblang` (and needs
-  `CONNECT_PIPELINE=bloblang`) or, for both forms, into an enricher. Both delivery modes now run the same
-  `pipeline:` steps: at-least-once also serializes each row in the pipeline (`compact`), as exactly-once did;
-  stored rows are unchanged.
-- **Upgrade to exactly-once: scale Connect to 0 first**, and again before any later upgrade that changes the Connect
-  image, the pipeline or the schema, and before a mode change in either direction (`kubectl scale deploy/<release>-connect --replicas=0`,
-  then `helm upgrade`; Docker `make up` recreates its one Connect). Old and new pods writing the same partitions can
-  store rows twice, so there is no rolling mode switch. Rollback: `connect.delivery: at-least-once`, also with Connect
-  scaled to 0. Exactly-once runs in a 1 GiB Connect memory limit (at-least-once keeps 3 GiB); the in-flight row
-  budget is derived from the limit. `checkpoint_limit` defaults to 20,000.
-- `sanzu_ingest` may read the cluster for the lookups (`REMOTE`, `system.clusters`, `system.replication_queue`,
-  `system.zookeeper`); the Distributed `flows` table's sharding key changes (migration 0203).
-- **Upgrade, tiered raw retention (`0213`):** every replica needs `config.d/storage.xml` and its own
-  storage at `/var/lib/clickhouse-cold` **before** the migration runs (Docker: `make up` does both).
-  **One way:** afterwards the table cannot return to the `default` storage policy, and every replica (and
-  the target of a restore) needs the policy and the cold disk. Parts stored before the upgrade stay on the
-  data disk until they expire.
-- **Upgrade, 5-minute distinct-address sketches (`0214`):** `flows_distinct_5m` is kept 30 days instead of
-  90. **After the migration, ClickHouse's TTL merges delete the 5-minute sketches older than 30 days
-  (in the background, not inside the migration); they cannot be rebuilt.** The migration only
-  recalculates delete times (`materialize_ttl_recalculate_only = 1`): on ClickHouse 26.8.55.16 dropping
-  the parts inside the mutation left every later mutation of the table unfinished (observed). The
-  hourly sketches (365 days) are unchanged. The distinct-address panels read the 5-minute table only for
-  ranges that start within the last 30 days, and count every whole bucket that overlaps the range.
-- **Upgrade, query lanes:** new ClickHouse user `grafana_forensics` and Grafana environment variables
-  `SANZU_CLICKHOUSE_FORENSICS_USER` / `SANZU_CLICKHOUSE_FORENSICS_PASSWORD`, needed by the new data source
-  `clickhouse-forensics` (Docker sets all of them; restart ClickHouse and Grafana, as `make up` does when
-  the files changed). The `grafana` user's time and memory limits can no longer be lifted by setting
-  them to 0.
-- **Upgrade, Helm** (commands: [deploy/helm/README.md](deploy/helm/README.md#upgrading-an-existing-release);
-  run from 0.1.1 on kind, [results](docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt)). In this order:
-  - Add the key `forensics-password` to the ClickHouse users Secret **first** (with
-    `clickhouse.auth.existingSecret`, to your own Secret).
-  - Set `images.connect` to your copy of the Sanzu Connect image: 0.1.1 ran the stock image, which this
-    chart refuses.
-  - If you keep a modified copy of the ClickHouse users file (Docker `users.d/sanzu-users.xml`) or override the chart's
-    `sanzu_metrics` grants, add SELECT on `flow_count` of `sanzu.flows_1m` and `sanzu.flows_1m_local`, or the
-    `clickhouse-exporters` scrape fails. On Kubernetes set `monitoring.clusterCIDRs` to the
-    cluster's pod and service ranges.
-  - Set `images.goflow2` to your copy of the Sanzu goflow2 image (or pull `ghcr.io/metajar/sanzu-goflow2`): the
-    chart passes producer flags the stock `netsampler/goflow2` image does not have, and refuses it.
-  - System log TTLs (Helm and Docker): a system log table whose definition changes is not altered in place. At its next
-    flush after the restart ClickHouse renames the existing table to `<name>_0` (`_1`, ... if that exists) and creates a new
-    one with the TTL; the renamed tables keep their rows, with no TTL, until you drop them. After the upgrade, on every
-    replica: `SELECT name, formatReadableSize(total_bytes) FROM system.tables WHERE database = 'system' AND match(name,
-    '_log_[0-9]+$')`, then `DROP TABLE system.<name>_0 SYNC` for each once you no longer need its history. Measured on
-    Docker (26.8.55.16, upgrade from the previous config): 19 tables renamed `_0` with their rows, the new ones with the TTL.
-    `part_log` is among them: for about 12 minutes after the restart, a rollup heal of a part written before it finds no
-    log entry and counts it (`no_log`, `SanzuSinkUnverified`) even when the rollups are right; nothing is lost or blocked.
-  - Apply the new ClickHouseInstallation **before** `helm upgrade` and wait until every replica has the
-    `sanzu_tiered` policy: the migrations run in a `pre-upgrade` hook against the deployed ClickHouse, and
-    `0213` needs the policy there.
-  - Stop Connect while migration `0303` runs, run `helm upgrade`, then restore Connect's replicas. Kafka
-    keeps the flows meanwhile (48 h by default).
-  - Choose `clickhouse.coldStorage.enabled` **before parts reach the cold disk** (3 days after the
-    upgrade; rows older than that go there at once): switching later mounts an empty directory over the
-    old one and does not copy the files.
-  - `helm upgrade --reuse-values` fails to render, because it leaves out the new defaults; pass your
-    values file (or `--reset-then-reuse-values`).
-  - Once `0213` has run, never `helm rollback` to a chart revision without tiered raw storage:
-    ClickHouse cannot load `sanzu.flows_local` without the `sanzu_tiered` storage policy.
-- goflow2: the collector's per-listener decode queue is bounded (`queue_size=1500`, Helm value
-  `goflow2.queueSize` with the same default) instead of goflow2 v2.2.7's 1,000,000 queued
-  packets x ~9 kB, which OOM-killed the 256M container under a decode-heavy UDP flood (measured:
-  kernel oom-kill at 253 MB anon). The excess is now dropped and counted in
-  `goflow2_flow_dropped_packets_total` (alert `SanzuCollectorReceiveDrops`). Measured: peak
-  137 MB = 51 % of the limit with both listeners flooded, no queue drops at 23,600 and 49,200
-  valid flows/s; the queue is per `-listen` URL, so `count` sockets share one bound. Sizing and
-  how to change it: goflow2/README.md, "Queue bound". `make test-udp-loss` now also proves the
-  bound: a 30 s, 40 kpps decode-heavy flood that OOM-kills an unbounded goflow2 leaves goflow2
-  running with the drops counted and the alert expression > 0 in Prometheus.
-- **ClickHouse insert settings pinned** in the `sanzu_ingest` profile (Docker users.d and the Helm
-  ClickHouseInstallation) instead of inherited from server defaults that ClickHouse 26.2 changed:
-  `async_insert=0`, `wait_for_async_insert=1`, `deduplicate_insert=enable` (plus the older
-  `insert_deduplicate=1`, `async_insert_deduplicate=1`),
-  `deduplicate_blocks_in_dependent_materialized_views=1`, `distributed_foreground_insert=1`,
-  `input_format_skip_unknown_fields=0`. Checked with `getSetting()` as `sanzu_ingest` by
-  `tests/smoke_clickhouse.sh` and in the Helm render tests.
-- A row with a field the table has no column for (Connect newer than the schema) is now held and
-  retried until the migration is applied, instead of being stored without the value
-  (`input_format_skip_unknown_fields=0` above; the pipeline and DLQ replay treat ClickHouse
-  `Code: 117 ... Unknown field` as transient). Lag rises meanwhile; `flows-raw` retention (48 h)
-  is the deadline. A column added to `flows` but not `flows_local` is still a data error and
-  dead-letters, so migrations add to `flows_local` first. See docs/schema.md "Upgrading".
-- Upgrade, Docker: `make up` does **not** restart running ClickHouse containers, and they keep the old
-  `config.d/sanzu.xml` (a single-file bind mount keeps the file it started with when `git pull` / `git checkout` replaces
-  it). After `make up`, restart both replicas, then Connect (`--env-file .env` as `make` uses it):
-  `docker compose --env-file .env -f deploy/docker/compose.yaml restart clickhouse-01 clickhouse-02`, then
-  `docker compose --env-file .env -f deploy/docker/compose.yaml restart connect` so it loads the new pipeline (rows stored
-  before then have no provenance). Without the ClickHouse restart the system logs keep no TTL and text_log keeps logging
-  at debug/trace, with nothing to say so. The restart renames the old system log tables `system.<name>_0` (see the Helm
-  note above for listing and dropping them).
-- With `async_insert=1` (the 26.x default) concurrent INSERTs into the Distributed table were flushed
-  as one block with one hash, so a retried batch was stored again; with `async_insert=0` an identical
-  resent block within the dedup window (10,000 blocks / 1 h, one shard) is dropped. A redelivery in
-  different batches is not deduplicated by ClickHouse either way: the at-least-once pipeline still
-  duplicates then; exactly-once mode looks the rows up first and does not.
-- `make smoke` also checks the effective insert settings of `sanzu_ingest` on both replicas, and
-  `tests/smoke_clickhouse.sh` removes its marker from raw and all three rollups.
-- `make check` now also runs `test-enrichment-degraded` (its help said "every" stack-free check).
-- Docker: the pinned, checksum-verified JMX exporter jar is downloaded once into `deploy/docker/.cache/jmx/`
-  (`JMX_AGENT_URL` overrides the source). Without a verified jar, the Kafka broker starts without the agent
-  and the `kafka-broker` target is down. With the agent, the broker uses about 50 MiB more memory.
-- Redpanda Connect is now the Sanzu build (`sanzu-connect`, same upstream 4.121.0 plus the enrichers),
-  in Docker and in the chart (`images.connect`, default `ghcr.io/metajar/sanzu-connect:<appVersion>`).
-  **On upgrade:** if you override `images.connect` with the stock image the render now fails; publish
-  or mirror the Sanzu image first.
-- **Enricher outputs as rollup keys** ([docs/rollups.md](docs/rollups.md#enricher-keys),
-  [docs/benchmarks/enricher-rollups.md](docs/benchmarks/enricher-rollups.md)): `flows_1m`, `flows_5m` and
-  `flows_1h` gain seven key columns (migration `0303`, generated by `sanzu-enrich gen` from the `rollup`
-  option of an `Out` field): `exporter_nb_site`, `exporter_nb_role`, `exporter_nb_tenant`,
-  `in_if_nb_type`, `out_if_nb_type`, `src_customer_id`, `dst_customer_id`. Names, descriptions and tags
-  stay raw-only. Each adds +0.00 % rollup rows on the 3,000,000-flow bench dataset (a property of its
-  NetBox and customer data; customers sharing a prefix multiply rows). The migration was applied under
-  insert (1,500 flows/s, 2,250,000 produced = stored; raw and all three rollups equal per hour).
-  **Rows around the change may carry the empty value** for the new keys (before the migration and in the
-  swap minute), and so may flows enriched while NetBox is unavailable; totals stay exact, no backfill. INSERT
-  CPU for 50,000 rows: 2.64 s before, 2.78 s after (5 reps in sequence on a loaded host, inside the
-  spread; no cost claimed or ruled out). The rebuild block in docs/rollups.md selects them, and `tests/rollups.sh` fails if its columns differ from a rollup's.
-  **On upgrade: stop Connect while the migrations run** (Docker: `stop connect`, `run --rm
-  clickhouse-migrate`, `start connect`; Helm: scale the Connect Deployment to 0 before `helm upgrade`, back
-  after; [steps](docs/enrichers.md#outputs-as-rollup-keys)). Kafka holds the flows meanwhile. Each view's
-  `MODIFY QUERY` is followed by renaming it away and back: on ClickHouse 26.8 any `ALTER` on a materialized
-  view changes the deduplication identity of its pushes (UUID instead of name) until the next restart, so
-  without the rename an identical re-sent INSERT was deduplicated in raw but counted twice in all three
-  rollups after one replica restarted ([root cause and repro](docs/benchmarks/enricher-rollups.md#mv-dedup-after-alter)).
-  `make test` refuses a migration that ALTERs an insert view without that rename
-  (`tests/migrations_mv_alter.sh`); `FAULTS=retry-block-restart` in `tests/insert_faults.py` re-sends one
-  token across the migration and a one-replica restart, through both replicas.
+- **Native pipeline**, the new default: one Go processor decodes, normalizes and enriches each record. 67 against 464 CPU-µs per stored
+  row ([measurement](docs/benchmarks/connect-profile.md)), same rows. Records it cannot model take the Bloblang form.
+- **Enrichers** ([docs/enrichers.md](docs/enrichers.md)): columns from NetBox 4.x (`netbox_device`, `netbox_interface`), from a customer prefix list
+  (`customer`), or from your own source. All off by default. Seven of the columns are also keys of the rollups.
+- **goflow2 rides out a Kafka broker restart** ([goflow2/README.md](goflow2/README.md#producer)) and counts every flow it gives up on.
+- The goflow2 collector can run as a DaemonSet (`goflow2.kind`); MetalLB in layer 2 mode is tested
+  ([placement](docs/benchmarks/k8s-collector-placement.md)).
+- Every exit of Connect that Sanzu causes logs one line `sanzu_exit: reason=... code=N`.
+
+Storage and queries
+
+- **Tiered raw storage** ([measurement](docs/benchmarks/tiered-retention.md)): raw flows move to a `cold` disk after 3 days and are deleted after 15.
+- **Query lanes:** Raw flow search uses its own ClickHouse user and data source with its own limits (`clickhouse.forensicsLimits`), so it cannot
+  starve the dashboards.
+- **Search by address:** skip indexes make an exact address about 30 times cheaper in CPU ([measurement](docs/benchmarks/addr-lookup.md)).
+  CIDR searches and busy hosts are not helped.
+- **Distinct addresses beyond 15 days:** estimates per 5 minutes (30 days) and per hour (365 days), error at most about 3 %
+  ([docs/rollups.md](docs/rollups.md#distinct-addresses-beyond-15-days-sketch-tables)).
+
+Dashboards and alerts
+
+- **Dashboard "Sanzu operations"** and 23 operations alerts for Kafka lag in records and time, data-loss risk, brokers, disks, ClickHouse and
+  freshness, each with a section in the [runbook](docs/operations-runbook.md). Prometheus needs at least 42 h of history for them.
+- Alerts for delivery: `SanzuSinkPartitionBlocked`, `SanzuSinkUnverified`, `SanzuSinkRollupsUnchecked`, `SanzuSinkConfigError`,
+  `SanzuSinkForeignOffsets`, `SanzuSinkDedupWindowShort`, `SanzuProvenanceDuplicates`, `SanzuProvenanceCheckStale`, `SanzuRollupMismatch`,
+  `SanzuRollupReconcileStale`.
+- Alerts for collector and Connect: `SanzuCollectorKafkaDrops`, `SanzuUnknownExporter`, `SanzuExporterClusterAddress` (exporter hidden behind NAT),
+  `SanzuConnectRestartLoop`, `SanzuFlowNativeFallback`.
+- **Sampling error:** dashboards show the 95 % error next to scaled values ([docs/rollups.md](docs/rollups.md#sampling-error)).
+
+Kubernetes and images
+
+- Example values for production (`deploy/helm/examples/production-values.yaml`) with a checklist, Grafana Ingress and node port, anti-affinity
+  settings for ClickHouse and Keeper ([Helm README](deploy/helm/README.md)).
+- Backup, restore, monitoring and loss of a node, a broker and a Keeper were tested on a 3-node k3s cluster
+  ([backup](docs/benchmarks/k8s-backup.md), [restore](docs/benchmarks/k8s-restore-drill.md), [monitoring](docs/benchmarks/k8s-monitoring.md),
+  [faults](docs/benchmarks/k8s-chaos.md)).
+- The `sanzu-connect` and `sanzu-goflow2` images carry `/licenses`: the licence texts of everything linked, an index with the sources, and a README.
+  Redpanda Connect's service accounts are not part of the build.
+- Site: a guide for people [coming from Apache Druid](pubhtml/druid/index.html).
 
 ### Fixed
 
-- **Security: one malformed record on `flows-raw` crash-looped Connect** (SIGSEGV in the `hyperpb` protobuf
-  decoder that Connect uses on amd64 and arm64, found by fuzzing; `hyperpb` also read past the end of some
-  records). Anyone able to write to `flows-raw` could stop ingestion: the record is never committed, so Connect
-  crashed on it again after every restart and its partition stopped. Every record is now
-  checked with the official protobuf runtime first, in both pipeline forms and in Bento; one it rejects goes to
-  `flows-dlq` (stage `decode`) and the partition goes on. The check costs the Bloblang form about 7-8 µs of CPU
-  per flow (about 4 %); the native form runs it only on records it hands over. `make test-insert-dlq` checks it
-  on the stack, in both pipeline forms and both delivery modes.
-- **Valid records with an unknown field numbered 2^22 or more went to `flows-dlq`**: `hyperpb` rejects them
-  (`variable length integer overflow`). Such a record (any unknown field numbered 2^18 or more) is now passed to
-  the decoder without its unknown fields, which the decoder discarded anyway, and stored (`sanzu_protobuf_check`
-  option `drop_large_unknown_fields`, on; `SANZU_PROTOBUF_DROP_LARGE_UNKNOWN=false` is for tests only). Such
-  records already in `flows-dlq` (stage `decode`) can be replayed: `make dlq-replay ARGS="--dry-run --class
-  '^decode'"` first ([docs/dlq-replay.md](docs/dlq-replay.md)).
-- Exactly-once rollup heal: a part's age is now judged as of when the sink first saw it, so a heal whose query runs
-  late (every ClickHouse URL down for minutes) can no longer skip a part that was younger than
-  `identical_retry_timeout` when seen; and Keeper's coverage proof takes the records' reach from
-  `deduplication_hashes` only, so legacy `/blocks` records can no longer vouch for it. docs/delivery.md residuals
-  updated (the INSERT-rate bound, about 139 INSERTs/s per shard, remains).
-- `make test-helm` checks each example values file's own documented pull secret (a wrong key in the file now fails),
-  instead of setting the secret on the command line.
-- Exactly-once ingestion stalled on Kubernetes (found on a 3-node k3s cluster, 2 shards x 2 replicas): the sink
-  compared ClickHouse's `hostName()` (the pod, `chi-sanzu-sanzu-0-0-0`) with the `system.clusters` host name
-  (the Service, `chi-sanzu-sanzu-0-0`), so every stored row looked like another shard's, every healthy
-  replica looked silent and the first claim waited for ever (`reason=visibility`), holding its partition.
-  Each replica now names its own `system.clusters` entry (`is_local`) and the sink translates every
-  `hostName()`. A replica that cannot be placed is a configuration error (`sanzu_sink_errors_total{class="config"}`,
-  Connect unready); a replica down at start-up is mapped when it first answers. The replication-queue check
-  also read the wrong replicas on more than one shard (`_shard_num` numbers replicas under
-  `clusterAllReplicas`). The Docker 2-shard test topology now runs with container hostnames that differ from
-  `remote_servers`, so `make test-eo-2shard` covers this; Helm example: "Example: small k3s cluster" in
-  [deploy/helm/README.md](deploy/helm/README.md).
-- `SanzuCollectorReceiveDrops` missed drops that arrived in a series' first scrape or within one
-  scrape interval (a `increase()` over a newly born counter is 0); it now also fires on a series
-  born non-zero, but not on old counters seen again after a Prometheus restart. Rule tests for
-  both cases.
-- `SanzuEnrichmentDataStale`: a GeoIP change needs Connect recreated, not restarted (Docker keeps
-  the old environment).
-- Docs: the rollup backfill procedure could double count and wrote through the Distributed
-  tables; it now deletes before inserting. Onboarding no longer suggests re-rolling to fix
-  un-enriched rows (enrichment is fixed at ingest), and says how to roll Connect when the Helm
-  chart uses `connect.dataVolume`. A missing or wrong-type `GEOIP_DB` degrades Connect (every
-  flow flagged, errors counted; Bento refuses to start): connect/data/geoip/README.md claimed it
-  stopped Connect from becoming ready. README.md's intro no longer says "milestone 1" and counts
-  the five dashboards in folder Sanzu. deploy/helm/README.md and a values.yaml comment say
-  `prometheus/rules/*.yaml`. docs/schema.md: the example row matches the shipped sample data, and
-  the `sanzu_metrics` user is listed.
-- docs/rollups.md, `SanzuRollupMismatch`: before rebuilding a rollup from raw, run the provenance
-  audit; if raw holds duplicate rows, rebuilding would copy them into the rollups.
+- **Security: one malformed record on `flows-raw` crash-looped Connect** and stopped its partition, also after every restart. Anyone able to write
+  to the topic could stop ingestion. Every record is now checked first; a bad one goes to `flows-dlq` (stage `decode`).
+- Valid records with a protobuf tag padded to 10 bytes, or with an unknown field numbered 2^22 or more, went to `flows-dlq`. They are stored now.
+  Replay old ones after the upgrade: `make dlq-replay ARGS="--dry-run --class '^decode'"` first ([docs/dlq-replay.md](docs/dlq-replay.md)).
+- A retried batch could be stored twice, because ClickHouse 26 turned on `async_insert` by default. The insert settings are now fixed by Sanzu.
+- goflow2 was killed for memory under a UDP flood, and lost flows without a count when a Kafka broker restarted.
+- Docker: Grafana was killed at its 256 MB limit during `make up`. The limit is 512 MB.
+- `SanzuCollectorReceiveDrops` missed drops in the first scrape of a series.
+- The documented backfill of a rollup could count rows twice. It deletes first now, and asks for the provenance audit before a rebuild.
+- The docs said to wait an hour before replaying into a recreated topic. Waiting does not help: ClickHouse expires its deduplication records by
+  newer inserts, not by the clock. Raise the generation instead.
+- A changed GeoIP file needs Connect recreated, not restarted; the alert's hint says so.
+
+### Removed
+
+- Helm values `connect.pipeline.inputBatchCount` and `connect.pipeline.inputBatchPeriod`; `connect.blocks.*` replaces them. Setting either fails
+  the render.
+
+### Migrations
+
+The upgrade applies them.
+
+| Migration | What it does |
+|---|---|
+| `0200`, `0204`, `0220` | Kafka partition and offset per raw flow; duplicate checks within and across shards |
+| `0201`, `0202`, `0218`, `0219` | reconciliation of rollups and sketches with raw |
+| `0203`, `0205`, `0215`, `0216`, `0217` | exactly-once: sharding key, block numbers, INSERT numbers, equal deduplication windows, generations |
+| `0211`, `0214` | distinct-address sketches and their retention |
+| `0212` | skip indexes for addresses, built in the background |
+| `0213` | tiered raw storage |
+| `0300` to `0303` | columns of the enrichers, and seven of them as rollup keys (Connect must be stopped) |
+
+### Helm values changed since 0.1.1
+
+| Value | 0.1.1 | 0.2.0 |
+|---|---|---|
+| `images.connect` | `redpandadata/connect:4.121.0` | `ghcr.io/metajar/sanzu-connect`, tag = chart version |
+| `images.goflow2` | `netsampler/goflow2:v2.2.7` | `ghcr.io/metajar/sanzu-goflow2`, tag = chart version |
+| `connect.resources.limits.memory` | `3Gi` | unset: 1Gi exactly-once, 3Gi at-least-once |
+| `connect.pipeline.checkpointLimit` | `20000` | unset: 20000 |
+| `clickhouse.keeper` memory limit | `1Gi` | `3Gi` |
+| `clickhouse.queryLogTTLDays` | at least 1 | at least 5 |
+| `goflow2.replicas` | `3` | unset: 3 for a Deployment |
+
+New, with defaults: `clickhouse.coldStorage.*`, `clickhouse.antiAffinity`, `clickhouse.forensicsLimits.*`, `clickhouse.queryCache.*`,
+`clickhouse.systemLogTTLDays`, `clickhouse.logger.*`, `goflow2.kind`, `goflow2.producer.*`, `goflow2.queueSize`, `connect.delivery`, `connect.blocks.*`,
+`connect.sink.*`, `connect.pipeline.mode`, `enrichers.*`, `grafana.ingress.*`, `monitoring.clusterCIDRs` and others
+([values.yaml](deploy/helm/sanzu/values.yaml)).
 
 ### Known limitations
 
-- **At-least-once mode still double counts after a crash.** In `connect.delivery: at-least-once` (the 0.1.x
-  pipeline), if Connect dies or loses ClickHouse's reply after ClickHouse stored a batch but before the offset is
-  committed, the records are stored again in raw and all three rollups alike (measured with `async_insert=0`:
-  2,354-52,051 duplicate rows per `connect-kill` fault in the two final runs, 0 IDs missing;
-  docs/benchmarks/insert-faults.md). Exactly-once mode is the default and looks rows up before inserting.
-- **A rollup can differ from raw after an in-ClickHouse write failure** (a ClickHouse crash between the raw
-  commit and the materialized-view pushes, or one view failing: one failing push aborts all three). In
-  at-least-once mode this showed as raw above some rollups in 7 of 20 repeated `ch-kill` runs (3 of 40 in an earlier
-  series; the rate is not stable). Reconciliation reports it (`SanzuRollupMismatch`, about 30 minutes after the hour
-  ends). In exactly-once mode an identical retry heals it where it completes, and after a hard stop the next owner heals it
-  when it can prove the row set; otherwise the sink counts it (`sanzu_sink_rollups_unverified_total`) when it can. Rollups stay
-  short only if Connect is down for more than 10 minutes after a hard stop during an unknown INSERT, or the heal cannot prove
-  the row set (counted). Triage: run the provenance audit first; 0 duplicate pairs and
-  nothing missing means raw is right, rebuild all three rollups from raw (docs/rollups.md). It can be one rollup, two
-  or all three.
-- The provenance audit sees nothing before Kafka (UDP loss, flows the collector's producer dropped), nor at a
-  window's edges, in a partition with no stored row, or past raw retention, so a clean audit does not
-  prove that nothing was lost: it reported 0 missing for a deliberate 150,000-record loss with
-  nothing stored around it (docs/schema.md, Audit).
-- **Connect CPU per row, 0.1.1 against the accuracy-guard build**: an earlier note here gave about 9 % more
-  Connect CPU per row at 16,000 flows/s. That figure came from starved runs and is withdrawn. At 8,000 flows/s under shared load
-  (1-minute load 54-66 on 16 cores), 2 valid pairs gave -2.3 % and +4.7 % Connect CPU per row; no ~9 % gap is
-  visible and two pairs are too few to bound it (docs/benchmarks/load-test-b.md). The sizing figures are still 0.1.1's
-  and describe the at-least-once pipeline; exactly-once is measured in docs/benchmarks/exactly-once.md (8,000 and
-  50,000 flows/s pairs, one shard).
-- The full exactly-once fault matrix ran on one shard x two replicas; on two shards x two replicas a subset ran
-  (docs/benchmarks/insert-faults.md#exactly-once-mode). A real dedup-window expiry was emulated
-  (`replicated_deduplication_window=0`), not waited for; the faults were not run on Kubernetes (the Helm upgrade from
-  0.1.1 was, without faults).
+- **Power loss or a host crash of a ClickHouse server can lose rows that Connect had already confirmed**, until the second replica has a copy
+  (99 % within about 1.1 s in our tests) or the disk has them (about 30 s). A crash of ClickHouse alone loses nothing. Syncing raw flows to disk is an
+  option, off by default; its cost was not measured ([details](docs/delivery.md#residuals),
+  [option](docs/delivery.md#option-sync-raw-to-disk-before-an-insert-is-acknowledged)).
+- **When every server of one shard is down, nothing is stored on the other shards either**, until one is back or the shard is dropped.
+- **A partition can wait without a timeout**, when the only replica that holds a committed part does not answer, or after a Keeper outage of more than 10
+  minutes. Bring the replica back or drop it within Kafka's retention, or records are lost ([runbook](docs/operations-runbook.md#sanzusinkpartitionblocked)).
+- **Changing the number of shards needs Connect stopped and a raise** ([steps](docs/operations-runbook.md#changing-the-shard-layout)). Replicas can be added at any time.
+- **A rollup can differ from raw** after a write fails inside ClickHouse, or when two Connect instances write one partition at once, for example in a
+  rebalance. Connect repairs it or counts it where it can; `SanzuRollupMismatch` reports it about 30
+  minutes after the hour. Run the provenance audit, then rebuild the hour from raw: Connect stopped, and the generation raised before it
+  starts again ([docs/rollups.md](docs/rollups.md#rebuild-a-rollup-from-raw)).
+- An interrupted DLQ replay can leave a rollup short by a row, and is not counted ([check](docs/dlq-replay.md)).
+- **At-least-once mode still stores rows twice after a crash of Connect**, in raw and rollups alike.
+- The provenance audit does not see what never reached Kafka, nor the edges of its time window.
+- MetalLB in layer 2 mode: deleting the collector pod behind the address loses 0.3 to 0.45 s of flows.
+- Not tested: Helm 3, GitOps tools, MetalLB with BGP, Cilium, and the insert-fault matrix on Kubernetes (it runs on Docker).
+
+For contributors: the measurements are in [docs/benchmarks](docs/benchmarks), the fault tests in
+[insert-faults.md](docs/benchmarks/insert-faults.md), and `make check` runs every test that needs no stack.
 
 ## [0.1.1] - 2026-12-08
 

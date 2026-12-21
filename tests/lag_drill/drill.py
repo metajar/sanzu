@@ -248,7 +248,7 @@ def main():
     deleted_check(drill)
 
     kafka("kafka-configs.sh", "--alter", "--entity-type", "topics", "--entity-name", "flows-raw",
-          "--add-config", "retention.ms=172800000", "--delete-config", "segment.ms")
+          "--add-config", "retention.ms=172800000,segment.ms=21600000")
     say(kafka("kafka-configs.sh", "--describe", "--entity-type", "topics", "--entity-name", "flows-raw").strip())
     connect_cpus(4)
     compose("start", "connect")

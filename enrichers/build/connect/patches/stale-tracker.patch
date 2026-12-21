@@ -1,0 +1,132 @@
+kafka_franz: no new partition tracker for a partition revoked since the poll.
+
+Upstream: the poll loop keeps iterating an already returned fetch across a
+revoke, rebuilds the tracker it just removed (revoked=false), and that
+tracker's ack commits an offset for a partition this consumer no longer owns,
+over the new owner's commit. See UPSTREAM-ISSUE.md; regression test in
+../kafkapatch. The test call sites change with addRecord's signature.
+Pinned to v4.121.0 by apply.sh.
+
+--- a/internal/impl/kafka/franz_reader_unordered.go
++++ b/internal/impl/kafka/franz_reader_unordered.go
+@@ -1,4 +1,5 @@
+ // Copyright 2026 Redpanda Data, Inc.
++// Modified by the Sanzu project (github.com/metajar/sanzu), see enrichers/build/connect/patches.
+ //
+ // Licensed under the Apache License, Version 2.0 (the "License");
+ // you may not use this file except in compliance with the License.
+@@ -400,6 +401,18 @@
+ 	batchChan chan<- batchWithAckFn
+ 	commitFn  func(r *kgo.Record)
+ 	batchPol  service.BatchPolicy
++
++	// revocations counts revoke/loss callbacks; removedAt holds, per
++	// partition, the count at its latest one. Both are guarded by mut.
++	revocations uint64
++	removedAt   map[string]map[int32]uint64
++}
++
++// generation is taken when a poll returns and passed to addRecord.
++func (c *checkpointTracker) generation() uint64 {
++	c.mut.Lock()
++	defer c.mut.Unlock()
++	return c.revocations
+ }
+ 
+ func newCheckpointTracker(
+@@ -428,10 +441,17 @@
+ 	}
+ }
+ 
+-func (c *checkpointTracker) addRecord(ctx context.Context, m *msgWithRecord, limit int) (pauseFetch bool) {
++func (c *checkpointTracker) addRecord(ctx context.Context, gen uint64, m *msgWithRecord, limit int) (pauseFetch bool) {
+ 	c.mut.Lock()
+ 	defer c.mut.Unlock()
+ 
++	// The partition was revoked or lost after the poll that returned this
++	// record: it must not get a new tracker, whose ack would commit for a
++	// partition that another consumer owns.
++	if c.removedAt[m.r.Topic][m.r.Partition] > gen {
++		return false
++	}
++
+ 	topicTracker := c.topics[m.r.Topic]
+ 	if topicTracker == nil {
+ 		topicTracker = map[int32]*partitionTracker{}
+@@ -475,7 +495,17 @@
+ 	c.mut.Lock()
+ 	defer c.mut.Unlock()
+ 
++	c.revocations++
+ 	for topicName, lostTopic := range m {
++		if c.removedAt == nil {
++			c.removedAt = map[string]map[int32]uint64{}
++		}
++		if c.removedAt[topicName] == nil {
++			c.removedAt[topicName] = map[int32]uint64{}
++		}
++		for _, p := range lostTopic {
++			c.removedAt[topicName][p] = c.revocations
++		}
+ 		trackedTopic, exists := c.topics[topicName]
+ 		if !exists {
+ 			continue
+@@ -657,11 +687,12 @@
+ 				})
+ 			}
+ 
++			gen := checkpoints.generation()
+ 			pauseTopicPartitions := map[string][]int32{}
+ 			iter := fetches.RecordIter()
+ 			for !iter.Done() {
+ 				record := iter.Next()
+-				if checkpoints.addRecord(closeCtx, f.recordToMessage(record, consumerLag), f.checkpointLimit) {
++				if checkpoints.addRecord(closeCtx, gen, f.recordToMessage(record, consumerLag), f.checkpointLimit) {
+ 					pauseTopicPartitions[record.Topic] = append(pauseTopicPartitions[record.Topic], record.Partition)
+ 				}
+ 			}
+--- a/internal/impl/kafka/franz_reader_unordered_test.go
++++ b/internal/impl/kafka/franz_reader_unordered_test.go
+@@ -1,4 +1,5 @@
+ // Copyright 2026 Redpanda Data, Inc.
++// Modified by the Sanzu project (github.com/metajar/sanzu), see enrichers/build/connect/patches.
+ //
+ // Licensed under the Apache License, Version 2.0 (the "License");
+ // you may not use this file except in compliance with the License.
+@@ -94,8 +95,8 @@
+ 	// Three records on each of two partitions. With a noop batch policy each
+ 	// record is dispatched as its own batch immediately.
+ 	for i := range int64(3) {
+-		ct.addRecord(ctx, unorderedRecord("t", 0, i), limit)
+-		ct.addRecord(ctx, unorderedRecord("t", 1, i), limit)
++		ct.addRecord(ctx, ct.generation(), unorderedRecord("t", 0, i), limit)
++		ct.addRecord(ctx, ct.generation(), unorderedRecord("t", 1, i), limit)
+ 	}
+ 
+ 	batches := drainBatches(batchChan, 6)
+@@ -127,14 +128,14 @@
+ 	const limit = 1024
+ 
+ 	// Old generation: a record on t/0 at offset 5, left in flight (not acked).
+-	ct.addRecord(ctx, unorderedRecord("t", 0, 5), limit)
++	ct.addRecord(ctx, ct.generation(), unorderedRecord("t", 0, 5), limit)
+ 	oldBatch := <-batchChan
+ 
+ 	// Revoke t/0.
+ 	ct.removeTopicPartitions(ctx, map[string][]int32{"t": {0}})
+ 
+ 	// Reassignment: a new record on t/0 at offset 100 creates a fresh tracker.
+-	ct.addRecord(ctx, unorderedRecord("t", 0, 100), limit)
++	ct.addRecord(ctx, ct.generation(), unorderedRecord("t", 0, 100), limit)
+ 	newBatch := <-batchChan
+ 
+ 	// Ack the new generation: commit must go through.
+@@ -162,7 +163,7 @@
+ 
+ 	delivered := map[int64]struct{}{}
+ 	for i := range int64(n) {
+-		ct.addRecord(ctx, unorderedRecord("t", 0, i), limit)
++		ct.addRecord(ctx, ct.generation(), unorderedRecord("t", 0, i), limit)
+ 		delivered[i] = struct{}{}
+ 	}
+ 	batches := drainBatches(batchChan, n)

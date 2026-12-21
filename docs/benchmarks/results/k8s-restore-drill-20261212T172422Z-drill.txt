@@ -1,0 +1,66 @@
+17:24:22 ===== restore drill (drill) =====
+17:24:23 waiting[preflight]: not ready: none; ClickHouse pods ready 4/4
+17:24:24 preflight ok: 3 nodes Ready, ClickHouse 2 shards x 2 replicas, 2 Connect pods
+17:24:24   PASS  backup CronJob exists, Connect has no autoscaler
+17:24:24         cronjob sanzu-clickhouse-backup schedule 30 2 * * *; ClickHouse cluster sanzu; Connect replicas 2; HPAs []
+17:24:25   PASS  docs/rollups.md rebuild block fits flows_5m_local
+17:24:25         44 columns from the block, 44 in the table
+17:24:25   PASS  docs/rollups.md rebuild block fits flows_1h_local
+17:24:25         44 columns from the block, 44 in the table
+17:24:25 PLAN
+17:24:25   1. kubectl create job --from=cronjob/sanzu-clickhouse-backup, wait up to 900s, take the backup id from its log
+17:24:25   2. record flows_5m / flows_1h / raw counts per bucket on every replica
+17:24:25   3. kubectl scale deploy/sanzu-connect --replicas=0; TRUNCATE TABLE sanzu.flows_5m_local, flows_1h_local ON CLUSTER 'sanzu' SYNC; RESTORE TABLE ... FROM S3(sanzu_backup, '<backup id>/')
+17:24:25   4. rebuild whole hours (hour of the backup .. hour of now) of flows_5m and flows_1h from raw: docs/rollups.md rebuild block, on one replica per shard after SYSTEM SYNC REPLICA sanzu.flows_local
+17:24:25   5. kubectl scale deploy/sanzu-connect --replicas=<original>, wait for the backlog, audit (rollups = raw, restored buckets unchanged, provenance, claims, ingestion)
+17:24:25 1. backup: create job restore-drill-20261212t172425z
+17:24:33    backup 20261212T172426Z created (job log: ['8f79c85e-8fd6-4c58-84b2-d5393f545654\tBACKUP_CREATED', 'backup: done'])
+17:24:33 2. counts per bucket (before)
+17:24:38   PASS  before: rollups = raw for every complete bucket
+17:24:38         1256 cells, 0 differ: []
+17:24:38 3. scale sanzu-connect to 0, TRUNCATE + RESTORE
+17:24:46    TRUNCATE + RESTORE done in 4s: chi-sanzu-sanzu-1-1	9440	0		3	1
+chi-sanzu-sanzu-1-0	9440	0		2	1
+chi-sanzu-sanzu-0-0	9440	0		1	1
+chi-sanzu-sanzu-0-1	9440	0		0	0
+chi-sanzu-sanzu-1-1	9440	0		3	2
+chi-sanzu-sanzu-1-0	9440	0		2	2
+chi-sanzu-sanzu-0-0	9440	0		1	0
+chi-sanzu-sanzu-0-1	9440	0		0	0
+98b7cb80-1ae6-4c54-a428-317460e78056	RESTORE
+17:24:59   PASS  after RESTORE: buckets complete at the backup are back
+17:24:59         1264 cells, 0 differ: []
+17:24:59 4. rebuild 20261212T170000Z .. 20261212T180000Z (whole hours) of flows_5m and flows_1h from raw
+17:25:02    rebuilt sanzu.flows_5m_local on chi-sanzu-sanzu-0-0-0
+17:25:07    rebuilt sanzu.flows_1h_local on chi-sanzu-sanzu-0-0-0
+17:25:09    rebuilt sanzu.flows_5m_local on chi-sanzu-sanzu-1-0-0
+17:25:10    rebuilt sanzu.flows_1h_local on chi-sanzu-sanzu-1-0-0
+17:25:11 5. scale sanzu-connect back to 2
+17:25:11 Connect scaled to 2
+17:25:17    backlog: lag 2416 records
+17:25:17 AUDIT (after the drill)
+17:25:22   PASS  rollups = raw for every complete bucket on every replica
+17:25:22         1260 (replica, rollup, bucket) cells compared up to 20261212T172017Z; 0 differ: []
+17:25:22   PASS  restored buckets hold what they held before the TRUNCATE
+17:25:22         1264 cells compared up to 20261212T171926Z; 0 differ: []
+17:25:24   PASS  provenance.py: 0 duplicates, 0 missing, 0 unexplained
+17:25:24         rc=0 totals {'duplicate_rows': 0, 'duplicate_pairs': 0, 'conflicting_pairs': 0, 'reused_offsets': 0, 'missing': 0, 'dead_lettered': None, 'pending': 0, 'unexplained': 0}
+17:25:26   PASS  replication: no read-only replica, queues empty
+17:25:26         {(0, 0): {'pod': 'chi-sanzu-sanzu-0-0-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, (0, 1): {'pod': 'chi-sanzu-sanzu-0-1-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, (1, 0): {'pod': 'chi-sanzu-sanzu-1-0-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, (1, 1): {'pod': 'chi-sanzu-sanzu-1-1-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}}
+17:26:27   PASS  ingestion advancing
+17:26:27         in 60s: Kafka +3168, committed +3424, raw rows +3024 (lag now 352); needs the traffic generators running
+17:26:28   PASS  no waiting claims
+17:26:28         0 'claim is waiting' lines in the Connect logs of the drill; sanzu_sink_partition_blocked_seconds max 0.0
+
+17:26:28 RESULTS drill
+17:26:28   PASS  backup CronJob exists, Connect has no autoscaler
+17:26:28   PASS  docs/rollups.md rebuild block fits flows_5m_local
+17:26:28   PASS  docs/rollups.md rebuild block fits flows_1h_local
+17:26:28   PASS  before: rollups = raw for every complete bucket
+17:26:28   PASS  after RESTORE: buckets complete at the backup are back
+17:26:28   PASS  rollups = raw for every complete bucket on every replica
+17:26:28   PASS  restored buckets hold what they held before the TRUNCATE
+17:26:28   PASS  provenance.py: 0 duplicates, 0 missing, 0 unexplained
+17:26:28   PASS  replication: no read-only replica, queues empty
+17:26:28   PASS  ingestion advancing
+17:26:28   PASS  no waiting claims

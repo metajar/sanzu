@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -17,6 +18,11 @@ type Sink struct {
 	cfg Config
 	be  Backend
 
+	own          ownChecks // own_check.go
+	otherMu      sync.Mutex
+	optionalSeen map[string]bool      // token_log.go: view targets already warned about
+	otherSeen    map[string]time.Time // tokens whose rollups were counted, and when (firstTime)
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	// drainCtx is cancelled by Drain: the sink is being shut down gracefully and stops holding blocks
@@ -25,12 +31,31 @@ type Sink struct {
 	drain    context.CancelFunc
 	sem      chan struct{}
 
-	topo atomic.Pointer[Topology]
-	loc  atomic.Pointer[time.Location]
+	topo   atomic.Pointer[Topology] // its shard layout never changes in a process (layout.go)
+	layout layoutState
+	// silent: shards whose last lookup had a replica that did not answer (their lookups read Keeper)
+	silent sync.Map // int -> bool
+	loc    atomic.Pointer[time.Location]
 
 	mu      sync.Mutex
 	parts   map[int32]*partState
 	started bool
+
+	cmu   sync.Mutex
+	cells map[cellKey]*cellState // what this process proved about each cell's units
+
+	genSeen atomic.Uint32 // the highest generation a lookup returned
+	// plainUsable: rows mode, the generation read at start-up may be used for rows without provenance
+	plainUsable atomic.Bool
+
+	wmu   sync.Mutex
+	hist  map[int]*shardHistory // per shard: the units INSERTs used (history.go)
+	spans map[int]*spanState    // span guard: per shard, the last read of its record counters
+
+	futureWarned sync.Map // partition (int32) -> time.Time of the last WARN about rows from the future (expired.go)
+
+	qidPrefix string
+	qidSeq    atomic.Uint64
 
 	bmu      sync.Mutex
 	blocked  map[int32]blockedState
@@ -83,7 +108,8 @@ func New(cfg Config, be Backend) *Sink {
 	drainCtx, drain := context.WithCancel(ctx)
 	s := &Sink{cfg: cfg, be: be, ctx: ctx, cancel: cancel, drainCtx: drainCtx, drain: drain,
 		sem:   make(chan struct{}, cfg.MaxInFlight),
-		parts: map[int32]*partState{}, blocked: map[int32]blockedState{}, reported: map[reportKey]bool{}}
+		parts: map[int32]*partState{}, blocked: map[int32]blockedState{}, reported: map[reportKey]bool{},
+		cells: map[cellKey]*cellState{}, qidPrefix: randomHex(6)}
 	s.loc.Store(time.UTC)
 	return s
 }
@@ -108,10 +134,21 @@ func (s *Sink) Start(ctx context.Context) error {
 		}
 		s.loc.Store(loc)
 	}
+	s.startExpired(topo)
+	if s.cfg.Mode == "rows" {
+		_, why, err := s.readGeneration(ctx)
+		if err != nil {
+			return fmt.Errorf("sink: the generation (sanzu.sink_generation) could not be read at start-up: %w", err)
+		}
+		s.plainUsable.Store(why == "" || s.cfg.Variant.NoUsableWait)
+	}
+	if err := s.checkLayout(ctx, topo); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if old := s.topo.Load(); old != nil && old.Shards != topo.Shards {
-		return fmt.Errorf("sink: shard count changed from %d to %d: restart required", old.Shards, topo.Shards)
+	if old := s.topo.Load(); old != nil && !slices.Equal(layoutOf(*old), layoutOf(topo)) {
+		return fmt.Errorf("sink: the shard layout changed while Connect runs, from %s to %s. %s", layoutText(layoutOf(*old)), layoutText(layoutOf(topo)), layoutSteps)
 	}
 	s.topo.Store(&topo)
 	if !s.started && s.cfg.ReportInterval > 0 {
@@ -138,6 +175,9 @@ func (s *Sink) Close() {
 		for s.active.Load() > 0 && time.Now().Before(deadline) {
 			time.Sleep(20 * time.Millisecond)
 		}
+		if s.active.Load() == 0 {
+			s.lastOwnRound(time.Until(deadline))
+		}
 	}
 	s.cancel()
 	s.wg.Wait()
@@ -148,6 +188,9 @@ func (s *Sink) Close() {
 func (s *Sink) Healthy() error {
 	if p := s.unhealthy.Load(); p != nil {
 		return errors.New(*p)
+	}
+	if why := s.layoutHold(); why != "" {
+		return errors.New("sink: nothing new is sent: " + why)
 	}
 	if t := s.lastConfigErr.Load(); t != 0 && s.cfg.Now().UnixNano()-t < int64(3*s.cfg.BackoffMax) {
 		return errors.New("sink: configuration error talking to ClickHouse (see log class=config)")
@@ -346,6 +389,15 @@ func (s *Sink) processGroup(ctx context.Context, group []*pending) ([]Result, er
 				s.cfg.Metrics.Rows("dlq", 1)
 				continue
 			}
+			if err := s.expired(r); err != nil {
+				results[bi].Failures = append(results[bi].Failures, RowFailure{Index: i, Err: err})
+				s.cfg.Metrics.Rows("dlq", 1)
+				if em, ok := s.cfg.Metrics.(ExpiredMetrics); ok {
+					em.ExpiredRows(1)
+				}
+				continue
+			}
+			s.noteFuture(r)
 			if r.HasProvenance() {
 				id := identity{r.Partition, r.Offset, r.Time}
 				if seen[id] {
@@ -369,21 +421,41 @@ func (s *Sink) processGroup(ctx context.Context, group []*pending) ([]Result, er
 			if allFails[k], errs[k] = s.resolve(ctx, ci, c.items); errs[k] != nil {
 				return nil, errs[k]
 			}
+			s.clearBlocked(ci.partition) // the claim ended
 		}
 	} else {
 		cctx, cancel := context.WithCancel(ctx)
 		defer cancel()
+		// Claims of one cell (a cell's rows beyond max_rows) run one after the other in one chain: at
+		// the same time they would take the same unit index, and all but one would settle.
+		var chains [][]int
+		chainOf := map[cellKey]int{}
+		for k, c := range claims {
+			ck := cellKey{c.partition, c.day, c.shard}
+			if i, ok := chainOf[ck]; ok && !c.plain {
+				chains[i] = append(chains[i], k)
+				continue
+			}
+			if !c.plain {
+				chainOf[ck] = len(chains)
+			}
+			chains = append(chains, []int{k})
+		}
 		sem := make(chan struct{}, n)
 		var wg sync.WaitGroup
-		for k, c := range claims {
+		for _, chain := range chains {
 			sem <- struct{}{}
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				defer func() { <-sem }()
-				ci := claimInfo{partition: c.partition, day: c.day, shard: c.shard, plain: c.plain}
-				if allFails[k], errs[k] = s.resolve(cctx, ci, c.items); errs[k] != nil {
-					cancel() // the group fails as a whole: stop the others
+				for _, k := range chain {
+					c := claims[k]
+					ci := claimInfo{partition: c.partition, day: c.day, shard: c.shard, plain: c.plain}
+					if allFails[k], errs[k] = s.resolve(cctx, ci, c.items); errs[k] != nil {
+						cancel() // the group fails as a whole: stop the others
+						return
+					}
 				}
 			}()
 		}
@@ -397,6 +469,11 @@ func (s *Sink) processGroup(ctx context.Context, group []*pending) ([]Result, er
 		}
 		if first != nil {
 			return nil, first
+		}
+		// every claim of the group ended (a claim ending earlier does not clear its partition: a sibling
+		// of the same partition may still hold)
+		for _, c := range claims {
+			s.clearBlocked(c.partition)
 		}
 	}
 	for _, fails := range allFails {
@@ -412,13 +489,29 @@ func (s *Sink) processGroup(ctx context.Context, group []*pending) ([]Result, er
 
 // ---- blocked state and gauges ----
 
+// setBlocked marks partition p as making no progress, for reason. The duration (the gauge
+// sanzu_sink_partition_blocked_seconds) counts from the first moment without progress and survives a
+// change of reason (a transient error inside a visibility hold does not restart it); only progress or the
+// end of the claim clears it (clearBlocked), never a query or an INSERT that merely succeeds.
 func (s *Sink) setBlocked(p int32, reason string) {
 	s.bmu.Lock()
 	defer s.bmu.Unlock()
-	if cur, ok := s.blocked[p]; ok && cur.reason == reason {
+	cur, ok := s.blocked[p]
+	if ok && cur.reason == reason {
 		return
 	}
-	s.blocked[p] = blockedState{reason: reason, since: s.cfg.Now()}
+	since := s.cfg.Now()
+	if ok {
+		since = cur.since
+	}
+	s.blocked[p] = blockedState{reason: reason, since: since}
+}
+
+func (s *Sink) isBlocked(p int32) bool {
+	s.bmu.Lock()
+	defer s.bmu.Unlock()
+	_, ok := s.blocked[p]
+	return ok
 }
 
 func (s *Sink) clearBlocked(p int32) {
@@ -435,26 +528,61 @@ func (s *Sink) reporter() {
 			return
 		}
 		s.report()
-		if s.cfg.TopologyRefresh > 0 && s.cfg.Now().Sub(lastTopo) >= s.cfg.TopologyRefresh {
+		if s.cfg.TopologyRefresh > 0 && s.cfg.Now().Sub(lastTopo) >= s.topologyEvery() {
 			lastTopo = s.cfg.Now()
 			s.refreshTopology()
 		}
+		s.checkOwn(s.ctx)
 	}
+}
+
+// TopologyBackend is optional on Backend: the topology alone, without the start-up checks. The periodic
+// refresh reads it every TopologyRefresh, so it must stay cheap. DedupWindowSeconds is 0 when it was not read;
+// Timezone and Warnings are the start-up check's, and RawTTL if the refresh could not read it. A Backend without it is refreshed through Check.
+type TopologyBackend interface {
+	Topology(ctx context.Context) (Topology, error)
+}
+
+var _ TopologyBackend = (*HTTPBackend)(nil)
+
+// readTopology reads the current topology for the refresh; what only the start-up check reads is kept.
+func (s *Sink) readTopology(ctx context.Context) (Topology, error) {
+	tb, ok := s.be.(TopologyBackend)
+	if !ok {
+		return s.be.Check(ctx)
+	}
+	t, err := tb.Topology(ctx)
+	if err != nil {
+		return t, err
+	}
+	if old := s.topo.Load(); old != nil {
+		t.Timezone, t.Warnings = old.Timezone, old.Warnings
+		if !t.RawTTLRead {
+			t.RawTTL = old.RawTTL
+		}
+		if t.DedupWindowSeconds <= 0 {
+			t.DedupWindowSeconds = old.DedupWindowSeconds
+		}
+	}
+	return t, nil
 }
 
 func (s *Sink) refreshTopology() {
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	defer cancel()
-	t, err := s.be.Check(ctx)
+	t, err := s.readTopology(ctx)
 	if err != nil {
 		var ie *IdentityError
 		if !errors.As(err, &ie) {
-			return // transient; start-up checks are for Connect()
+			if s.ctx.Err() == nil { // transient: the next refresh tries again, but never silently
+				s.cfg.Log.Warn("sink: the topology refresh failed; replicas added to or removed from the cluster are not picked up until one succeeds", "err", err)
+			}
+			return
 		}
 		msg := ie.Error()
 		s.cfg.Log.Error("clickhouse error", "class", "config", "op", "topology", "err", err)
 		s.cfg.Metrics.Errors(ClassConfig.String(), 1)
-		// never over another reason (shard count, predecessor): those need a restart
+		// never over another reason (predecessor): that needs a restart
 		if p := s.unhealthy.Load(); p == nil || strings.HasPrefix(*p, identityErrorPrefix) {
 			s.unhealthy.CompareAndSwap(p, &msg)
 		}
@@ -464,9 +592,27 @@ func (s *Sink) refreshTopology() {
 	if p := s.unhealthy.Load(); p != nil && strings.HasPrefix(*p, identityErrorPrefix) {
 		s.unhealthy.CompareAndSwap(p, nil)
 	}
-	if old := s.topo.Load(); old != nil && t.Shards != old.Shards {
-		msg := fmt.Sprintf("sink: shard count changed from %d to %d: restart required", old.Shards, t.Shards)
-		s.unhealthy.Store(&msg)
+	if old := s.topo.Load(); old != nil {
+		if !s.noteLayout(ctx, *old, t) {
+			return
+		}
+		if t.RawTTL != old.RawTTL {
+			s.startExpired(t) // the TTL of raw was changed: the new age limit, in the log and the gauges
+		}
+	}
+	s.topo.Store(&t) // replicas added to or removed from the cluster definition count from now on
+}
+
+func (s *Sink) shardSilent(shard int) bool {
+	v, _ := s.silent.Load(shard)
+	return v == true
+}
+
+func (s *Sink) setShardSilent(shard int, on bool) {
+	if on {
+		s.silent.Store(shard, true)
+	} else {
+		s.silent.Delete(shard)
 	}
 }
 
@@ -529,6 +675,9 @@ func (s *Sink) noteErr(p int32, what string, err error) {
 		s.setBlocked(p, ReasonConfig)
 		s.cfg.Log.Error("clickhouse error", "class", "config", "op", what, "partition", p, "err", err)
 	case ClassData:
+		if what != "insert" { // a read is retried for ever, whatever its error: it holds the partition
+			s.setBlocked(p, ReasonTransient)
+		}
 		s.cfg.Log.Warn("clickhouse error", "class", "data", "op", what, "partition", p, "err", err)
 	default:
 		s.setBlocked(p, ReasonTransient)

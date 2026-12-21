@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.2.0">rev 0.2.0</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -142,7 +142,7 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Operate</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>8 of 9</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.2.0</dd></div>
   <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/onboarding-exporter.md">docs/<wbr>onboarding-exporter.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-alerts.yaml">prometheus/<wbr>rules/<wbr>sanzu-alerts.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/tests/smoke.sh">tests/<wbr>smoke.sh</a><a href="https://github.com/metajar/sanzu/blob/main/tests/insert_dlq.sh">tests/<wbr>insert_dlq.sh</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/clickhouse/migrate.sh">clickhouse/<wbr>migrate.sh</a><a href="https://github.com/metajar/sanzu/blob/main/generator/README.md">generator/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/pipeline-health.json">grafana/<wbr>dashboards/<wbr>pipeline-health.json</a></dd></div>
 </dl>
 <!-- /site:sheet -->
@@ -184,7 +184,7 @@ make logs SERVICE=connect</code></pre>
 <p>If <code>make smoke</code> fails, its <code>smoke: FAIL:</code> line says which check: Connect readiness, rows or exporters missing in ClickHouse, a non-empty dead-letter topic, or Grafana's data source.</p>
 
 <h2 id="upgrade-failed">A Kubernetes upgrade fails</h2>
-<p>Since 0.1.1 the database migrations run in a <a href="../learn/glossary.html#helm-hook">Helm hook</a> Job before anything is upgraded. If ClickHouse is unreachable or a migration fails, <code>helm upgrade</code> fails and no resource is changed. Migrations already applied stay applied.</p>
+<p>The database migrations run in a <a href="../learn/glossary.html#helm-hook">Helm hook</a> Job before anything is upgraded. If ClickHouse is unreachable or a migration fails, <code>helm upgrade</code> fails and no resource is changed. Migrations already applied stay applied. Upgrading from 0.1.1 needs steps around <code>helm upgrade</code> (<a href="helm-install.html#upgrading-from-0-1-1">Upgrading from 0.1.1</a>); a Job that says a replica has no storage policy <code>sanzu_tiered</code> means the new ClickHouseInstallation was not applied first.</p>
 <p><strong>Check</strong> the Job's log (release and namespace <code>sanzu</code> here):</p>
 <pre><code>kubectl -n sanzu logs job/sanzu-clickhouse-migrate --all-containers</code></pre>
 <p><strong>Fix</strong> the cause and run <code>helm upgrade</code> again, with <code>--timeout 20m</code>. The Job gives up after <code>migrations.activeDeadlineSeconds</code> (1200).</p>
@@ -247,13 +247,13 @@ make logs SERVICE=connect</code></pre>
   <li><strong>Too low:</strong> check <em>Traffic with unknown sampling rate</em>. Rate 0 is counted 1:1. Set the rate in <code>exporters.csv</code> or have the router send its sampler option table.</li>
   <li><strong>Doubled:</strong> sampling is probably on for both input and output, or Count is <em>Every record</em> or <em>Crossing the edge</em>. Sample on input only.</li>
   <li><strong>Spiky graphs:</strong> set <em>Flow export interval (s)</em> to your routers' active timeout.</li>
-  <li><strong>A little off after a crash or restart:</strong> in 0.1.1 and in at-least-once mode a batch can be stored twice. In the unreleased exactly-once mode raw is exact, so a difference is more likely a rollup that missed a push: run the provenance audit for the hour, and if it finds 0 duplicate pairs and no missing offsets, rebuild all three rollups from raw (<a href="monitoring.html#sanzurollupmismatch">SanzuRollupMismatch</a>).</li>
+  <li><strong>A little off after a crash or restart:</strong> in at-least-once mode (and in 0.1.x) a batch can be stored twice. In exactly-once mode, the default, raw holds each record once (except after a power loss or host crash of a ClickHouse server), so a difference is more likely a rollup that missed a push: run the provenance audit for the hour, and if it finds 0 duplicate pairs and no missing offsets, rebuild all three rollups from raw (<a href="monitoring.html#sanzurollupmismatch">SanzuRollupMismatch</a>).</li>
   <li><strong>Too high after a DLQ replay:</strong> records may have been sent twice (<a href="dlq-replay.html#duplicates">limits</a>).</li>
   <li><strong>Missing packets:</strong> see the next entry.</li>
 </ul>
 
 <h2 id="udp-loss">UDP datagrams are being lost</h2>
-<p>Flow exports arrive over UDP and are not resent. A datagram that arrives while a socket's <a href="../learn/glossary.html#receive-buffer">receive buffer</a> is full is dropped by the kernel before goflow2 reads it. Since 0.1.1 a <a href="../learn/glossary.html#node-exporter">node-exporter</a> beside goflow2 counts these drops (Prometheus job <code>goflow2-udp</code>). On Kubernetes, Prometheus gets the counts and the alert only with <code>monitoring.serviceMonitors.enabled</code> and <code>monitoring.prometheusRules.enabled</code>.</p>
+<p>Flow exports arrive over UDP and are not resent. A datagram that arrives while a socket's <a href="../learn/glossary.html#receive-buffer">receive buffer</a> is full is dropped by the kernel before goflow2 reads it. A <a href="../learn/glossary.html#node-exporter">node-exporter</a> beside goflow2 counts these drops (Prometheus job <code>goflow2-udp</code>). On Kubernetes, Prometheus gets the counts and the alert only with <code>monitoring.serviceMonitors.enabled</code> and <code>monitoring.prometheusRules.enabled</code>.</p>
 <p><strong>Check</strong> the alert <code>SanzuCollectorUdpLoss</code> (more than 0.1% lost for 5 minutes) and the Pipeline health panels <em>UDP loss ahead of the collector (PRD M4)</em> and <em>UDP drops before goflow2 (kernel receive buffer)</em>. The series behind them:</p>
 <div class="table-wrap">
 <table>
@@ -275,7 +275,7 @@ make logs SERVICE=connect</code></pre>
 </ol>
 <div class="callout callout-note">
 <p class="callout-title">The decode queue is bounded, so a flood drops and counts instead of killing goflow2</p>
-<p>Packets goflow2 has read but not decoded wait in a queue in memory, capped at 1,500 packets per listener (<code>?queue_size=1500</code> on the shipped <code>-listen</code>; Helm value <code>goflow2.queueSize</code>). goflow2's own default is a million queued packets of about 9 kB each — far more than its memory limit — and a decode-heavy flood OOM-killed an unbounded collector within a second in testing (that was the state in 0.1.0 and 0.1.1). With the bound, whatever overflows is dropped and counted in <code>goflow2_flow_dropped_packets_total</code> (<code>SanzuCollectorReceiveDrops</code>): measured peak 51 % of the Docker memory limit, no drops at 49,200 valid flows/s. Sizing and how to change it: <a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/README.md</a>, "Queue bound".</p>
+<p>Packets goflow2 has read but not decoded wait in a queue in memory, capped at 1,500 packets per listener (<code>?queue_size=1500</code> on the shipped <code>-listen</code>; Helm value <code>goflow2.queueSize</code>). goflow2's own default is a million queued packets of about 9 kB each — far more than its memory limit — and a decode-heavy flood OOM-killed an unbounded collector within a second in testing (0.1.0 and 0.1.1 shipped without the bound). With the bound, whatever overflows is dropped and counted in <code>goflow2_flow_dropped_packets_total</code> (<code>SanzuCollectorReceiveDrops</code>): measured peak 51 % of the Docker memory limit with both listeners flooded, no queue drops at 23,600 and 49,200 valid flows/s. Sizing and how to change it: <a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/README.md</a>, "Queue bound".</p>
 </div>
 <p>If <code>SanzuTargetDown</code> fires for job <code>goflow2-udp</code> in Docker, recreate the counter container: <code>docker compose -f deploy/docker/compose.yaml up -d --force-recreate goflow2-netstat</code> (if you have a <code>./.env</code>, add <code>--env-file .env</code> after <code>compose</code>).</p>
 
@@ -285,8 +285,10 @@ make logs SERVICE=connect</code></pre>
   <li><strong>Connect busy, using all the CPU it asked for:</strong> add replicas or cores (<a href="sizing.html">Sizing and scaling</a>).</li>
   <li><strong>Connect idle, output errors:</strong> ClickHouse is failing; see <a href="#rejects">below</a>. Connect retries and catches up when it recovers.</li>
   <li><strong>One partition far ahead:</strong> one exporter is very busy; it is handled by a single replica.</li>
+  <li><strong>One partition not moving in exactly-once mode:</strong> the sink is holding it back, and the alert <code>SanzuSinkPartitionBlocked</code> names the reason. Do not restart Connect to clear it (<a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzusinkpartitionblocked">runbook</a>).</li>
+  <li><strong>Connect busier than usual:</strong> check for <a href="monitoring.html#sanzuflownativefallback">SanzuFlowNativeFallback</a>; the Bloblang form takes about 6.9x the Connect CPU per stored row (exactly-once, 8,000 flows/s, Docker load-test stack).</li>
 </ul>
-<p>Kafka keeps <code>flows-raw</code> for 48 hours. Fix the cause before the backlog is that old.</p>
+<p>By default Kafka keeps <code>flows-raw</code> for 48 hours. Fix the cause before the backlog is that old.</p>
 
 <h2 id="dlq">The dead-letter topic is not empty</h2>
 <p><code>flows-dlq</code> holds records Connect could not decode and rows ClickHouse rejected. <strong>Check</strong> what is there with a dry run of the replay tool. It counts records by class, shows sample errors and writes nothing:</p>
@@ -294,7 +296,7 @@ make logs SERVICE=connect</code></pre>
 <p>A <em>class</em> is the stage and the ClickHouse error code. <code>decode:</code> means the record in <code>flows-raw</code> is not a flow record Connect can read. <code>insert:469</code> (a violated constraint) or <code>insert:16</code> (no such column) mean the database refused the row.</p>
 <p><strong>Fix</strong> the cause the error names, then replay that class:</p>
 <pre><code>make dlq-replay ARGS="--class insert:469"</code></pre>
-<p>Replay each record once only. Read <a href="dlq-replay.html">Replay the DLQ</a> first: it covers filters, Kubernetes, rows skipped because of input batching or because 0.1.0 wrote them, and when a second replay duplicates rows. Records stay in the topic after a replay, so a non-empty topic does not by itself mean something is still broken. The smoke test expects the topic to be empty.</p>
+<p>Replay each record once only. Read <a href="dlq-replay.html">Replay the DLQ</a> first: it covers filters, Kubernetes, rows skipped because of input batching or because 0.1.0 wrote them, and when a second replay duplicates rows (exactly-once mode recognises stored insert rows; at-least-once does not). Records stay in the topic after a replay, so a non-empty topic does not by itself mean something is still broken. The smoke test expects the topic to be empty.</p>
 
 <h2 id="rejects">ClickHouse is rejecting rows or inserts fail</h2>
 <p><strong>Check</strong> <code>make logs SERVICE=connect</code> for the error text, <code>make ps</code> for the two ClickHouse replicas, and the panel <em>Failed inserts and replication delay</em>. Connect treats the two kinds differently:</p>
@@ -307,7 +309,7 @@ make logs SERVICE=connect</code></pre>
   </tbody>
 </table>
 </div>
-<p><strong>Fix</strong> a temporary failure by restoring ClickHouse; the backlog drains by itself. For bad data, fix the cause and then <a href="#dlq">replay</a> the rows. Since 0.1.1 an upgrade runs the migrations first, so it no longer leaves new Connect pods writing to columns that are missing. Rows dead-lettered that way during a 0.1.0 upgrade can be replayed: they are 0.1.0 records, so pass <code>--include-legacy</code> if that install never ran with input batching. Details: <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</p>
+<p><strong>Fix</strong> a temporary failure by restoring ClickHouse; the backlog drains by itself. For bad data, fix the cause and then <a href="#dlq">replay</a> the rows. An upgrade runs the migrations first, so it no longer leaves new Connect pods writing to columns that are missing. Rows dead-lettered that way during a 0.1.0 upgrade can be replayed: they are 0.1.0 records, so pass <code>--include-legacy</code> if that install never ran with input batching. Details: <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</p>
 
 <h2 id="demo-alerts">Alerts fire in the demo</h2>
 <div class="table-wrap">
@@ -328,7 +330,7 @@ make logs SERVICE=connect</code></pre>
   <a class="pager-prev" href="../operate/dlq-replay.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Replay the DLQ</span></a>
   <a class="pager-next" href="../operate/security.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Security model</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/operate/troubleshooting.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/operate/troubleshooting.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/operate/troubleshooting.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/operate/troubleshooting.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.2.0</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->

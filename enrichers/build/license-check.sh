@@ -1,13 +1,14 @@
 #!/bin/sh
-# E1: no Redpanda Community License (RCL) code in the Connect binary, except the
-# packages allow-listed below. Run in the module directory (enrichers/build/connect):
+# E1: no Redpanda Community License (RCL) code in the Connect binary. Run in the
+# module directory (enrichers/build/connect), with GOFLAGS naming the patched go.mod:
 # it reads the licence header of every source file of every package the binary
 # links. Used by enrichers/build/Dockerfile (stage `license`, which the image
 # build goes through) and tests/enrichers_license.sh.
 set -eu
-# Allow-list: one "<import path> <reason>" per line. A new entry is a licensing
-# decision, not a build fix.
-allow='github.com/redpanda-data/connect/v4/internal/serviceaccount transitive import of the Apache-2.0 Kafka package (sasl); inert, because only Redpanda'\''s enterprise CLI, which this build does not use, initialises it'
+# Allow-list: one "<import path> <reason>" per line. It is empty: patches/apply.sh
+# replaces the one file that was on it. A new entry is a licensing decision, not a
+# build fix.
+allow=''
 
 # The two lines every RCL file header carries (licenses/rcl_header.go.txt).
 rcl='^// Licensed as a Redpanda Enterprise file|^// https://github.com/redpanda-data/connect/blob/main/licenses/rcl.md'
@@ -38,4 +39,4 @@ for p in $(echo "$allow" | awk '{print $1}'); do
     { echo "license-check: FAIL: allow-listed package is not a linked RCL package any more, remove it: $p" >&2; fail=1; }
 done
 [ "$fail" = 0 ] || exit 1
-echo "license-check: OK ($(echo "$files" | grep -c .) files, $n from Connect; RCL only in the allow-listed: $(echo $pkgs))"
+echo "license-check: OK ($(echo "$files" | grep -c .) files, $n from Connect; RCL: ${pkgs:-none})"

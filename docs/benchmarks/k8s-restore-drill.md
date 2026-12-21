@@ -1,9 +1,8 @@
-# Rollup disaster-recovery drill on Kubernetes (script, dry-run result, exactly-once notes)
+# Rollup disaster-recovery drill on Kubernetes (script, results, exactly-once notes)
 
 `tests/k8s/restore-drill.sh` runs the documented rollup restore end to end on a live cluster and audits the result. The
-destructive part is **not run** in this document's session: the cluster went to another unit. What was run is the
-dry-run (read-only half), shown below. The destructive half is written from the two procedures the repository
-already documents and has not been executed; its first real run is the release-0.2.0 run on the final RC.
+destructive part first ran on the 0.2.0 release candidate on the k3s lab (below, 2026-12-12); the dry run of
+2026-12-11 follows it.
 
 ## Usage
 
@@ -32,7 +31,9 @@ the table name and `toStartOfMinute` -> `toStartOfFiveMinute` / `toStartOfHour`;
 4. Close the gap: buckets newer than the backup are missing (or partial) in the restored rollups. Rebuild whole hours, from the hour of
    the backup up to the hour of now, of `flows_5m` and `flows_1h` from raw, on one replica per shard after `SYSTEM SYNC REPLICA sanzu.flows_local`
    (the documented block: it deletes the range first, so it cannot double count).
-5. Scale Connect back up, wait for the backlog (lag <= `--lag-ok`), then audit.
+5. Raise the generation (`clickhouse/raise_generation.sh --helm`, then `--check`), with Connect still at 0. If either fails, or anything after
+   the TRUNCATE did, Connect stays at 0 and the drill says what is missing. Added after the run below: **no run has done this step yet**.
+6. Scale Connect back up. It inserts nothing until 15 minutes after the raise. Wait for the backlog (lag <= `--lag-ok`), then audit.
 
 The audit (also what the dry-run runs on the live system): rollups = raw for every complete bucket of both rollups on every replica
 (cells compared are printed); after a drill also "buckets complete at the backup hold what they held before the TRUNCATE";
@@ -41,6 +42,22 @@ no `claim is waiting` in the Connect logs of the drill and `sanzu_sink_partition
 (Kafka produced, committed offsets and raw rows all grew during `--advance-wait`).
 
 `flows_1m` has a 7-day TTL and is not in the backup, so it is not touched; raw is neither in the backup nor touched.
+
+## Destructive drill on the 0.2.0 release candidate (k3s lab, 2026-12-12 17:24 UTC)
+
+Release `sanzu` on chart 0.2.0, `rc-704beae` images, exactly-once, 2 shards x 2 replicas, traffic running; a dry run at 17:23
+passed first. `tests/k8s/restore-drill.sh --yes-destroy-rollups`, exit 0, every check PASS
+(`results/k8s-restore-drill-20261212T172422Z-drill.{txt,json}`):
+
+- backup `20261212T172426Z` by the CronJob, on demand, in 8 s; before: rollups = raw, 1,256 cells, 0 differ;
+- Connect to 0 at 17:24:38; `TRUNCATE ... SYNC` + `RESTORE` of `flows_5m_local` and `flows_1h_local` in 4 s; every bucket complete at
+  the backup back (1,264 cells, 0 differ);
+- gap rebuilt from raw for the hour 17:00-18:00 by the docs/rollups.md block; Connect back to 2 at 17:25:11 (stopped 33 s);
+- after: rollups = raw for every complete bucket on every replica (1,260 cells, 0 differ), restored buckets hold what they held
+  before the TRUNCATE (1,264 cells, 0 differ), `provenance.py` 0 duplicates / 0 missing / 0 unexplained, no read-only replica and empty
+  queues, 0 `claim is waiting`, `sanzu_sink_partition_blocked_seconds` 0, ingestion advancing (Kafka +3,168, raw +3,024 in 60 s).
+
+Not covered: raw is not in the backup and was not touched; `flows_1m` neither; one backup, minutes old, at tens of flows per second.
 
 ## Dry-run on the lab (2026-12-11 20:02 UTC, release `sanzu`, 2 shards x 2 replicas, traffic running)
 
@@ -55,8 +72,8 @@ no `claim is waiting` in the Connect logs of the drill and `sanzu_sink_partition
 - ingestion in 60 s: Kafka +3,584, committed +3,488, raw rows +3,688;
 - 0 waiting claims, `sanzu_sink_partition_blocked_seconds` 0.
 
-Not exercised by the dry-run (so unproven until the first real drill): the backup job, the scale-down, TRUNCATE, RESTORE, the rebuild
-statements, the scale-up, and the post-drill comparisons. The README says the same of the restore ("not run on the live tables").
+Not exercised by this dry-run (the real drill of 2026-12-12, above, ran all of it): the backup job, the scale-down, TRUNCATE, RESTORE, the rebuild
+statements, the scale-up, and the post-drill comparisons.
 
 ## What is specific to exactly-once for a live restore
 
@@ -82,10 +99,11 @@ consumer group is left alone. Scaling Connect to 0 first is needed for the rebui
   A lookup against an *empty* raw table has no hits at all and inserts the rows plainly.
 
 **Whole-cluster rebuild (raw lost).** Then Connect's committed offsets are *ahead* of the stored data: Kafka offsets up to the committed one are acknowledged but no longer in ClickHouse.
-Connect will not re-read them by itself. The consumer group must be reset to an offset (or time) inside `flows-raw`'s retention (here
-`retention.ms` 172800000 = 48 h, `kubectl -n sanzu get kafkatopic flows-raw`), with every Connect pod stopped
-(`kafka-consumer-groups.sh --reset-offsets ... --execute` refuses an active group). On replay the sink's lookup finds no stored rows for those offsets, so each is inserted once,
-under the same dedup tokens as before. What the retention no longer holds cannot be replayed: for such an interval only the rollups from the backup exist. Two cautions,
+Connect will not re-read them by itself. With every Connect pod stopped: raise the generation (`clickhouse/raise_generation.sh`), then set the consumer
+group back with `clickhouse/replay_offsets.sh --from '<first lost hour>'`: first without `--apply` to see the plan, then with it. It reaches back as far as
+`flows-raw`'s retention (48 h by default). Do not reset by hand with `kafka-consumer-groups.sh --reset-offsets --to-datetime`: that also moves a partition that
+lags forward, over records nobody has read. The steps are in the [runbook](../operations-runbook.md), "Deleting raw rows and replaying them". On replay the sink's
+lookup finds no stored rows for those offsets, so each is inserted once, under new dedup tokens (they carry the generation). What the retention no longer holds cannot be replayed: for such an interval only the rollups from the backup exist. Two cautions,
 reasoned from the documents and **not tested here**:
 
 - Rollup double count: a replay re-inserts raw, and the materialized views push the rows into the rollups again. Rollups restored from a backup that already contain those

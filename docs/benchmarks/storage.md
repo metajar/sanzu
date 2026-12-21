@@ -483,7 +483,7 @@ population (100,000 per side, zipf) also affects the bytes per row: measure on r
 
 > ### Disk use per flow
 >
-> Measured on the zipf load generator ([docs/benchmarks/storage.md](benchmarks/storage.md)): a raw flow
+> Measured on the zipf load generator ([docs/benchmarks/storage.md](storage.md)): a raw flow
 > costs about 39 bytes in `flows` (compressed 6.5x; 36 with the enrichers off), and with the shipped
 > rollup keys a rollup row costs 16 (1m), 14.5 (5m) and 14 (1h) bytes while holding about as many rows
 > as the raw table, so the three rollups together take more disk than the raw table. Size a deployment

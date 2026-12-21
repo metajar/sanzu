@@ -1,0 +1,6 @@
+2026-12-12T10:24:38.486615565-07:00 time="2026-12-12T17:24:38Z" level=info msg="Received SIGTERM, the service is closing" @service=benthos
+2026-12-12T10:24:38.486660920-07:00 time="2026-12-12T17:24:38Z" level=warning msg="Kafka broker read failed" @service=benthos addr="sanzu-kafka-dual-1.sanzu-kafka-kafka-brokers.sanzu.svc:9093" broker=1 err="context canceled" label=flows_raw path=root.input request=Fetch
+2026-12-12T10:24:38.486667368-07:00 time="2026-12-12T17:24:38Z" level=warning msg="Kafka broker read failed" @service=benthos addr="sanzu-kafka-dual-2.sanzu-kafka-kafka-brokers.sanzu.svc:9093" broker=2 err="context canceled" label=flows_raw path=root.input request=Fetch
+2026-12-12T10:24:38.486671554-07:00 time="2026-12-12T17:24:38Z" level=warning msg="Kafka broker read failed" @service=benthos addr="sanzu-kafka-dual-0.sanzu-kafka-kafka-brokers.sanzu.svc:9093" broker=0 err="context canceled" label=flows_raw path=root.input request=Fetch
+2026-12-12T10:24:38.544916273-07:00 time="2026-12-12T17:24:38Z" level=info msg="sanzu_exit: reason=\"stopped by terminated\" code=0"
+=== 17:24:22 attach sanzu-connect-dd996f5f9-dgv64

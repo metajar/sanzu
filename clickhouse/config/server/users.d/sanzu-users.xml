@@ -6,8 +6,9 @@
   "READ ON REMOTE"; clusterAllReplicas fails with Code 497 without it) and SELECT on
   system.clusters + system.macros (shard count: getMacro needs SELECT on system.macros), system.replication_queue (is a part still being fetched)
   and system.zookeeper (is a part registered in Keeper), plus columns of system.part_log and system.query_log
-  (the heal of rollups after an unknown INSERT: which INSERT made a stored part). Same user name, profile and
-  grants as the Helm chart (deploy/helm/sanzu/templates/clickhouse/chi.yaml). Profile sanzu_ingest
+  (the heal of rollups after an unknown INSERT: which INSERT made a stored part; and the outcome of an
+  INSERT whose claim stays invisible: created or deduplicated, part_log error; and the units that finished
+  INSERTs used). Same user name, profile and grants as the Helm chart (deploy/helm/sanzu/templates/clickhouse/chi.yaml). Profile sanzu_ingest
   pins the insert semantics, identically in both, so that a server upgrade cannot change them
   (26.2 changed three of these defaults). Measured in docs/benchmarks/insert-faults.md.
     distributed_foreground_insert=1: an INSERT into the Distributed table sanzu.flows returns only
@@ -45,8 +46,9 @@
   (prometheus/prometheus.yaml). SELECT on system.parts plus SHOW TABLES on sanzu (system.parts
   lists only tables the user can see), and SELECT on exactly the rollup columns the exporters
   scrape reads (flows_1m and flows_1h, Distributed plus _local; no addresses, AS or countries).
-  Also SELECT on sanzu.rollup_reconcile and sanzu.provenance_check, the results of the rollup
-  reconciliation and of the provenance duplicate check.
+  Also SELECT on sanzu.rollup_reconcile, sanzu.distinct_reconcile, sanzu.provenance_check and
+  sanzu.provenance_cross_shard, the results of the rollup and sketch reconciliations and of the two
+  provenance duplicate checks.
   No grant on sanzu.flows / flows_local: the monitoring credential cannot read raw flows.
   Same grants as the Helm chart.
   Exposure: every published port binds to 127.0.0.1 (BIND_ADDR / FLOW_BIND_ADDR in deploy/docker),
@@ -154,6 +156,9 @@
             <quota>default</quota>
             <grants>
                 <query>GRANT INSERT, SELECT ON sanzu.*</query>
+                <!-- only the operator raises the sink's generation (clickhouse/raise_generation.sh). After the
+                     GRANT: the entries are applied in order. -->
+                <query>REVOKE INSERT, ALTER, TRUNCATE, DROP ON sanzu.sink_generation</query>
                 <query>GRANT REMOTE ON *.*</query>
                 <query>GRANT SELECT ON system.clusters</query>
                 <query>GRANT SELECT ON system.macros</query>
@@ -163,12 +168,16 @@
                 <query>GRANT SELECT ON system.replication_queue</query>
                 <query>GRANT SELECT ON system.zookeeper</query>
                 <!-- the heal of rollups left short by an unknown INSERT (docs/delivery.md): the creating INSERT's
-                     token (query_log Settings) and the original part's rows (part_log). Columns only: no
-                     query text, which holds IP literals of flow searches. -->
+                     token (query_log Settings) and the original part's rows (part_log); and whether an INSERT
+                     of a claim that stays invisible created a part or was deduplicated (part_log error, by
+                     query_id / initial_query_id; the sink refuses to start without it); and the highest unit that
+                     finished INSERTs used per partition and day, so that none is used again (query_log type,
+                     event_time and Settings, likewise required). Columns only: no query text, which holds IP
+                     literals of flow searches. -->
                 <query>GRANT SHOW COLUMNS ON system.part_log</query>
                 <query>GRANT SHOW COLUMNS ON system.query_log</query>
-                <query>GRANT SELECT(database, table, partition_id, part_name, event_type, rows, query_id, event_date, event_time, merged_from) ON system.part_log</query>
-                <query>GRANT SELECT(query_id, initial_query_id, type, event_date, Settings) ON system.query_log</query>
+                <query>GRANT SELECT(database, table, partition_id, part_name, event_type, error, rows, query_id, event_date, event_time, merged_from) ON system.part_log</query>
+                <query>GRANT SELECT(query_id, initial_query_id, type, event_date, event_time, Settings) ON system.query_log</query>
             </grants>
         </sanzu_ingest>
         <grafana>
@@ -208,7 +217,9 @@
                 <query>GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h</query>
                 <query>GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h_local</query>
                 <query>GRANT SELECT ON sanzu.rollup_reconcile</query>
+                <query>GRANT SELECT ON sanzu.distinct_reconcile</query>
                 <query>GRANT SELECT ON sanzu.provenance_check</query>
+                <query>GRANT SELECT ON sanzu.provenance_cross_shard</query>
             </grants>
         </sanzu_metrics>
     </users>

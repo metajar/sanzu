@@ -3,7 +3,8 @@
 #   check  stack-free tests: make test test-enrichment-degraded test-helm test-monitoring-rules test-release test-enrichers
 #          (needs Docker for the pinned tool images, python3, curl; no stack, no cluster)
 #   suite  the full suite: make down, make smoke, every `test*` make target, make down
-#          (needs Docker and Compose; brings the whole stack up on this host, ~5-10 min)
+#          (needs Docker and Compose; brings the whole stack up on this host; duration of
+#          the current target list not re-measured)
 # In CI ($CI set, as Woodpecker does) ci/env (project sanzu-ci, its own host ports) becomes
 # .env, so a CI run never touches a developer's stack; locally the existing .env is kept. Prints one line per target and a summary; exit 1 if any failed.
 # Full output of each target: .ci-logs/<target>.log.

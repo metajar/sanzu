@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.2.0">rev 0.2.0</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -142,22 +142,22 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Operate</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>1 of 9</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.2.0</dd></div>
   <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/values.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>values.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/Chart.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>Chart.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/clickhouse/migrations.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>clickhouse/<wbr>migrations.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/collector/deployment.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>collector/<wbr>deployment.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/kafka/users.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>kafka/<wbr>users.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
 
-<p>Helm is the package installer for Kubernetes. An <em>operator</em> is a program in the cluster that runs a complex service for you: Strimzi runs <a href="../learn/glossary.html">Kafka</a>, and the Altinity operator runs <a href="../learn/glossary.html">ClickHouse</a>. The chart is in <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/</a>, version 0.1.1.</p>
+<p>Helm is the package installer for Kubernetes. An <em>operator</em> is a program in the cluster that runs a complex service for you: Strimzi runs <a href="../learn/glossary.html">Kafka</a>, and the Altinity operator runs <a href="../learn/glossary.html">ClickHouse</a>. The chart is in <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/</a>, version 0.2.0. Upgrading a running 0.1.1 release? Read <a href="#upgrading-from-0-1-1">Upgrading from 0.1.1</a> first.</p>
 
 <h2 id="what-gets-deployed">What gets deployed</h2>
 <div class="table-wrap">
 <table>
   <thead><tr><th>Part</th><th>Default shape</th><th>Job</th></tr></thead>
   <tbody>
-    <tr><td>goflow2</td><td>3 pods behind a UDP LoadBalancer, each with a <code>udp-metrics</code> sidecar (a second container in the same pod)</td><td>Receives flows from routers (NetFlow/IPFIX 2055, sFlow 6343). The sidecar counts packets the kernel dropped before goflow2 read them.</td></tr>
+    <tr><td>goflow2 (the Sanzu build)</td><td>A Deployment of 3 pods behind a UDP LoadBalancer (or a <a href="#collector-placement">DaemonSet</a>), each with a <code>udp-metrics</code> sidecar (a second container in the same pod)</td><td>Receives flows from routers (NetFlow/IPFIX 2055, sFlow 6343). Its Kafka producer rides out a broker restart and counts what it gives up (<a href="../architecture/delivery.html">Delivery</a>). The sidecar counts packets the kernel dropped before goflow2 read them.</td></tr>
     <tr><td>Kafka (Strimzi)</td><td>3 nodes (KRaft); <code>flows-raw</code> with 24 partitions, 3 copies</td><td>Buffers records between collector and storage.</td></tr>
-    <tr><td>Redpanda Connect</td><td>3 pods in one consumer group</td><td>Decodes, enriches and inserts.</td></tr>
+    <tr><td>Redpanda Connect (the Sanzu build)</td><td>3 pods in one consumer group</td><td>Decodes, enriches and inserts: <code>exactly-once</code> delivery and the native <code>sanzu_flow</code> processor by default.</td></tr>
     <tr><td>ClickHouse (Altinity)</td><td>1 shard, 2 replicas; 3 Keeper nodes</td><td>Stores raw flows and summaries.</td></tr>
     <tr><td>Grafana</td><td>1 deployment, read-only database user</td><td>Dashboards.</td></tr>
     <tr><td>Jobs</td><td>Migrations hook Job; backup CronJob (off); DLQ replay Job (off, run on demand)</td><td>Creates and changes tables; backs up the 5-minute and hourly summaries to S3; re-sends records from the dead-letter topic.</td></tr>
@@ -170,14 +170,15 @@
 <ul>
   <li>Kubernetes 1.32 or later (a Strimzi 1.3.1 requirement). The chart is tested with kind and Kubernetes 1.35.</li>
   <li>The Strimzi operator 1.3.1 and the Altinity clickhouse-operator 0.27.4, installed once per cluster.</li>
-  <li>A LoadBalancer that can carry UDP for the collectors: MetalLB, or Cilium in BGP mode.</li>
+  <li>The two Sanzu images, <code>images.connect</code> and <code>images.goflow2</code>, in a registry your cluster can pull from. Until they are published, build them with <code>make connect-image goflow2-image</code> and push them. The chart refuses the stock <code>redpandadata/connect</code> and <code>netsampler/goflow2</code> images.</li>
+  <li>A LoadBalancer that can carry UDP for the collectors: MetalLB, or Cilium in BGP mode. Only MetalLB in layer 2 mode has been tested.</li>
   <li>A checkout of the repository (the chart is installed from it).</li>
   <li>Optional: prometheus-operator CRDs for <code>monitoring.*</code>, cert-manager for <code>clickhouse.tls.certManager</code>, metrics-server for Connect autoscaling.</li>
 </ul>
 
 <div class="callout callout-warning">
-  <p class="callout-title">What has not been tested on a real cluster</p>
-  <p>The repository's cluster test runs on a single kind node. Still to check on real multi-node hardware: the UDP LoadBalancer path with the exporter's source address preserved, pod spreading and drains, durability on real storage, throughput, cert-manager issuance, SSO and <code>connect.dataVolume</code>.</p>
+  <p class="callout-title">What has and has not been tested on a real cluster</p>
+  <p>The repository's scripted cluster test runs on a single kind node. Separately, a lab cluster of three k3s VMs (v1.37.3, ClickHouse 2 shards x 2 replicas) ran monitoring, a backup with a restore into a scratch database and, on the 0.2.0 release candidate, a restore over the live rollups, a node drain, a Kafka broker delete, a Keeper leader delete and collector placement (the reports are linked from the sections below); its storage is k3s <code>local-path</code> and its load balancer is k3s ServiceLB, with MetalLB 0.16.2 in layer 2 mode added for the <a href="#collector-placement">collector VIP</a>. Still untested: MetalLB BGP or Cilium as the UDP load balancer, a node failure behind MetalLB, cert-manager issuance, SSO, Helm 3, a storage driver that ignores <code>fsGroup</code>, and throughput on real hardware (the lab's <a href="sizing.html#the-k3s-lab-ceiling">ceiling</a> is not a capacity figure).</p>
 </div>
 
 <h2 id="install">Install</h2>
@@ -188,6 +189,12 @@
 helm install clickhouse-operator https://github.com/Altinity/clickhouse-operator/releases/download/release-0.27.4/altinity-clickhouse-operator-0.27.4.tgz \
   -n kube-system</code></pre>
     <p>If the Altinity operator runs in a namespace other than <code>kube-system</code>, set <code>clickhouse.networkPolicy.operatorNamespace</code> to match.</p></li>
+  <li><span class="step-title">Build and push the two images</span>
+    <p>Skip this if you have published images.</p>
+    <pre><code>make connect-image goflow2-image
+R=registry.example.com
+for i in sanzu-connect sanzu-goflow2; do docker tag $i:0.2.0 $R/$i:0.2.0 &amp;&amp; docker push $R/$i:0.2.0; done</code></pre>
+    <p>Set <code>images.connect</code> and <code>images.goflow2</code> to them, and name any pull Secret in the top-level <code>imagePullSecrets</code>.</p></li>
   <li><span class="step-title">Choose the enrichment data</span>
     <p>You must pick one, or the chart refuses to render with “connect: no enrichment data”. See <a href="#enrichment-data">Enrichment data</a> below.</p></li>
   <li><span class="step-title">Install the chart</span>
@@ -198,12 +205,12 @@ helm install clickhouse-operator https://github.com/Altinity/clickhouse-operator
     <pre><code>kubectl -n sanzu get kafka,kafkanodepool,kafkatopic,kafkauser,chi,chk,pods</code></pre></li>
   <li><span class="step-title">Find the collector address</span>
     <pre><code>kubectl -n sanzu get service sanzu-goflow2</code></pre>
-    <p>Point exporters at its external IP, UDP 2055 and 6343: <a href="../start/onboarding-exporter.html">Onboard an exporter</a>.</p></li>
+    <p>Point exporters at its external IP, UDP 2055 and 6343: <a href="../start/onboarding-exporter.html">Onboard an exporter</a>. Read <a href="#collector-placement">Collector placement</a> before you use a node address: a node without a goflow2 pod is not a safe target.</p></li>
   <li><span class="step-title">Open Grafana</span>
     <p>The Service is <code>ClusterIP</code> by default, so forward a port. The admin password is generated once, unless you set <code>grafana.adminSecret</code>.</p>
     <pre><code>kubectl -n sanzu get secret sanzu-grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d
 kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
-    <p>Log in as <code>admin</code> at <code>http://localhost:3000</code>. The names above assume the release is called <code>sanzu</code>.</p></li>
+    <p>Log in as <code>admin</code> at <code>http://localhost:3000</code>. The names above assume the release is called <code>sanzu</code>. To expose Grafana instead, see <a href="#grafana-access">Grafana access</a>.</p></li>
 </ol>
 
 <h2 id="enrichment-data">Enrichment data</h2>
@@ -238,7 +245,10 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
   <tbody>
     <tr><td><code>connect.dataVolume</code>, <code>connect.sampleData</code></td><td><code>{}</code>, <code>false</code></td><td>One of them is required.</td></tr>
     <tr><td><code>connect.replicas</code></td><td>3</td><td>Throughput. See <a href="sizing.html">Sizing and scaling</a>.</td></tr>
-    <tr><td><code>connect.resources</code></td><td>requests 1 CPU, 1Gi; limit 3Gi</td><td>Throughput. Keep the 3Gi limit.</td></tr>
+    <tr><td><code>images.connect</code>, <code>images.goflow2</code></td><td><code>ghcr.io/metajar/sanzu-…</code></td><td>Your own registry. The Sanzu builds are required.</td></tr>
+    <tr><td><code>connect.delivery</code></td><td><code>exactly-once</code></td><td><code>at-least-once</code> is the 0.1.x pipeline. <a href="../architecture/delivery.html">Delivery</a>.</td></tr>
+    <tr><td><code>connect.pipeline.mode</code></td><td><code>native</code></td><td><code>bloblang</code> for your own Bloblang processor in the hot path, at more CPU.</td></tr>
+    <tr><td><code>connect.resources</code></td><td>requests 1 CPU, 1Gi; limit unset: 1Gi exactly-once, 3Gi at-least-once</td><td>Throughput. See <a href="sizing.html">Sizing and scaling</a>.</td></tr>
     <tr><td><code>connect.autoscaling.enabled</code></td><td><code>false</code></td><td>Add and remove Connect pods by CPU load.</td></tr>
     <tr><td><code>kafka.topics.flowsRaw.partitions</code></td><td>24</td><td>The cap on busy Connect pods.</td></tr>
     <tr><td><code>kafka.topics.flowsRaw.retentionHours</code></td><td>48</td><td>How long Connect may be down without losing data from Kafka.</td></tr>
@@ -246,6 +256,9 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
     <tr><td><code>clickhouse.storage.size</code></td><td>500Gi</td><td>Per ClickHouse replica.</td></tr>
     <tr><td><code>clickhouse.resources</code></td><td>requests 2 CPU, 8Gi; limit 8Gi</td><td>Per replica.</td></tr>
     <tr><td><code>clickhouse.shardsCount</code></td><td>1</td><td>Spread data over more machines.</td></tr>
+    <tr><td><code>clickhouse.coldStorage.enabled</code></td><td><code>false</code> (a directory of the data volume)</td><td>A second volume for raw flows older than 3 days. Choose before parts reach the cold disk: switching later hides them.</td></tr>
+    <tr><td><code>goflow2.kind</code></td><td><code>Deployment</code></td><td><a href="#collector-placement">DaemonSet</a> when every ingress node must accept flows.</td></tr>
+    <tr><td><code>monitoring.clusterCIDRs</code></td><td>empty</td><td>Your pod and service ranges. Empty, <code>SanzuExporterClusterAddress</code> cannot fire.</td></tr>
     <tr><td><code>clickhouse.auth.existingSecret</code></td><td>empty (generated)</td><td>Bring your own database passwords.</td></tr>
     <tr><td><code>clickhouse.tls.existingSecret</code></td><td>empty (self-signed)</td><td>Bring your own certificate.</td></tr>
     <tr><td><code>goflow2.service.annotations</code>, <code>.loadBalancerIP</code></td><td>empty</td><td>Give the collectors a fixed address.</td></tr>
@@ -270,7 +283,7 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
   </tbody>
 </table>
 </div>
-<p>The chart refuses to render with other names. Since 0.1.1 these names reach every reference: the collector's topic, Connect's topics and group, the KafkaTopics and access rules, the Kafka Exporter filters, the alert rules, the Pipeline health dashboard, the migrations and the backup CronJob. 0.1.0 did not pass them through everywhere.</p>
+<p>The chart refuses to render with other names. These names reach every reference: the collector's topic, Connect's topics and group, the KafkaTopics and access rules, the Kafka Exporter filters, the alert rules, the dashboards, the migrations and the backup CronJob. 0.1.0 did not pass them through everywhere.</p>
 <div class="callout callout-warning">
   <p class="callout-title">Do not rename a running release</p>
   <p>A renamed topic is a new, empty topic, and records not yet consumed stay in the old one. A renamed consumer group has no committed offsets. Renaming the ClickHouse cluster of an existing install is not supported.</p>
@@ -295,12 +308,13 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
 
 <h2 id="upgrades">Upgrades</h2>
 <pre><code>helm upgrade sanzu deploy/helm/sanzu -n sanzu -f my-values.yaml --timeout 20m</code></pre>
+<p>Before any upgrade that changes the Connect image, the pipeline or the schema, and before a change of <code>connect.delivery</code> in either direction, scale Connect to 0, run <code>helm upgrade</code>, then scale it up again: old and new pods writing the same partitions can store rows twice.</p>
 <p>Database changes ship as numbered <em>migration</em> files. A Job applies only the new ones. It is a <a href="../learn/glossary.html#helm-hook">Helm hook</a>, a resource Helm runs at a set point of an install or upgrade: <code>post-install,pre-upgrade</code>.</p>
 <ul>
-  <li><strong>On upgrade</strong> the Job finishes before Helm applies any upgraded resource, so new Connect pods never meet an old schema. The migrations run against the ClickHouse that is already deployed, while the old Connect is still writing, so they must be additive and backward compatible. A release whose migration needs a newer ClickHouse has to upgrade ClickHouse first. Since 0.1.1; 0.1.0 ran the Job after the upgrade, and rows written to a column that did not exist yet went to the <em>dead-letter topic</em> <code>flows-dlq</code> (DLQ), where records that could not be stored are kept.</li>
+  <li><strong>On upgrade</strong> the Job finishes before Helm applies any upgraded resource, so new Connect pods never meet an old schema. The migrations run against the ClickHouse that is already deployed, while the old Connect is still writing, so they must be additive and backward compatible. A release whose migration needs a newer ClickHouse has to upgrade ClickHouse first. Releases from 0.1.1 work this way; 0.1.0 ran the Job after the upgrade, and rows written to a column that did not exist yet went to the <em>dead-letter topic</em> <code>flows-dlq</code> (DLQ), where records that could not be stored are kept.</li>
   <li><strong>On first install</strong> the Job runs after the other resources, because ClickHouse does not exist before.</li>
   <li><strong>Adding shards or replicas:</strong> on upgrade the Job waits only for the hosts already in the cluster. The new ones are created after it, and the Altinity operator copies the schema to them.</li>
-  <li><strong>Rollback:</strong> <code>helm rollback</code> runs no migrations. The schema stays at the newer version.</li>
+  <li><strong>Rollback:</strong> <code>helm rollback</code> runs no migrations. The schema stays at the newer version. Once migration <code>0213</code> has run, never roll back to a chart revision without tiered raw storage: ClickHouse cannot load <code>sanzu.flows_local</code> without the <code>sanzu_tiered</code> storage policy.</li>
   <li><strong>GitOps</strong> tools that render with <code>helm template</code> never mark a run as an upgrade, so the Job always waits for the full shard and replica count. That can hold up a scale-out until the new replicas exist. This is untested.</li>
 </ul>
 
@@ -309,20 +323,31 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
 <pre><code>kubectl -n sanzu logs job/sanzu-clickhouse-migrate --all-containers</code></pre>
 <p>If a <em>first install</em> failed, wait until <code>kubectl -n sanzu get chi</code> shows <code>Completed</code> before you retry with <code>helm upgrade</code>: the upgrade does not wait for replicas the cluster does not list yet.</p>
 
-<h3 id="upgrading-to-the-next-release">Upgrading to the next release</h3>
-<p>Unreleased: from 0.1.1 and earlier, tiered raw storage and query lanes need steps around <code>helm upgrade</code>. Run the commands in the <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md#upgrading-an-existing-release">chart README, &ldquo;Upgrading an existing release&rdquo;</a>; the order is:</p>
+<h3 id="upgrading-from-0-1-1">Upgrading from 0.1.1</h3>
+<p>A plain <code>helm upgrade</code> is not enough. Follow <a href="https://github.com/metajar/sanzu/blob/main/docs/upgrade-0.2.0.md">docs/upgrade-0.2.0.md</a>, which has the commands, the checks and the Docker path. The reasons are in the <a href="../releases/index.html#v0.2.0">release notes</a>.</p>
+<p>What cannot be undone:</p>
+<ul>
+  <li>After migration <code>0213</code> (tiered raw storage), no rollback to a chart or Docker files without it.</li>
+  <li>Migration <code>0214</code> keeps the 5-minute distinct-address sketches 30 days instead of 90. ClickHouse deletes the older ones in the background after the upgrade, and they cannot be rebuilt.</li>
+</ul>
+<p>The order for Helm:</p>
 <ol>
-  <li>Add the key <code>forensics-password</code> to the ClickHouse users Secret (your own Secret with <code>clickhouse.auth.existingSecret</code>).</li>
-  <li>In your values file set <code>images.connect</code> to your copy of the Sanzu Connect image (0.1.1 ran the stock image, which this chart refuses), and choose <code>clickhouse.coldStorage.enabled</code>. Once parts are on the cold disk (3 days later, or at once for older rows), switching hides them: the new mount is empty and nothing is copied.</li>
-  <li>Apply the new ClickHouseInstallation and wait until every replica has the <code>sanzu_tiered</code> storage policy: the migrations run before the upgrade, against the deployed ClickHouse, and need it.</li>
-  <li>Stop Connect while migration <code>0303</code> runs. Kafka keeps the flows meanwhile (48 hours by default).</li>
-  <li>Run <code>helm upgrade</code> with your values file (<code>--reuse-values</code> fails to render, because it leaves out the new defaults), then restore Connect's replicas.</li>
+  <li>Get the chart and the two Sanzu images. In your values file set <code>images.connect</code> and <code>images.goflow2</code>, delete <code>connect.pipeline.inputBatchCount</code> and <code>inputBatchPeriod</code>, set <code>monitoring.clusterCIDRs</code> with the Prometheus monitors on, and choose <code>clickhouse.coldStorage.enabled</code>. Never use <code>--reuse-values</code>.</li>
+  <li>Add the key <code>forensics-password</code> to the ClickHouse users Secret.</li>
+  <li>Apply the new ClickHouseInstallation and wait until every replica has the <code>sanzu_tiered</code> storage policy.</li>
+  <li>Stop Connect. Kafka keeps the flows meanwhile (48 hours by default), and that is also the deadline for fixing a failed upgrade.</li>
+  <li>Run <code>helm upgrade</code> with your values file, then start Connect. The collector is replaced too, and a goflow2 pod can now take longer to stop.</li>
+  <li>List the old system log tables (<code>system.&lt;name&gt;_0</code>) on every replica, and drop them once you no longer need their history. They keep their rows with no expiry until you do.</li>
 </ol>
-<p>The 5-minute distinct-address sketches older than 30 days are deleted by the upgrade. The upgrade from 0.1.1 was <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt">run on kind</a> (single node, Helm 4) with no row lost; several nodes, a real storage driver, Helm 3 and <code>existingSecret</code> were not tested.</p>
+<div class="callout callout-warning">
+  <p class="callout-title">What was tested</p>
+  <p>On 2026-12-12 the guide's Helm steps were followed end to end on the 3-node k3s lab (k3s v1.37.3, 2 shards &times; 2 replicas, Helm 4), from 0.1.1 (Helm rev 28) to the 0.2.0 release candidate images <code>rc-704beae</code>; the run produced 6 corrections to the guide. An earlier form of the Helm commands also took 0.1.1 to an unreleased build on kind (single node, 1 shard x 2 replicas, <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt">results</a>), and the system log rename was measured on Docker. Untested: the corrected guide in one full run (the corrections came after the k3s run: step 6's <code>set-last-applied</code> was checked piece by piece, the new waits and checks of steps 8 and 9 by <code>bash -n</code> and the rendered resource names), the Docker steps as a whole, Helm 3, a ClickHouse storage driver that ignores <code>fsGroup</code>, GitOps tools. The guide does not cover moving to MetalLB (<a href="#collector-placement">Collector placement</a>).</p>
+</div>
 
 <h3 id="upgrading-from-0-1-0">Upgrading from 0.1.0</h3>
 <ul>
-  <li>The new order of the migrations needs no values change. Use <code>--timeout 20m</code>.</li>
+  <li>First follow <a href="#upgrading-from-0-1-1">Upgrading from 0.1.1</a>, which covers 0.2.0. The points below are what 0.1.1 itself changed.</li>
+  <li>The order of the migrations (before the upgrade) needs no values change. Use <code>--timeout 20m</code>.</li>
   <li>Run <code>helm upgrade</code> before you run the DLQ replay Job. The upgrade gives Connect's Kafka user the extra rights the Job needs: write on the raw topic, read on the DLQ topic, and read on consumer groups whose name starts with <code>dlqReplay.group</code>.</li>
   <li>If you use your own topic or group names, remove any explicit <code>kafka.kafkaExporter.groupRegex</code> and <code>topicRegex</code>, including values carried over by <code>--reuse-values</code>. Empty values are derived from the names.</li>
   <li>The goflow2 pod gains the <code>udp-metrics</code> container. Set <code>goflow2.udpMetrics.enabled: false</code> to keep the 0.1.0 pod shape.</li>
@@ -335,19 +360,75 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
 <h2 id="replaying-the-dead-letter-topic">Replaying the dead-letter topic</h2>
 <p>A one-off Job can inspect the DLQ and, once the cause is fixed, re-send its records. It is a dry run unless you set <code>dlqReplay.dryRun=false</code>. Commands, filters and limits: <a href="dlq-replay.html">Replay the DLQ</a>.</p>
 
+<h2 id="collector-placement">Collector placement</h2>
+<p>Exporters are identified by the source address of their packets, so the goflow2 Service keeps <code>externalTrafficPolicy: Local</code>: the router's address survives, and only a node that runs a goflow2 pod handles its traffic. <code>goflow2.kind</code> chooses how the pods are placed.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th><code>goflow2.kind</code></th><th>Pods</th><th>Use when</th></tr></thead>
+  <tbody>
+    <tr><td><code>Deployment</code> (default)</td><td><code>goflow2.replicas</code> (3), spread softly over nodes, PodDisruptionBudget <code>maxUnavailable: 1</code></td><td>Exporters send to a virtual IP (VIP) and the load balancer sends traffic only to nodes with a goflow2 pod.</td></tr>
+    <tr><td><code>DaemonSet</code></td><td>One per node selected by <code>goflow2.nodeSelector</code> / <code>tolerations</code>, rolling update one node at a time, no budget; leave <code>goflow2.replicas</code> unset</td><td>Every ingress node must accept flows.</td></tr>
+  </tbody>
+</table>
+</div>
+<p>On the lab, deleting one DaemonSet pod lost 2 seconds of the exporter that sends to that node and nothing of the others (one sFlow sender per node, one packet a second).</p>
+<ul>
+  <li><strong>Send exporters to a VIP</strong>, never a fixed node address: MetalLB or another load balancer that announces only from nodes with a local goflow2 pod. <strong>Tested: MetalLB 0.16.2 in layer 2 mode with a 2-replica <code>Deployment</code>.</strong> MetalLB BGP and Cilium are untested.</li>
+  <li><strong>k3s ServiceLB is not suitable for exporters</strong>, as measured on the lab: traffic to a node without a ready goflow2 pod is delivered through the ServiceLB pod, so the exporter is recorded as that pod's address, and a UDP flow already open to a node whose goflow2 pod went away lost every packet until the pod was back. It is fine for the demo generators.</li>
+  <li><strong>A wrong address is now detected.</strong> <a href="monitoring.html#sanzuexporterclusteraddress"><code>SanzuExporterClusterAddress</code></a> (critical) fires when flows are stored with an exporter address inside <code>monitoring.clusterCIDRs</code> (on a default k3s <code>["10.42.0.0/16", "10.43.0.0/16"]</code>); <a href="monitoring.html#sanzuunknownexporter"><code>SanzuUnknownExporter</code></a> (warning) for any address not in <code>exporters.csv</code>. The install notes warn when the CIDRs are empty.</li>
+  <li><strong><code>hostPort</code> and <code>hostNetwork</code> are not offered:</strong> Pod Security <code>baseline</code> and <code>restricted</code> forbid them, and the whole namespace is <code>restricted</code>.</li>
+</ul>
+<h3 id="metallb">MetalLB beside k3s ServiceLB</h3>
+<p>Install settings used on k3s:</p>
+<ul>
+  <li>MetalLB chart value <code>loadBalancerClass: metallb.io/metallb</code>, so ServiceLB and MetalLB do not both claim a Service; ServiceLB keeps the others.</li>
+  <li><code>frrk8s.enabled: false</code>: layer 2 does not need frr-k8s.</li>
+  <li>MetalLB in its own namespace labelled Pod Security <code>privileged</code>; the Sanzu namespace stays <code>restricted</code>.</li>
+  <li>An <code>IPAddressPool</code> and an <code>L2Advertisement</code>.</li>
+  <li>Sanzu values: <code>goflow2.service.loadBalancerClass: metallb.io/metallb</code> and the annotation <code>metallb.io/loadBalancerIPs</code> with the VIP.</li>
+</ul>
+<p>An existing release cannot switch in place: <code>spec.loadBalancerClass</code> cannot be added to an existing Service. Delete the Service, then upgrade, which recreates it. Ingest pauses meanwhile (on the lab, 12&nbsp;s from the delete until the VIP was assigned). Then point the exporters at the VIP.</p>
+<pre><code>kubectl -n &lt;namespace&gt; delete svc &lt;release&gt;-goflow2
+helm upgrade &lt;release&gt; &lt;chart&gt; -n &lt;namespace&gt; -f &lt;your values&gt;.yaml</code></pre>
+<p>Measured on the lab:</p>
+<ul>
+  <li>The exporter's own address was stored for all 173,488 flows, through 6 pod deletions.</li>
+  <li>Deleting the goflow2 pod behind the VIP: the VIP moved in 0.43&ndash;0.61&nbsp;s (5 failovers of the announcing node's pod, VIP MAC polled every 0.2&nbsp;s); a sender with a fixed source port at 20 packets/s lost 0.30&ndash;0.45&nbsp;s of flows (6&ndash;9 packets, 3 runs), with no duplicates. Deleting the other pod lost nothing.</li>
+  <li>Seen once in 5 failovers, not confirmed on the node: a test generator that restarted with a new source port during the ~1&nbsp;s re-election was blackholed until it stopped sending for 45&nbsp;s (consistent with a stale UDP conntrack entry). A sender that keeps one source port was never blackholed. <code>SanzuExporterSilent</code> shows such an exporter.</li>
+  <li>Not tested: MetalLB BGP, Cilium (L2 or BGP), a DaemonSet behind MetalLB, a node failure, throughput through the VIP.</li>
+</ul>
+<p>Details: <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md#collector-placement">chart README, Collector placement</a> and <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-collector-placement.md#metallb-l2-on-the-k3s-lab">the measurements and procedure</a>.</p>
+
+<h2 id="system-logs">ClickHouse system logs</h2>
+<p>Every system log ClickHouse enables now expires: the three that hold query text (<code>query_log</code>, <code>query_thread_log</code>, <code>query_views_log</code>) after <code>clickhouse.queryLogTTLDays</code> (15), all others after <code>clickhouse.systemLogTTLDays</code> (7). The server log and <code>system.text_log</code> are at <code>information</code> (<code>clickhouse.logger</code>: 5 files of 100M); the Altinity operator's default is <code>debug</code> with 10 files of 1000M. Changing a TTL on an existing install makes ClickHouse rename the old table to <code>&lt;name&gt;_0</code> and start a new one; drop the <code>_0</code> tables by hand (<a href="#upgrading-from-0-1-1">upgrade</a>).</p>
+
+<h2 id="grafana-access">Grafana access</h2>
+<p>The bundled Grafana is a <code>ClusterIP</code> Service. Two ways to expose it:</p>
+<ul>
+  <li><strong>NodePort</strong> (labs): <code>grafana.service.type: NodePort</code> with <code>grafana.service.nodePort</code> (30000-32767) pins the port. The login travels over plain HTTP, so use it only on a trusted network.</li>
+  <li><strong>Ingress:</strong> <code>grafana.ingress.enabled</code> with <code>host</code>, optional <code>className</code> and <code>tls.secretName</code>. The chart derives <code>GF_SERVER_ROOT_URL</code> from the host unless you set it.</li>
+</ul>
+<p>For production, put single sign-on or an authenticating proxy in front and never expose the admin login over plain HTTP on an untrusted network (<a href="security.html">Security model</a>).</p>
+
+<h2 id="production">Before production</h2>
+<p><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/examples/production-values.yaml">examples/production-values.yaml</a> is a starting point for a new install: 10,000 flows/s, exactly-once, 2 ClickHouse shards x 2 replicas, monitoring, backups and a TLS Ingress; its changes for 50,000 flows/s are comments, and 50,000 flows/s was never measured. It does not install as is: fill in every <code>REPLACE</code> and <code>REPLACE_ME</code>. Walk the <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md#production-checklist">production checklist</a> with it. One trap from the lab: with node-pinned volumes, a drain of a node that holds two ClickHouse pods cannot finish, because of the operator's PodDisruptionBudget (<code>maxUnavailable: 1</code>). <code>clickhouse.antiAffinity: required</code> puts one ClickHouse pod on each node.</p>
+
 <h2 id="monitoring-hooks">Monitoring hooks</h2>
 <p>The chart does not install Prometheus. With the prometheus-operator in your cluster:</p>
 <div class="table-wrap">
 <table>
   <thead><tr><th>Value</th><th>Adds</th></tr></thead>
   <tbody>
-    <tr><td><code>monitoring.serviceMonitors.enabled</code></td><td>ServiceMonitors for goflow2 and Connect; PodMonitors for goflow2's UDP counters, ClickHouse, Keeper, Kafka brokers and the Kafka Exporter</td></tr>
+    <tr><td><code>monitoring.serviceMonitors.enabled</code></td><td>ServiceMonitors for goflow2 and Connect; PodMonitors for goflow2's UDP counters, ClickHouse (including its SQL jobs), Keeper, Kafka brokers and the Kafka Exporter</td></tr>
     <tr><td><code>monitoring.prometheusRules.enabled</code></td><td>One PrometheusRule per file in <code>prometheus/rules/</code>, plus <code>monitoring.prometheusRules.extraGroups</code></td></tr>
+    <tr><td><code>monitoring.prometheusRules.ops.enabled</code> (default <code>true</code>)</td><td>With rules enabled, the operations rules and their alerts</td></tr>
+    <tr><td><code>grafana.dashboards.operations.enabled</code> (default <code>true</code>)</td><td>The <a href="dashboards.html#sanzu-operations">Sanzu operations</a> dashboard</td></tr>
     <tr><td><code>monitoring.labels</code></td><td>Labels your Prometheus selects on, for example <code>release: kube-prometheus-stack</code></td></tr>
+    <tr><td><code>monitoring.clusterCIDRs</code></td><td>Pod and service ranges, for <a href="#collector-placement">exporter address detection</a></td></tr>
   </tbody>
 </table>
 </div>
-<p>Turn on both. The exporter alerts need the monitors as well as the rules. What each alert means: <a href="monitoring.html">Monitoring and alerts</a>.</p>
+<p>Turn on both monitors and rules. The exporter alerts need the monitors as well as the rules. This was run on the three-node k3s lab with kube-prometheus-stack 96.2.1: every Sanzu scrape job up and every rule group healthy (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-monitoring.md">results</a>; install steps in the <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md#installing-kube-prometheus-stack-for-it">chart README</a>). What each alert means: <a href="monitoring.html">Monitoring and alerts</a>.</p>
 
 <h3 id="udp-loss-ahead-of-the-collector">UDP loss ahead of the collector</h3>
 <p>Flows travel as UDP datagrams, which are not resent. A datagram that arrives while goflow2's <a href="../learn/glossary.html#receive-buffer">receive buffer</a> is full is dropped by the kernel, and goflow2 never sees it. With <code>goflow2.udpMetrics.enabled</code> (default <code>true</code>) each goflow2 pod runs the <code>udp-metrics</code> sidecar, a <a href="../learn/glossary.html#node-exporter">node-exporter</a> on port 9100 that reads the kernel's UDP counters for that pod only. It needs no <code>hostNetwork</code>, <code>hostPath</code> or capability.</p>
@@ -359,16 +440,13 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
 <p>When the alert fires:</p>
 <ol>
   <li>Check goflow2's CPU. A throttled or starved pod reads its sockets too slowly: raise <code>goflow2.resources.requests.cpu</code>, or add <code>goflow2.replicas</code>. Each exporter stays on one pod, so more replicas help only when many exporters share the load.</li>
-  <li>Raise the socket buffer on the nodes that run goflow2, for example <code>net.core.rmem_default=8388608</code> and <code>net.core.rmem_max=8388608</code>, through your node configuration. goflow2 v2.2.7 does not set its own buffer, so <code>rmem_max</code> alone changes nothing, and a pod's <code>securityContext.sysctls</code> cannot change it. Restart the Deployment afterwards.</li>
-  <li>With many exporters, open more sockets, each with its own buffer: set <code>goflow2.extraArgs</code> to <code>["-listen=netflow://:2055?count=8,sflow://:6343?count=4"]</code>. The last <code>-listen</code> wins. One exporter always lands on one socket.</li>
+  <li>Raise the socket buffer on the nodes that run goflow2, for example <code>net.core.rmem_default=8388608</code> and <code>net.core.rmem_max=8388608</code>, through your node configuration. goflow2 v2.2.7 does not set its own buffer, so <code>rmem_max</code> alone changes nothing, and a pod's <code>securityContext.sysctls</code> cannot change it. Restart the pods afterwards.</li>
+  <li>With many exporters, open more sockets, each with its own buffer: set <code>goflow2.extraArgs</code> to <code>["-listen=netflow://:2055?queue_size=1500&amp;count=8,sflow://:6343?queue_size=1500&amp;count=4"]</code>. The last <code>-listen</code> wins, so repeat <code>queue_size</code>. One exporter always lands on one socket.</li>
 </ol>
-<div class="callout callout-warning">
-  <p class="callout-title">A hard flood can run goflow2 out of memory</p>
-  <p>By default goflow2 queues up to 1,000,000 received packets per listener, with a 9000-byte buffer each, which is more than the pod's 512Mi limit. This was true in 0.1.0 too. Details: <a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/README.md</a>, “UDP loss”.</p>
-</div>
+<p>Packets goflow2 has read but not yet decoded wait in a queue bounded by <code>goflow2.queueSize</code> (1500 per listener); the excess is dropped and counted, instead of running the pod out of memory. Details: <a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/README.md</a>, “Queue bound”.</p>
 
 <h2 id="restoring-a-backup">Restoring a backup</h2>
-<p>Backups are off by default. Before a restore, make sure the schema exists (an install or upgrade runs the migrations Job) and that the cluster has as many shards as when the backup was taken. A restore needs empty target tables, so it deletes their current rows. The commands, which use your cluster name, are in <a href="../architecture/kubernetes.html">High availability and backups</a>.</p>
+<p>Backups are off by default. On the k3s lab the backup CronJob wrote to an in-cluster S3 store and the backup was restored into a scratch database, where the restored 5-minute and hourly rollups equalled the source and the raw count on every replica (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-backup.md">results</a>). Restoring over the live 5-minute and hourly rollups (Connect at 0, gap rebuilt from raw) was run once on the k3s lab on the 0.2.0 release candidate: every restored bucket held what it held before and the rollups equalled raw (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-restore-drill.md">results</a>). Before a restore, make sure the schema exists (an install or upgrade runs the migrations Job) and that the cluster has as many shards as when the backup was taken. A restore needs empty target tables, so it deletes their current rows. The commands, which use your cluster name, are in <a href="../architecture/kubernetes.html">High availability and backups</a>.</p>
 
 <h2 id="remaining-reading">Remaining reading</h2>
 <ul>
@@ -382,7 +460,7 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
   <a class="pager-prev" href="../druid/gaps.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">What you lose and what is still missing</span></a>
   <a class="pager-next" href="../operate/sizing.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Sizing and scaling</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/operate/helm-install.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/operate/helm-install.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/operate/helm-install.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/operate/helm-install.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.2.0</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->
@@ -399,11 +477,19 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
     <li><a href="#upgrades">Upgrades</a>
       <ol>
         <li><a href="#when-an-upgrade-fails">When an upgrade fails</a></li>
-        <li><a href="#upgrading-to-the-next-release">Upgrading to the next release</a></li>
+        <li><a href="#upgrading-from-0-1-1">Upgrading from 0.1.1</a></li>
         <li><a href="#upgrading-from-0-1-0">Upgrading from 0.1.0</a></li>
       </ol>
     </li>
     <li><a href="#replaying-the-dead-letter-topic">Replaying the dead-letter topic</a></li>
+    <li><a href="#collector-placement">Collector placement</a>
+      <ol>
+        <li><a href="#metallb">MetalLB beside k3s ServiceLB</a></li>
+      </ol>
+    </li>
+    <li><a href="#system-logs">ClickHouse system logs</a></li>
+    <li><a href="#grafana-access">Grafana access</a></li>
+    <li><a href="#production">Before production</a></li>
     <li><a href="#monitoring-hooks">Monitoring hooks</a>
       <ol>
         <li><a href="#udp-loss-ahead-of-the-collector">UDP loss ahead of the collector</a></li>

@@ -26,9 +26,13 @@ For each rollup `R` in `1m`, `5m`, `1h`:
 
 Connect inserts into the Distributed table `sanzu.flows`. With `internal_replication`, each insert block goes to one replica's `flows_local`. The MVs live on every replica and fire on that local insert; they write the aggregated block into that replica's `flows_R_local`, and replication copies the rollup part to the other replica. Parts fetched by replication do not fire MVs, so nothing is counted twice.
 
-**Exactly-once mode (unreleased, [delivery.md](delivery.md)).** The sink inserts into `flows_local` of the shard it computes, not into the Distributed table, and the MVs fire the same way. A block that ClickHouse deduplicates fires no MV, so a duplicate never reaches the rollups. **Raw is exact; the rollups are exact except after an in-ClickHouse MV write failure.** A failed MV push leaves the raw part committed and a rollup short; the sink re-sends the INSERT identically until it is acknowledged, which heals it (`sanzu_sink_rollups_unverified_total` counts the ones it could not). Combined with a race between two writers for the same position, the rollups can be short or over. The sink counts what it can see (`rollups_unverified`, `claims_lost`), not always. `SanzuRollupMismatch` reports it ([reconciliation](#reconciliation-raw-against-the-rollups), about 30 minutes after the hour ends) and a [rebuild from raw](#rebuild-a-rollup-from-raw) fixes it, after the provenance audit shows raw is clean.
+**Exactly-once mode ([delivery.md](delivery.md)).** The sink inserts into `flows_local` of the shard it computes, not into the Distributed table, and the MVs fire the same way. A block that ClickHouse deduplicates fires no MV, so a duplicate never reaches the rollups. **Raw is exact; the rollups are exact except after an in-ClickHouse MV write failure.** A failed MV push leaves the raw part committed and a rollup short; the sink re-sends the INSERT identically until it is acknowledged, which heals it (`sanzu_sink_rollups_unverified_total` counts the ones it could not). Combined with a race between two writers for the same unit index of a cell ([delivery.md](delivery.md#how-it-works)), the rollups can be short or over, and so can the two sketches (each of the five tables deduplicates for itself, so they can also disagree with each other). The sink counts what it can see (`rollups_unverified`, `claims_lost`), not always. `SanzuRollupMismatch` reports it ([reconciliation](#reconciliation-raw-against-the-rollups), about 30 minutes after the hour ends) and a [rebuild from raw](#rebuild-a-rollup-from-raw) fixes it, after the provenance audit shows raw is clean.
 
 The MVs see new inserts only. Rows already in `flows` when the migrations ran are not rolled up (see [Backfill](#backfill)).
+
+### Views of your own on flows_local
+
+**Exactly-once delivery mode only.** The sink checks that every INSERT left a part in the tables of `rollup_tables` and in the two shipped sketches (`flows_distinct_5m_local`, `flows_distinct_1h_local`). The target of a view of your own is compared only where it has a part; a missing part means nothing there, because the view may filter rows. The sink says so once per table in its log (WARN). If your view has no filter, so that every INSERT gives it a row, name its target in `rollup_tables` and it is checked and repaired like the shipped ones.
 
 ## Columns
 
@@ -265,7 +269,7 @@ in title, description and legend, and read `flows_distinct_5m` for ranges that s
 - With sampling, the addresses are those of stored flow records, so the value is a lower bound of the number of hosts.
 - A row with large cardinalities costs about 2 x 12.3 KB at precision 14 (two states). Sketch bytes follow the number of (bucket, exporter, interface pair, boundary pair) keys, not the flow rate. Against the dataset's 260 exporters the key population was 16,341 rows per bucket (see [Disk of the sketch tables](#disk-of-the-sketch-tables)); a real fleet's was not measured.
 - The two views add about 48 ms CPU (+16 %) per 50,000 inserted rows on top of the rollups, with a rep-to-rep spread of +-30 % on a loaded host: read it as tens of milliseconds. Connect rows/s with and without them was not measured in this study.
-- The sketch tables are not counts and are **not covered by the reconciliation** below. Rebuilding or backfilling does not apply to them.
+- The sketch tables are not counts. They **are reconciled** since migration 0218. Per closed hour and exporter (migration 0219, makes the additive rollups' check per exporter too: `rollup_reconcile` gets `differing_exporters`, because totals over exporters can cancel) the check compares `uniqCombined64Merge(14)` of each sketch's source and destination address states with raw's `uniqCombined64(14)` of `src_addr` and `dst_addr`. On ClickHouse 26.8 a sketch's merged estimate equals raw's `uniqCombined64(14)` for the same rows (per exporter, aligned boundaries; checked by the lead), so a difference is a difference in the rows. The check itself has not run on a server yet. It feeds `SanzuRollupMismatch`, can show a shortfall, but not a double (a block pushed twice changes nothing and the sketch is still right) and not a lost block whose addresses the exporter also had elsewhere in that hour. Hours before the sketches' first data are skipped (upgrades from 0.1.1). The rebuild of the three rollups below does not apply to them; their own is [here](#rebuild-a-distinct-address-sketch-from-raw).
 
 `make test-distinct-sketch` checks them against `uniqExact` on both replicas. Method, tables of error and bytes: [benchmarks/distinct-sketch.md](benchmarks/distinct-sketch.md).
 
@@ -281,7 +285,7 @@ The migration adds the indexes and starts `MATERIALIZE INDEX` for existing parts
 SELECT * FROM system.mutations WHERE database = 'sanzu' AND table = 'flows_local' AND NOT is_done
 ```
 
-Until a part is materialized, lookups on it answer as before, correctly but slowly; new parts get the index on INSERT. On a 102M-row table the first build of the granularity-4 indexes took 7.1 s (`src_addr_bf`) and 6.5 s (`dst_addr_bf`) (one replica, load average 4-23); at 50,000 flows/s the table holds about 640 times more rows, so expect minutes to tens of minutes per index per replica (extrapolated, not measured). The indexes coexist with the exactly-once projection `prov_bm`; the sink's offset lookup still reads `prov_bm`.
+Until a part is materialized, lookups on it answer as before, correctly but slowly; new parts get the index on INSERT. On a 102M-row table the first build of the granularity-4 indexes took 7.1 s (`src_addr_bf`) and 6.5 s (`dst_addr_bf`) (one replica, load average 4-23); at 50,000 flows/s the table holds about 640 times more rows, so expect minutes to tens of minutes per index per replica (extrapolated, not measured). The indexes coexist with the exactly-once projection `prov_units` (it replaced `prov_bm`); the sink's offset lookup reads `prov_units`.
 
 Wall-clock p50 and p95 under concurrency were **not measured** (no quiet window); the figures above are CPU time. Details and the method: [benchmarks/addr-lookup.md](benchmarks/addr-lookup.md).
 
@@ -293,7 +297,7 @@ A 1-hour rollup by source /24 (/48 for IPv6) and destination prefix would not ag
 
 An insert into `flows_local` and the three MV inserts it triggers are not one transaction: a crash between them can leave the raw rows stored and a rollup short, or the reverse (ClickHouse issue [104661](https://github.com/ClickHouse/ClickHouse/issues/104661), closed as not planned), and ClickHouse's [guide on insert retries](https://clickhouse.com/docs/guides/developer/deduplicating-inserts-on-retries) warns that the views can end up out of sync with the source table. Sanzu does not prevent this; it detects it.
 
-`sanzu.rollup_reconcile_mv` (migration `0201_rollup_reconcile.sql`, replaced by `0202_rollup_reconcile_48h.sql`) is a refreshable materialized view that runs on every replica every 15 minutes. It compares, per hour, `count()`, `sum(bytes)` and `sum(packets)` of that replica's `flows_local` with `sum(flow_count)`, `sum(bytes)` and `sum(packets)` of its `flows_1m_local`, `flows_5m_local` and `flows_1h_local`, and appends the result to that replica's `sanzu.rollup_reconcile` (a plain MergeTree, not replicated, rows kept 30 days).
+`sanzu.rollup_reconcile_mv` (migration `0201_rollup_reconcile.sql`, replaced by `0202_rollup_reconcile_48h.sql`: migration 0219 then also counts the exporters that differ, `differing_exporters`, so one exporter short and another over cannot cancel) is a refreshable materialized view that runs on every replica every 15 minutes. It compares, per hour, `count()`, `sum(bytes)` and `sum(packets)` of that replica's `flows_local` with `sum(flow_count)`, `sum(bytes)` and `sum(packets)` of its `flows_1m_local`, `flows_5m_local` and `flows_1h_local`, and appends the result to that replica's `sanzu.rollup_reconcile` (a plain MergeTree, not replicated, rows kept 30 days).
 
 ### Which hours are checked
 
@@ -366,7 +370,7 @@ Estimate, not measured: at a steady 16,000 flows/s all 5 regularly checked hours
 1. List the hours with the query above. Note which replicas, which rollups and the sign of the difference.
 2. Rule out the passing cases: a replica that is catching up (`system.replication_queue`), or late data still arriving (consumer lag, a DLQ replay). Wait for them to finish and check again.
 3. Decide which side is wrong. **Rebuilding assumes the raw rows are right**, and it overwrites the rollup. First run the provenance audit for the hour ([schema.md](schema.md#audit)), or look at `SanzuProvenanceDuplicates`.
-   - **Exactly-once mode (unreleased, [delivery.md](delivery.md)).** If raw has 0 duplicate `(partition, offset)` pairs and no rows are missing against Kafka, **raw is authoritative: rebuild all three rollups from it.** In this mode a rollup can differ from raw after a rollup push failed inside ClickHouse. One failing push aborts all three pushes of that INSERT, and when a second writer raced for the same position all three rollups can end up over raw by the same remainder and agree with each other: their agreement is no sign that raw is wrong. A rebuild from raw fixes this case (verified in the fault tests, [benchmarks/exactly-once.md](benchmarks/exactly-once.md)). If the audit does find duplicate rows in raw, treat the hour as in at-least-once mode below.
+   - **Exactly-once mode ([delivery.md](delivery.md)).** If raw has 0 duplicate `(partition, offset)` pairs and no rows are missing against Kafka, **raw is authoritative: rebuild all three rollups from it.** In this mode a rollup can differ from raw after a rollup push failed inside ClickHouse. One failing push aborts all three pushes of that INSERT, and when a second writer raced for the same unit index all three rollups can end up over raw by the same remainder and agree with each other: their agreement is no sign that raw is wrong. A rebuild from raw fixes this case (verified in the fault tests, [benchmarks/exactly-once.md](benchmarks/exactly-once.md)). If the audit does find duplicate rows in raw, treat the hour as in at-least-once mode below.
    - **At-least-once mode.** If the audit reports duplicate rows and raw is above a rollup, raw holds a block twice and that rollup is right: do not rebuild it. That happened after ClickHouse was killed mid-insert ([benchmarks/insert-faults.md](benchmarks/insert-faults.md)), sometimes with one rollup doubled along with raw and the others right, so a rollup that agrees with raw is not proof that raw is right. Removing duplicate raw rows is not documented yet; leave such an hour as it is and record it. With no duplicate rows reported:
      - One or two rollups differ from raw and another agrees with raw: rebuild the ones that differ.
      - All three rollups agree with each other and differ from raw: the raw table may be the wrong side (it lost a block, or doubled one outside the audited window). Do not rebuild until you know. Compare `flows_local` on the other replica, and check ClickHouse's logs around the hour for crashes and failed inserts.
@@ -376,13 +380,21 @@ Record what happened: a mismatch means an insert went wrong somewhere.
 
 ## Rebuild a rollup from raw
 
+This section rebuilds `flows_1m`, `flows_5m` and `flows_1h`; the two distinct-address sketches have [their own rebuild](#rebuild-a-distinct-address-sketch-from-raw) (run in a single-server test, not on a replicated cluster).
+
 Delete the rollup rows of the time range, then insert them again from the raw rows. **Never run the `INSERT` on its own**: the rollups are SummingMergeTree tables, so rows inserted a second time are added to the first, and the range counts twice (reconciliation then shows a negative difference).
 
-Conditions:
+### Connect during a rebuild (exactly-once mode)
+
+**Stop Connect for every rebuild:** scale Connect to 0, check that no INSERT by `sanzu_ingest` is running, rebuild, raise the generation (`clickhouse/raise_generation.sh`), start Connect. No DLQ replay runs during the rebuild. The generation raise protects raw's unit numbers; an INSERT that is less than an hour old may still be sent again by the sink, and then its rows would be in the rollup twice. A way to rebuild a settled hour while Connect runs is not shown to be safe, so it is not offered.
+
+Deleting rollup rows **without** rebuilding them needs the raise too ([delete-and-replay](operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)). In at-least-once mode there is no raise: keep Connect and any DLQ replay away from the range.
+
+Conditions of the rebuild itself:
 
 - The range is whole hours, `from` inclusive to `to` exclusive.
 - The raw rows of the whole range still exist and are complete (raw is kept 15 days). Rebuilding an hour whose raw rows have expired deletes the only copy.
-- Nothing is writing into the range while you rebuild: no consumer lag reaching back to it and no DLQ replay. A row that arrives between the delete and the insert is rolled up by the MV and again by your insert.
+- Nothing may WRITE rows into the range between your delete and your insert: Connect is at 0 and no DLQ replay runs. A row that arrives in between is rolled up by the MV and again by your insert. While Connect stands still nothing arrives, and rows that Connect stores after the restart reach the rollup through the view, once. This holds in exactly-once mode ([above](#connect-during-a-rebuild-exactly-once-mode)) and in at-least-once mode.
 - Run it on one replica of each affected shard, against the `_local` tables, after `SYSTEM SYNC REPLICA sanzu.flows_local`. Replication takes the change to the other replicas. Do not use the Distributed tables: with more than one shard they would put the rebuilt rows on other shards than their raw rows.
 
 Optionally keep a copy of what you are about to delete:
@@ -430,11 +442,37 @@ The `INSERT` has no column list, so the `SELECT` must list **exactly the columns
 
 Keep `SET deduplicate_insert = 'disable'`. ClickHouse remembers the hashes of recent inserts into a Replicated table, also after their rows are deleted. On 26.8.55.16 (2026-12-08), an `INSERT ... SELECT` with a fixed row order, repeated after a `DELETE`, was silently skipped with the default settings and left the hour empty; `insert_deduplicate = 0` did not prevent it, because `deduplicate_insert` supersedes it. (The same statement without an explicit order was not skipped in that run; do not rely on that.)
 
+### Rebuild a distinct-address sketch from raw
+
+For `flows_distinct_5m` and `flows_distinct_1h`, under the same conditions as the three rollups: the same [rule about Connect](#connect-during-a-rebuild-exactly-once-mode), whole hours, raw holds the whole range (15 days; the sketches themselves are kept 90 and 365 days, so a sketch of an older hour cannot be rebuilt), run on one replica of each affected shard against the `_local` tables after `SYSTEM SYNC REPLICA sanzu.flows_local`. **Tested only in part:** the statements are the `SELECT` of the sketch views (migration 0211) in the delete-first form of the rebuild above. They were run on ClickHouse 26.8.55.16 in a single-server test without replication (`clickhouse local`, 340,000 raw rows over 4 hours; in two hours the sketches lacked raw rows or held 5,000 addresses that raw does not have): before, 7,640 of 15,360 groups (5m) and 640 of 1,280 (1h) were wrong; after, 0 and 0 over all 4 hours, the neighbouring hours were untouched, and a second run changed nothing. Not run on a replicated cluster, with the Replicated engine, or with Connect running. Keep `SET deduplicate_insert = 'disable'`. Do it for `flows_distinct_5m_local` with `toStartOfFiveMinutes`, and again for `flows_distinct_1h_local` with `toStartOfHour`:
+
+<!-- sketch-rebuild-sql (not run by tests/rollups.sh) -->
+```sql
+SET deduplicate_insert = 'disable';
+
+ALTER TABLE sanzu.flows_distinct_5m_local
+    DELETE WHERE time_received >= {from:DateTime} AND time_received < {to:DateTime}
+    SETTINGS mutations_sync = 2;
+
+INSERT INTO sanzu.flows_distinct_5m_local
+SELECT
+    toStartOfFiveMinutes(time_received) AS time_received,
+    exporter_address, in_if_index, out_if_index, in_if_boundary, out_if_boundary,
+    uniqCombined64State(14)(src_addr) AS src_addrs,
+    uniqCombined64State(14)(dst_addr) AS dst_addrs
+FROM (SELECT * FROM sanzu.flows_local
+      WHERE time_received >= {from:DateTime}
+        AND time_received < {to:DateTime})
+GROUP BY ALL;
+```
+
+The delete matters: a sketch only grows, so an address that does not belong to the hour (the **over** case) stays unless the rows are deleted first. Afterwards run `SYSTEM REFRESH VIEW sanzu.distinct_reconcile_mv` on every replica and check that the newest rows no longer differ.
+
 A rebuild only re-adds the raw rows as they are stored. It does **not** re-enrich: names, boundaries, countries and sampling rates were set when each flow was ingested, and a corrected inventory applies to flows ingested after Connect loads it. No procedure here changes them afterwards.
 
 ## Backfill
 
-The MVs see new inserts only, so rows stored before they existed are not in the rollups. To add them, [rebuild](#rebuild-a-rollup-from-raw) the hours concerned, for each rollup. Because the rebuild deletes first, it cannot double count, including for rows near the cut-over that the MVs had already rolled up. Backfill copies the stored column values; it cannot fill in enrichment that was empty at ingest. The raw table holds only 15 days, so a backfill can recover at most that much history.
+The MVs see new inserts only, so rows stored before they existed are not in the rollups. To add them, [rebuild](#rebuild-a-rollup-from-raw) the hours concerned, for each rollup. Because the rebuild deletes first, it cannot double count, including for rows near the cut-over that the MVs had already rolled up. In exactly-once mode follow [the rule about Connect](#connect-during-a-rebuild-exactly-once-mode). Backfill copies the stored column values; it cannot fill in enrichment that was empty at ingest. The raw table holds only 15 days, so a backfill can recover at most that much history.
 
 ## Tests
 

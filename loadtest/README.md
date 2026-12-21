@@ -219,8 +219,10 @@ measurements are attributable to the cardinality, not to a 20k-record pool.
 | `LOADTEST_POOL` | 20000 | Pre-encoded records the loader picks from (more = more variety, slower start-up) |
 | `CONNECT_THREADS`, `CONNECT_BATCH_COUNT`, `CONNECT_MAX_IN_FLIGHT`, `CONNECT_CHECKPOINT_LIMIT`, `CONNECT_INPUT_BATCH_COUNT`, `CONNECT_INPUT_BATCH_PERIOD` | empty (pipeline default) | Passed through to Connect (`connect/pipeline.yaml`) |
 | `LOADTEST_ENRICHERS` | 0 | 1 turns on netbox_device, netbox_interface and customer, with the bench fleet in a NetBox test double (`enrichers.override.yaml`; [results](../docs/benchmarks/enrichers.md)) |
+| `LOADTEST_FSYNC` | 0 | Durability of INSERTs on `flows_local` and its five view targets, set on every replica after the start and read back (`fsync.py`): 1 = `fsync_after_insert` + `fsync_part_directory`; 2 = also `min_compressed_bytes_to_fsync_after_fetch=1`; 3 = the two of 1 on `flows_local` only; 4 = the three of 2 on `flows_local` only. The report has the values, the sink's INSERT latency and the syncs per INSERT and per part |
 | `LOADTEST_KEEP` | 0 | 1 leaves the stack running after the report |
 | `LOADTEST_SAMPLE_S`, `LOADTEST_DRAIN_MAX_S` | 10, 300 | Sample period; max wait for lag 0 after the loader stops |
+| `LOADTEST_WARMUP_S` | 20 % of the run, at least 10 | Seconds after the first record that are left out of the measured window |
 
 With more than one Connect replica, Prometheus scrapes `connect:4195`, which
 resolves to one replica at a time: Connect metrics are then partial. The report's
@@ -234,7 +236,9 @@ own numbers come from ClickHouse, Kafka offsets and `docker stats`, not from Con
 | stored | Rows in `sanzu.flows` with `time_received` >= run start (the generator is off, so all are loader rows) |
 | loss, duplicates | `max(0, produced - stored) / produced`; `stored - produced` when at-least-once redelivery duplicated rows. Duplicates are `n/a (not drained)` when the backlog did not drain within `LOADTEST_DRAIN_MAX_S`, since unconsumed records would hide them, and loss is then backlog, not loss |
 | sustained | Rows/s into ClickHouse between the end of warm-up (20 % of the run, >= 10 s) and the loader stop: slope of the stored count |
-| consumer lag | `kafka_consumergroup_lag` of `sanzu-connect` from Prometheus (kafka-exporter, 15 s scrape), max and mean of the samples |
+| consumer lag | Start, end and growth (lines `window`): committed and log end offsets from Kafka itself at two points, after the warm-up and before the loader stops; beside it the growth of produced minus stored rows, which is finer because commits move in jumps. Max, mean and the timeline: `kafka_consumergroup_lag` from Prometheus (15 s scrape) |
+| what was the limit | Lines `window`: per container the cores used of its limit, the share of throttled periods and of time waiting for the disk (cgroup v2), and how busy the disk was |
+| Keeper | Lines `keeper`: reads and writes per second and per INSERT, memory, raw parts listed (`loadtest/keeper.py`) |
 | time-to-queryable | `now - max(time_received)` of stored rows each sample while producing (p50/p99/max). `time_received` has 1 s resolution, so values under ~1 s mean "current" |
 | drain | Seconds from the loader stop until the last row was queryable (sample resolution: 5 s) |
 | cpu cores | `docker stats` CPU % / 100 summed per tier (loader, kafka = broker, connect, clickhouse = servers + keeper, other), avg and max over the steady samples |

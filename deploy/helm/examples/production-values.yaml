@@ -52,7 +52,7 @@ goflow2:
   replicas: 3
   service:
     annotations: {}
-    # metallb.universe.tf/loadBalancerIPs: 192.0.2.10     # your LB's annotation / loadBalancerIP
+    # metallb.io/loadBalancerIPs: 192.0.2.10              # your LB's annotation / loadBalancerIP
 
 # ---------------------------------------------------------------- Connect
 # 3 replicas x 2 CPU = 6 cores at 10,000 flows/s: LB-B plans Connect at 70 % of its cores at the
@@ -92,9 +92,8 @@ connect:
 # a single RF-1 broker at 20,000-32,000 flows/s, used 0.35 cores on average, 1.8 at most (LB-B,
 # resources table); RF 3 on Strimzi writes about three times as much (LB-B says "expect"; not
 # measured on Kubernetes), so the default 1 CPU is kept rather than reduced.
-# Retention: flows-raw 48 h (chart default). The chart refuses retentionHours + 24 h above the 15 days
-# (360 h) of the raw table's TTL: with exactly-once a record still in Kafka after its raw row
-# expired would be stored again. 48 h is the time you have to fix Connect or ClickHouse before the
+# Retention: flows-raw 48 h (chart default). With exactly-once the chart refuses more than 281 h:
+# rows older than 312 h (the raw table's 15-day TTL less 48 h) go to flows-dlq instead of being stored. 48 h is the time you have to fix Connect or ClickHouse before the
 # lag alerts' retention headroom reaches zero (SanzuKafkaRetentionHeadroomLow / Critical: docs/operations-runbook.md).
 #
 # Storage per broker = flows/s x bytes per record x retention seconds (RF 3 on 3 brokers puts one
@@ -165,12 +164,15 @@ clickhouse:
     requests: {cpu: "2", memory: 8Gi}
     limits: {memory: 8Gi}
   # Keeper: 3 nodes (quorum). CPU: EO measured 30.8 CPU-s per 1M rows for exactly-once, 0.31 cores
-  # at 10,000 flows/s for the whole cluster: the chart's 250m request is kept. Memory: the Docker
-  # runs used a 512 MB limit (LB-B, resources table; use not recorded); the chart's 512Mi request / 1Gi limit is kept. Storage 10Gi is the
-  # chart default; Keeper's znode growth with the 100,000-block dedup window was NOT measured
-  # (EO item 4): watch the Keeper volume (kubelet_volume_stats_*) in the first weeks.
+  # at 10,000 flows/s for the whole cluster: the chart's 250m request is kept. Memory: exactly-once
+  # Keeper holds the deduplication records of 6 tables per shard (window 250000, about 500 B per record,
+  # measured on 26.8); with 2 shards the worst case (over 69 INSERT/s per shard for an hour) needs 4Gi, the
+  # chart's 3Gi covers the baseline: deploy/helm/README.md, Memory (table). The request stays at the chart's
+  # 512Mi. Storage 10Gi is the chart default; watch the Keeper volume (kubelet_volume_stats_*) in the first weeks.
   keeper:
     replicas: 3
+    resources:
+      limits: {memory: 4Gi}   # 2 shards, worst case: README Memory table
     antiAffinity: required    # one Keeper pod per node: needs >= 3 nodes (see Placement below)
     topologyKey: kubernetes.io/hostname
     storage:
@@ -276,6 +278,7 @@ grafana:
 #   clickhouse:                       # 612 (CP, 1x2 Docker) to 2,120 (K8S, 2x2, under steal) CPU-s per 1M rows x 50,000 =
 #                                     #   31-106 cores over 8 replicas = 3.8-13 each, /0.7 = 5.5-19. The upper end is probably
 #                                     #   high (per-part cost falls per row as INSERTs grow); measure at each ramp step.
+#     keeper: {resources: {limits: {memory: 6Gi}}}   # 4 shards at the worst case: README Memory table (3Gi is not enough)
 #     shardsCount: 4                  # ST: 27.8 TB per replica for one shard at 50,000 flows/s -> 7.0 TB with 4 shards
 #     replicasCount: 2                #   (raw 2.50 + 1m 0.46 + 5m 5.27 + 1h 19.57 = 27.8, plus sketches <= 1.35 TB (5m, 30 d)
 #     storage: {size: 10Ti}           #   and <= 3.5 TB (1h), /4 shards = ~1.2 TB: ~8.2 TB, +20 % = 9.9 TB -> 10Ti).

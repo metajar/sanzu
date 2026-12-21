@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sanzu for Druid users · Sanzu</title>
-<meta name="description" content="Apache Druid, Imply and Sanzu compared for NetFlow: what you gain, what you lose, how Sanzu can double count today, and where the study's authors still disagree.">
+<meta name="description" content="Apache Druid, Imply and Sanzu compared for NetFlow: what you gain, what you lose, when Sanzu can double count, and where the study's authors still disagree.">
 <meta name="sanzu:source" content="docs/research/druid-v2/README.md docs/research/druid-v2/comparison.md docs/research/druid-v2/recommendations.md CHANGELOG.md docs/benchmarks/insert-faults.md docs/rollups.md docs/schema.md docs/enrichers.md">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/druid/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Sanzu">
 <meta property="og:title" content="Sanzu for Druid users · Sanzu">
-<meta property="og:description" content="Apache Druid, Imply and Sanzu compared for NetFlow: what you gain, what you lose, how Sanzu can double count today, and where the study&#x27;s authors still disagree.">
+<meta property="og:description" content="Apache Druid, Imply and Sanzu compared for NetFlow: what you gain, what you lose, when Sanzu can double count, and where the study&#x27;s authors still disagree.">
 <meta property="og:url" content="https://sanzu.henrynetworks.com/druid/">
 <meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
 <meta property="og:image:width" content="1200">
@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.2.0">rev 0.2.0</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -142,7 +142,7 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Coming from Apache Druid</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>1 of 3</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.2.0</dd></div>
   <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/research/druid-v2/README.md">docs/<wbr>research/<wbr>druid-v2/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/research/druid-v2/comparison.md">docs/<wbr>research/<wbr>druid-v2/<wbr>comparison.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/research/druid-v2/recommendations.md">docs/<wbr>research/<wbr>druid-v2/<wbr>recommendations.md</a><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md">docs/<wbr>benchmarks/<wbr>insert-faults.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/<wbr>rollups.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/<wbr>schema.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichers.md">docs/<wbr>enrichers.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
@@ -151,8 +151,7 @@
 <div class="callout callout-note">
   <p class="callout-title">How to read the labels</p>
   <ul>
-    <li>Statements about Sanzu describe release <strong>0.1.1</strong>, which this site documents, unless they say <strong>unreleased (in the next release)</strong>. That work is merged into the repository but not in a release. It can still change.</li>
-    <li><strong>In progress, unreleased</strong> means it is being built and nothing more is promised here.</li>
+    <li>Statements about Sanzu describe release <strong>0.2.0</strong>, which this site documents. <strong>New in 0.2.0</strong> marks what 0.1.1 did not have.</li>
     <li>Statements about Druid come from the Apache documentation as of Druid 39.0.0, released 19 Nov 2026 (https://druid.apache.org/downloads/). Source URLs outside GitHub are given as text.</li>
     <li><strong>Not verified</strong> means the study found no source. No number on these pages comes from a test of Druid and Sanzu on the same workload, because no such test exists.</li>
   </ul>
@@ -165,7 +164,7 @@
   <li><a href="migration.html">Move a Druid NetFlow setup</a>: concept map, steps 0 to 7, the three clocks, the query translation crib.</li>
   <li><a href="gaps.html">What you lose and what is still missing</a>: each gap with its status.</li>
 </ul>
-<p>The study behind these pages is a two-model review of Druid and Imply, checked by an independent reviewer who first disagreed on 12 points and then agreed after the fixes (<a href="https://github.com/metajar/sanzu/blob/main/docs/research/druid-v2/README.md">docs/research/druid-v2/README.md</a>). It was written against 0.1.1 and unreleased branches. Several of those branches have since merged, and the sentences below were updated to what the repository says now.</p>
+<p>The study behind these pages is a two-model review of Druid and Imply, checked by an independent reviewer who first disagreed on 12 points and then agreed after the fixes (<a href="https://github.com/metajar/sanzu/blob/main/docs/research/druid-v2/README.md">docs/research/druid-v2/README.md</a>). It was written against 0.1.1 and work then unreleased. That work is in 0.2.0, and the sentences below were updated to what the repository says now.</p>
 
 <h2 id="summary">One-page summary</h2>
 <h3 id="what-sanzu-is">What Sanzu is</h3>
@@ -173,7 +172,7 @@
 <ul>
   <li><strong>Collect:</strong> goflow2 collectors.</li>
   <li><strong>Transport:</strong> Kafka.</li>
-  <li><strong>Enrich:</strong> Redpanda Connect stamps exporter, interface, prefix and GeoIP attributes on each flow (<a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/enrichment.md</a>). Enrichers for NetBox and customer prefixes are unreleased (in the next release), off by default.</li>
+  <li><strong>Enrich:</strong> Redpanda Connect stamps exporter, interface, prefix and GeoIP attributes on each flow (<a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/enrichment.md</a>). Enrichers for NetBox and customer prefixes are new in 0.2.0, off by default.</li>
   <li><strong>Store:</strong> ClickHouse, with a raw flow table and three rollups (<a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a>).</li>
   <li><strong>View:</strong> Grafana dashboards.</li>
   <li><strong>Deploy:</strong> Docker Compose for evaluation, a Helm chart for production.</li>
@@ -184,7 +183,7 @@
 
 <h3 id="what-you-mainly-gain">What you mainly gain</h3>
 <ul>
-  <li><strong>A flow model you do not have to build.</strong> Collector, decoding, enrichment, schema, rollups, dashboards and alert rules ship together and are tested together. An operations runbook (<a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md">docs/operations-runbook.md</a>), an operations dashboard and operations alerts are unreleased (in the next release).</li>
+  <li><strong>A flow model you do not have to build.</strong> Collector, decoding, enrichment, schema, rollups, dashboards and alert rules ship together and are tested together. An operations runbook (<a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md">docs/operations-runbook.md</a>), an operations dashboard and operations alerts are new in 0.2.0.</li>
   <li><strong>Fewer kinds of server.</strong>
     <ul>
       <li>Storage and coordination are two server types, ClickHouse and ClickHouse Keeper, against six Druid process roles plus ZooKeeper.</li>
@@ -192,22 +191,22 @@
       <li>Kafka, Connect and goflow2 come on top. A Druid flow pipeline needs a collector and a stream too.</li>
     </ul>
   </li>
-  <li><strong>Exact defaults for counting.</strong> ClickHouse <code>COUNT(DISTINCT)</code> is <code>uniqExact</code> (https://clickhouse.com/docs/sql-reference/aggregate-functions/reference/count), and ranking uses an exact GROUP BY. Druid SQL defaults both <code>useApproximateCountDistinct</code> and <code>useApproximateTopN</code> to true (https://druid.apache.org/docs/latest/querying/sql-query-context/). Sampled traffic is still an estimate in both systems. Unreleased (in the next release): Sanzu dashboards show the sampling error next to scaled values (see <a href="#guarantees">Guarantees and accuracy</a>).</li>
+  <li><strong>Exact defaults for counting.</strong> ClickHouse <code>COUNT(DISTINCT)</code> is <code>uniqExact</code> (https://clickhouse.com/docs/sql-reference/aggregate-functions/reference/count), and ranking uses an exact GROUP BY. Druid SQL defaults both <code>useApproximateCountDistinct</code> and <code>useApproximateTopN</code> to true (https://druid.apache.org/docs/latest/querying/sql-query-context/). Sampled traffic is still an estimate in both systems. New in 0.2.0: Sanzu dashboards show the sampling error next to scaled values (see <a href="#guarantees">Guarantees and accuracy</a>).</li>
   <li><strong>Native IPv6 storage</strong> for raw flow addresses, with IPv4 mapped into IPv6 (<a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/schema.md</a>).</li>
 </ul>
 
 <h3 id="what-you-mainly-lose">What you mainly lose</h3>
 <ul>
-  <li><strong>Exactly-once publication from Kafka.</strong> Druid commits segments and Kafka offsets in one metadata transaction (https://druid.apache.org/docs/latest/design/storage/). Sanzu 0.1.1 is at-least-once (an unreleased exactly-once mode stores raw once: <a href="../architecture/delivery.html#exactly-once-mode-unreleased">Delivery</a>). After a consumer crash, or any consumer-group rebalance, uncommitted batches are re-read and can be stored twice, in raw and in every rollup. See <a href="#double-counting">Double counting today</a>.</li>
+  <li><strong>One transaction for everything published.</strong> Druid commits segments and Kafka offsets in one metadata transaction (https://druid.apache.org/docs/latest/design/storage/). Sanzu 0.2.0 stores each Kafka record once in raw by default (exactly-once mode, <a href="../architecture/delivery.html">Delivery</a>), but raw and the three rollups are not one atomic commit: after an in-ClickHouse write failure a rollup can differ from raw until it is healed or rebuilt. The optional at-least-once mode can store a re-read batch twice. See <a href="#double-counting">Double counting</a>.</li>
   <li><strong>Long raw history.</strong> Sanzu keeps source and destination addresses and ports for 15 days, in raw only. The 90-day and 365-day rollups have none (<a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a>). Druid can keep raw-grain segments in deep storage and query them, with conditions (https://druid.apache.org/docs/latest/querying/query-deep-storage/).</li>
   <li><strong>Off-key filtering by index.</strong>
     <ul>
       <li>Druid string dimensions get bitmap indexes: <code>createBitmapIndex</code> defaults to true (https://druid.apache.org/docs/latest/ingestion/ingestion-spec/). &ldquo;Only string columns and columns produced with the 'auto' ingestion spec &hellip; have bitmap indexes&rdquo; (https://druid.apache.org/docs/latest/querying/filters/).</li>
-      <li>Sanzu's raw table is sorted by time bucket, exporter and interfaces, with no secondary index on addresses, AS or ports (<a href="https://github.com/metajar/sanzu/blob/main/clickhouse/migrations/0001_flows.sql">0001_flows.sql</a>). A filter on an IP scans the time range.</li>
+      <li>Sanzu's raw table is sorted by time bucket, exporter and interfaces (<a href="https://github.com/metajar/sanzu/blob/main/clickhouse/migrations/0001_flows.sql">0001_flows.sql</a>). New in 0.2.0, <code>bloom_filter</code> skip indexes help a search for one exact address; CIDR ranges and busy hosts still scan the time range, and there is no index on AS or ports (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/addr-lookup.md">addr-lookup.md</a>).</li>
       <li>The speed difference is not verified.</li>
     </ul>
   </li>
-  <li><strong>Current-value lookups, analyst-owned cubes, service tiers, native Druid clients.</strong> (Two query lanes are unreleased.) Sanzu stamps attributes at processing time. Its dashboards are provisioned JSON: &ldquo;Edits made in the UI cannot be saved&rdquo; (<a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/README.md">grafana/dashboards/README.md</a>).</li>
+  <li><strong>Current-value lookups, analyst-owned cubes, service tiers, native Druid clients.</strong> (0.2.0 has two query lanes, not service tiers.) Sanzu stamps attributes at processing time. Its dashboards are provisioned JSON: &ldquo;Edits made in the UI cannot be saved&rdquo; (<a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/README.md">grafana/dashboards/README.md</a>).</li>
 </ul>
 
 <h3 id="is-it-easier-to-run">Is it easier to run?</h3>
@@ -219,7 +218,7 @@
 </ul>
 
 <h2 id="comparison">The comparison</h2>
-<p>Three columns: Apache Druid self-hosted, Imply (Enterprise, Hybrid or Polaris) and Sanzu 0.1.1. Where a row changed after 0.1.1, the Sanzu cell says so.</p>
+<p>Three columns: Apache Druid self-hosted, Imply (Enterprise, Hybrid or Polaris) and Sanzu 0.2.0. Where a row changed after 0.1.1, the Sanzu cell says so.</p>
 
 <h3 id="run-it">Running it</h3>
 <div class="table-wrap">
@@ -229,7 +228,7 @@
     <tr><th scope="row">Components to run</th>
       <td>Coordinator, Overlord, Broker, Historical, MiddleManager with Peons or Indexer (https://druid.apache.org/docs/latest/design/architecture/); Router &ldquo;if used&rdquo; (https://druid.apache.org/docs/latest/tutorials/cluster/). For flows, also a collector and Kafka.</td>
       <td>Enterprise: Druid plus Imply Manager and Pivot (https://docs.imply.io/2026.10/install/) and Clarity (https://docs.imply.io/lifecycle-policy/), run by you. Hybrid: Imply runs the control plane, the data plane is in your AWS VPC (https://docs.imply.io/2026.10/cloud-overview/). Polaris: Imply runs Druid. In all three you still run a collector and a stream source for flows.</td>
-      <td>goflow2, Kafka, Redpanda Connect, ClickHouse, ClickHouse Keeper, Grafana. Helm defaults: 3 goflow2, 3 Kafka, 3 Connect, 1 shard of 2 ClickHouse replicas, 3 Keeper, 1 Grafana. Docker Compose is for evaluation and is not HA. The Connect image becomes the Sanzu build <code>sanzu-connect</code> (same upstream Redpanda Connect 4.121.0 plus the enrichers) in the next release.</td></tr>
+      <td>goflow2, Kafka, Redpanda Connect, ClickHouse, ClickHouse Keeper, Grafana. Helm defaults: 3 goflow2, 3 Kafka, 3 Connect, 1 shard of 2 ClickHouse replicas, 3 Keeper, 1 Grafana. Docker Compose is for evaluation and is not HA. New in 0.2.0, goflow2 and Connect are Sanzu builds: <code>sanzu-goflow2</code> (goflow2 v2.2.7 with producer flags) and <code>sanzu-connect</code> (upstream Redpanda Connect 4.121.0 plus the enrichers and the native pipeline).</td></tr>
     <tr><th scope="row">External dependencies</th>
       <td>ZooKeeper (3 or 5 nodes), or Kubernetes discovery, labelled EXPERIMENTAL (https://druid.apache.org/docs/latest/development/extensions-core/kubernetes/); a replicated MySQL or PostgreSQL metadata store; deep storage (https://druid.apache.org/docs/latest/operations/high-availability/).</td>
       <td>Enterprise: as Apache. Hybrid: AWS account, VPC peering. Polaris: none to run.</td>
@@ -237,15 +236,15 @@
     <tr><th scope="row">Minimum HA node count</th>
       <td>Not stated by Apache. The tutorial's 1 master + 1 query + 2 data layout is not HA. One illustrative layout is 2 master + 2 query + at least 2 data hosts, plus ZooKeeper, the metadata database and deep storage. That is an inference, not an Apache minimum.</td>
       <td>Polaris: not your concern. Others: as Apache.</td>
-      <td>Not stated. Three failure domains is a derived lower bound for 3-voter Kafka and Keeper quorums. HA has only been tested on one kind node, killing one pod at a time (<a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>).</td></tr>
+      <td>Not stated. Three failure domains is a derived lower bound for 3-voter Kafka and Keeper quorums. HA has been tested by killing one pod at a time on one kind node (<a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>) and, new in 0.2.0, by a node drain, a Kafka broker delete and a Keeper leader delete on a 3-node k3s lab (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-chaos.md">k8s-chaos.md</a>). Loss of a whole node and its storage was not tested.</td></tr>
     <tr><th scope="row">Upgrade effort</th>
       <td>Six roles in a fixed order: Historical, MiddleManager or Indexer, Broker, Router, Overlord, Coordinator (https://druid.apache.org/docs/latest/operations/rolling-updates/). Release cadence, which is not upgrade effort: 38.0.0 on 1 Oct 2026 and 39.0.0 on 19 Nov 2026, seven weeks apart.</td>
       <td>STS: &ldquo;you can only upgrade to a new version from the STS version that immediately precedes it&rdquo;. LTS: fixes for one year, security fixes for two (https://docs.imply.io/lifecycle-policy/). Polaris: done for you.</td>
-      <td>Two operators; Kafka, ClickHouse and Keeper versions; the chart. Migrations run as a pre-upgrade hook against the old ClickHouse while the old Connect still writes, so they must be additive. A Connect rollout rebalances the consumer group, which re-reads uncommitted batches (<a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>). Hours: not verified.</td></tr>
+      <td>Two operators; Kafka, ClickHouse and Keeper versions; the chart. Migrations run as a pre-upgrade hook against the old ClickHouse while the old Connect still writes, so they must be additive. In the default exactly-once mode, scale Connect to 0 before an upgrade that changes the Connect image, the pipeline or the schema (<a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>). Hours: not verified.</td></tr>
     <tr><th scope="row">Tuning surface</th>
       <td>Segment size (about 5 M rows and 300 to 700 MB as starting points), task slots, compaction, per-process heap, direct memory and page cache, caches (https://druid.apache.org/docs/latest/operations/segment-optimization/ and basic-cluster-tuning).</td>
       <td>Polaris: project size, table grain. Others: as Apache.</td>
-      <td>Connect replicas against partitions (24 by default; one exporter must fit one replica, about 9,800 flows/s at 4 cores); Kafka retention headroom; ClickHouse memory and parts; node UDP receive buffers, set by sysctl followed by a restart. Sizing figures are 0.1.1's. The accuracy-guard changes, unreleased (in the next release), may cost Connect headroom at 16,000 flows/s: see <a href="gaps.html#other-changes">Other changes to know about</a>.</td></tr>
+      <td>Connect replicas against partitions (24 by default; one exporter must fit one replica, about 9,800 flows/s at 4 cores); Kafka retention headroom; ClickHouse memory and parts; node UDP receive buffers, set by sysctl followed by a restart. The exporter figure and the load-test sizing are 0.1.1's, for the at-least-once pipeline; exactly-once and the native pipeline are measured separately (<a href="../operate/sizing.html">Sizing and scaling</a>).</td></tr>
   </tbody>
 </table>
 </div>
@@ -258,19 +257,19 @@
     <tr><th scope="row">Ingestion guarantee</th>
       <td>Exactly-once from Kafka offset to published segment, in one metadata transaction. Data not yet published &ldquo;can be rolled back if ingestion tasks fail&rdquo; (https://druid.apache.org/docs/latest/design/storage/). Records the producer wrote twice are kept twice.</td>
       <td>Same engine.</td>
-      <td><strong>At-least-once.</strong> Offsets are committed after ClickHouse acknowledges. A crash or any rebalance re-reads uncommitted batches. Measured, not prevented: see <a href="#double-counting">Double counting today</a>. Prevention is in progress, unreleased.</td></tr>
+      <td><strong>Exactly-once into raw by default</strong> (new in 0.2.0); offsets are committed after ClickHouse acknowledges. Rollups are exact except after an in-ClickHouse materialized-view write failure (then short), or when two writers overlap in one partition and day with different rows, for example in a rebalance (then short or over). Conditions: <a href="https://github.com/metajar/sanzu/blob/main/docs/delivery.md">delivery.md</a>. At-least-once, the only mode of 0.1.1, stays selectable. See <a href="#double-counting">Double counting</a>.</td></tr>
     <tr><th scope="row">Upstream loss (both)</th>
       <td>Not covered by Druid. With goflow2 as the collector, the exposure is the same as Sanzu's.</td>
       <td>Same.</td>
-      <td>goflow2 v2.2.7 hard-codes Kafka acks=1. A broker crash can lose records it accepted but had not replicated. UDP socket drops are counted per pod (<a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>). Unreleased (in the next release): the collector's decode queue is bounded at 1,500 packets per listener, and the excess is dropped and counted in <code>goflow2_flow_dropped_packets_total</code> (<a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a>).</td></tr>
+      <td>New in 0.2.0: the Sanzu goflow2 build produces with acks=all and an idempotent producer, and counts a flow it gives up on in <code>goflow2_kafka_dropped_flows_total</code>. Flows are still lost uncounted if the process dies first (OOM kill, node loss, SIGKILL). Measured at about 40-70 flows/s (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/goflow2-producer.md">goflow2-producer.md</a>). UDP socket drops are counted per pod. The decode queue is bounded at 1,500 packets per listener, and the excess is dropped and counted in <code>goflow2_flow_dropped_packets_total</code>.</td></tr>
     <tr><th scope="row">Accuracy defaults</th>
       <td>SQL <code>COUNT(DISTINCT)</code> is approximate by default. A single-column GROUP BY with ORDER BY and LIMIT &ldquo;may be executed using the TopN engine, which uses an approximate algorithm&rdquo; (https://druid.apache.org/docs/latest/querying/sql-translation/). Both can be turned off.</td>
       <td>Polaris: approximation options that &ldquo;depend on your selected engine&rdquo; (https://docs.imply.io/polaris/query/), and a cube-level setting (https://docs.imply.io/polaris/managing-data-cubes/).</td>
-      <td>Counting is exact unless you ask for an approximation. The distinct count on the dashboards uses <code>uniqExact</code>, and ranking uses an exact GROUP BY. Unreleased (in the next release), the distinct-address panels on Traffic overview read sketch tables instead and are estimates, labelled <code>estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)</code>. Bytes and packets are stored unscaled and the sampling rate is a rollup key, so aggregation does not distort query-time scaling. <strong>Scaled values are still sampling estimates.</strong> Unreleased (in the next release): the Top talkers tables and Traffic overview show <code>±%</code> at 95 % next to scaled values. The packets interval assumes random packet sampling. The bytes interval is an upper bound. A seeded simulation with known truth checked both (<a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a>, &ldquo;Sampling error&rdquo;). Rate 0 (unknown) is scaled as 1:1, which under-counts a sampling exporter. It is flagged in raw rows only; the unknown-rate share is on a dashboard and has an alert (<a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a>).</td></tr>
+      <td>Counting is exact unless you ask for an approximation. The distinct count on the dashboards uses <code>uniqExact</code>, and ranking uses an exact GROUP BY. New in 0.2.0, the distinct-address panels on Traffic overview read sketch tables instead and are estimates, labelled <code>estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)</code>. Bytes and packets are stored unscaled and the sampling rate is a rollup key, so aggregation does not distort query-time scaling. <strong>Scaled values are still sampling estimates.</strong> New in 0.2.0: the Top talkers tables and Traffic overview show <code>±%</code> at 95 % next to scaled values. The packets interval assumes random packet sampling. The bytes interval is an upper bound. A seeded simulation with known truth checked both (<a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a>, &ldquo;Sampling error&rdquo;). Rate 0 (unknown) is scaled as 1:1, which under-counts a sampling exporter. It is flagged in raw rows only; the unknown-rate share is on a dashboard and has an alert (<a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a>).</td></tr>
     <tr><th scope="row">Rollup</th>
       <td>Enabled by default. Streaming rollup is &ldquo;Always best-effort&rdquo;: one key can sit in several rows, and SUM over them is correct (https://druid.apache.org/docs/latest/ingestion/rollup/). Compaction tidies storage.</td>
       <td>Same.</td>
-      <td>Three materialized views into SummingMergeTree (1m, 5m, 1h), keyed by the time bucket and 33 dimension columns. Storage is also best-effort, so always <code>sum()</code>. Raw and rollup writes are not one transaction, so a crash can leave them disagreeing (<a href="https://github.com/ClickHouse/ClickHouse/issues/104661">ClickHouse issue 104661</a>). Unreleased (in the next release): a reconciliation, run every 15 minutes per closed hour, compares raw with each rollup, and the alert <code>SanzuRollupMismatch</code> fires on a difference.</td></tr>
+      <td>Three materialized views into SummingMergeTree (1m, 5m, 1h), keyed by the time bucket and 33 dimension columns, plus seven enricher columns new in 0.2.0. Storage is also best-effort, so always <code>sum()</code>. Raw and rollup writes are not one transaction, so a crash can leave them disagreeing (<a href="https://github.com/ClickHouse/ClickHouse/issues/104661">ClickHouse issue 104661</a>). New in 0.2.0: a reconciliation, run every 15 minutes per closed hour, compares raw with each rollup, and the alert <code>SanzuRollupMismatch</code> fires on a difference.</td></tr>
   </tbody>
 </table>
 </div>
@@ -283,7 +282,7 @@
     <tr><th scope="row">High-cardinality filtering</th>
       <td>Bitmap index on string and <code>auto</code> columns; others are scanned.</td>
       <td>Same.</td>
-      <td>Sparse primary index on (5-minute bucket, exporter, in_if, out_if). No address, AS or port index. Skip indexes and projections are possible but not shipped.</td></tr>
+      <td>Sparse primary index on (5-minute bucket, exporter, in_if, out_if). New in 0.2.0: <code>bloom_filter</code> skip indexes on the two address columns, for exact addresses only. No AS or port index.</td></tr>
     <tr><th scope="row">IP handling</th>
       <td>IPv4 functions and <code>IPV6_MATCH</code>; no IP type (https://druid.apache.org/docs/latest/querying/sql-scalar/).</td>
       <td>Enterprise: <code>ipAddress</code> and <code>ipPrefix</code> types (extension <code>imply-utility-belt</code>); &ldquo;IPv6 support is a beta feature&rdquo;; &ldquo;Most Druid operations&hellip; require string-typed IP addresses&rdquo; (https://docs.imply.io/2026.10/druid/querying/enhanced-ip/). Polaris: typed IP parse functions (https://docs.imply.io/polaris/input-expressions-reference/).</td>
@@ -291,11 +290,11 @@
     <tr><th scope="row">Lookups and attributes</th>
       <td>Query-time lookups; &ldquo;Lookups do not have history. They always use the current data.&rdquo; (https://druid.apache.org/docs/latest/querying/lookups/)</td>
       <td>Same engine.</td>
-      <td>Enrichment at processing time. Four built-in processors read CSV and GeoIP files loaded when Connect starts. Unreleased (in the next release): <a href="../operate/enrichers.html">enrichers</a> pull from NetBox, a customer-prefix table or your own HTTP source while Connect runs. See <a href="migration.html#clocks">the three clocks</a>.</td></tr>
+      <td>Enrichment at processing time. Four built-in processors read CSV and GeoIP files loaded when Connect starts. New in 0.2.0: <a href="../operate/enrichers.html">enrichers</a> pull from NetBox, a customer-prefix table or your own HTTP source while Connect runs. See <a href="migration.html#clocks">the three clocks</a>.</td></tr>
     <tr><th scope="row">Retention and tiering</th>
       <td>Load, drop and kill rules per tier and period; deep storage is the source of truth (https://druid.apache.org/docs/latest/operations/rule-configuration/). Segments with zero replicas can be queried through the MSQ engine's async SQL statements API, if &ldquo;at least one segment from the datasource is loaded onto a Historical&rdquo; or centralized schema is enabled (https://druid.apache.org/docs/latest/querying/query-deep-storage/).</td>
       <td>Polaris: precache and retention policies (https://docs.imply.io/polaris/data-lifecycle-management/).</td>
-      <td>Fixed TTLs: raw 15 days, 1m 7 days, 5m 90 days, 1h 365 days. A cold disk for raw is unreleased. Backups are off by default, cover the 5m and 1h tables only, and restore needs the same shard count and empty tables.</td></tr>
+      <td>Fixed TTLs: raw 15 days, 1m 7 days, 5m 90 days, 1h 365 days. New in 0.2.0: raw older than 3 days moves to a cold disk, and distinct-address sketches are kept 30 days (5m) and 365 days (1h). Backups are off by default, cover the 5m and 1h tables only, and restore needs the same shard count and empty tables.</td></tr>
     <tr><th scope="row">Query language</th>
       <td>Druid SQL and native JSON queries.</td>
       <td>Plus Pivot and the Polaris APIs.</td>
@@ -303,40 +302,35 @@
     <tr><th scope="row">Operator tasks per week</th>
       <td>Not verified.</td>
       <td>Not verified.</td>
-      <td>Not verified. Alert rules ship in <code>prometheus/rules/</code>. A runbook with a section per operations alert (<a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md">docs/operations-runbook.md</a>), the &ldquo;Sanzu operations&rdquo; dashboard and the operations alerts are unreleased (in the next release). A one-page list of recurring duties does not exist yet.</td></tr>
+      <td>Not verified. Alert rules ship in <code>prometheus/rules/</code>. A runbook with a section per operations alert (<a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md">docs/operations-runbook.md</a>), the &ldquo;Sanzu operations&rdquo; dashboard and the operations alerts are new in 0.2.0. A one-page list of recurring duties does not exist yet.</td></tr>
   </tbody>
 </table>
 </div>
 
-<h2 id="double-counting">Double counting today</h2>
-<p>Sanzu 0.1.1 is at-least-once. This section carries the repository's current statement, which is the &ldquo;Known limitations&rdquo; entry in the unreleased part of <a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a>. Double counting is measured and detectable. It is not prevented. Prevention is in progress, unreleased.</p>
-
+<h2 id="double-counting">Double counting</h2>
+<p>Sanzu 0.2.0 stores each <code>flows-raw</code> record once in raw by default (exactly-once mode, new in 0.2.0). Double counting is still possible in the at-least-once mode, and a rollup can differ from raw after an in-ClickHouse write failure. This section follows <a href="https://github.com/metajar/sanzu/blob/main/docs/delivery.md">docs/delivery.md</a> and the 0.2.0 &ldquo;Known limitations&rdquo; in <a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a>.</p>
 <h3 id="what-happens">What happens</h3>
 <ul>
-  <li><strong>When batches are re-read.</strong> Connect commits a Kafka offset only after ClickHouse acknowledges the insert. Uncommitted batches are re-read when a consumer crashes after ClickHouse stored a batch but before the commit, or when the consumer group rebalances. The Helm README names adding or removing a replica, switching to the autoscaler, and pod loss. Refreshing the built-in enrichment files needs a Connect restart, which is a rolling restart on Kubernetes (<a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/enrichment.md</a>). So does any upgrade that changes the Connect pods. How large the duplicate window is on a graceful rebalance is not measured.</li>
-  <li><strong>Whether a re-read batch is dropped</strong> depends on ClickHouse block deduplication. It needs an identical block, inside a window of 10,000 blocks or 1 hour by default, on the same shard (<a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/dlq-replay.md</a>). A redelivery in different batch boundaries, or after the window, is not deduplicated: delivery stays at-least-once.</li>
-  <li><strong>Duplicates reach every rollup.</strong> The materialized views fire on insert, so after a crash replay raw and all three rollups agree with each other while all of them overcount. That is why reconciliation cannot see it, and the provenance audit can.</li>
+  <li><strong>Exactly-once (default).</strong> Connect looks up which partition and offset pairs ClickHouse already holds and inserts only the rest. Raw holds each record once across Connect kills, lost replies, replica crashes, rebalances and replays while the row is in raw. Rollups are exact except after an in-ClickHouse materialized-view write failure (then short), or when two writers overlap in one partition and day with different rows, for example in a rebalance (then short or over). It needs the same pipeline version on every Connect replica: scale Connect to 0 before changing the image, pipeline, schema or mode.</li>
+  <li><strong>At-least-once (selectable; the 0.1.x pipeline).</strong> If Connect dies, or loses ClickHouse's reply, after a batch is stored and before the offset is committed, the records are stored again in raw and all three rollups alike.</li>
   <li><strong>DLQ replay has its own duplicate windows.</strong> A replay killed hard, or an INSERT whose reply timed out, sends records again. Insert rows are protected only by a dedup token, within the dedup window and on a single shard. Choosing <code>--include-batched</code> or <code>--include-legacy</code> wrongly duplicates rows that were already stored (<a href="../operate/dlq-replay.html">Replay the DLQ</a>).</li>
 </ul>
-
 <h3 id="what-is-measured">What is measured</h3>
 <ul>
   <li><strong>0.1.1, Kubernetes.</strong> One hard-kill run on one kind node: 15,364 of 15,364 acknowledged markers stored and 0.67% duplicate rows (<a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>). It counted raw <code>flows</code> only. The marker producer used acks=all and wrote straight to Kafka, bypassing UDP and goflow2. It is not an end-to-end loss figure and not a production duplicate rate.</li>
-  <li><strong>Unreleased (in the next release), Docker, one shard, <code>async_insert=0</code>.</strong> 2,354 to 52,051 duplicate rows per <code>connect-kill</code> fault in the two final runs, with 0 acknowledged IDs missing (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md">docs/benchmarks/insert-faults.md</a>). Each fault writes 150,000 records of its own and the test counts by unique ID, not by totals.</li>
-  <li><strong>A ClickHouse crash mid-insert</strong> can double a block in raw but not in some rollups: 7 of 20 repeated <code>ch-kill</code> runs on the final test, 3 of 40 in an earlier series. The rate is not stable. Raw was above the rollups and no ID was missing. Reconciliation reports it about 30 minutes after the hour ends. Removing duplicate raw rows has no documented procedure yet. Why raw did not recognise the resend is not established.</li>
-  <li><strong>With <code>async_insert=1</code></strong>, the ClickHouse 26.x default that 0.1.1 ran on its main batch INSERT, a block sent again was also stored again when ClickHouse flushed it with other inserts. This settles a question the study left open: the ClickHouse guide says async inserts are deduplicated on retries in the same way as synchronous ones, and for this path, when the insert was flushed with others, the measurement on the unreleased branch says they were not (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md">docs/benchmarks/insert-faults.md</a>).</li>
-  <li><strong>Limits of these tests.</strong> One shard only; a real dedup-window expiry was emulated (<code>replicated_deduplication_window=0</code>), not waited for; the faults were not run on Kubernetes.</li>
+  <li><strong>0.2.0 at-least-once, Docker, one shard, <code>async_insert=0</code>.</strong> 2,354 to 52,051 duplicate rows per <code>connect-kill</code> fault in the two final runs, with 0 acknowledged IDs missing (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md">docs/benchmarks/insert-faults.md</a>).</li>
+  <li><strong>A ClickHouse crash mid-insert, at-least-once.</strong> Raw was above some rollups in 7 of 20 repeated <code>ch-kill</code> runs, 3 of 40 in an earlier series. The rate is not stable. Reconciliation reports it about 30 minutes after the hour ends.</li>
+  <li><strong>Exactly-once fault runs.</strong> The full matrix ran on one shard x two replicas; on two shards x two replicas a subset ran (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md">insert-faults.md, exactly-once mode</a>). A real dedup-window expiry was emulated (<code>replicated_deduplication_window=0</code>), not waited for. The fault matrix was not run on Kubernetes.</li>
+  <li><strong>Kubernetes chaos.</strong> On the 3-node k3s lab, under a node drain, a Kafka broker delete and a Keeper leader delete, every record that reached Kafka was stored exactly once in every run (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-chaos.md">k8s-chaos.md</a>).</li>
 </ul>
-
-<h3 id="what-ships-in-the-next-release">What ships in the next release</h3>
-<p>Unreleased (in the next release), merged into the repository, from <a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a>:</p>
+<h3 id="what-0-2-0-adds">What 0.2.0 adds</h3>
 <ul>
-  <li><strong>Pinned insert settings.</strong> The <code>sanzu_ingest</code> profile pins <code>async_insert=0</code>, <code>wait_for_async_insert=1</code>, <code>deduplicate_insert=enable</code>, <code>deduplicate_blocks_in_dependent_materialized_views=1</code>, <code>distributed_foreground_insert=1</code> and <code>input_format_skip_unknown_fields=0</code>, so a ClickHouse default change cannot alter deduplication. A row with a field the table has no column for is now held and retried until the migration is applied, instead of being stored without the value.</li>
+  <li><strong>Exactly-once delivery into raw</strong>, the default.</li>
+  <li><strong>Pinned insert settings.</strong> The <code>sanzu_ingest</code> profile pins <code>async_insert=0</code>, <code>wait_for_async_insert=1</code>, <code>deduplicate_insert=enable</code>, <code>deduplicate_blocks_in_dependent_materialized_views=1</code>, <code>distributed_foreground_insert=1</code> and <code>input_format_skip_unknown_fields=0</code>, so a ClickHouse default change cannot alter deduplication. A row with a field the table has no column for is held and retried until the migration is applied, instead of being stored without the value.</li>
   <li><strong>Insert fault-injection test.</strong> <code>make test-insert-faults</code> kills and pauses Connect, ClickHouse and Keeper during inserts and compares acknowledged IDs with stored IDs, and expected sums with raw and each rollup.</li>
   <li><strong>Rollup reconciliation.</strong> Every 15 minutes each replica compares flows, bytes and packets of raw with each rollup per closed hour. Alerts: <code>SanzuRollupMismatch</code> and <code>SanzuRollupReconcileStale</code> (<a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a>). It cannot see differences that cancel within an hour, wrong dimension values with right totals, loss before ClickHouse, or crash-replay duplicates, which inflate raw and rollups together.</li>
-  <li><strong>Kafka provenance and an audit.</strong> Every raw row records <code>kafka_partition</code> and <code>kafka_offset</code>. <code>make audit-provenance</code> reports duplicate rows and missing offsets for a time window. It counts redelivered duplicates exactly while raw rows are retained. It sees nothing before Kafka, nothing at a window's edges, in a partition with no stored row, or past raw retention, so a clean audit does not prove that nothing was lost (<a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/schema.md</a>).</li>
+  <li><strong>Kafka provenance and an audit.</strong> Every raw row records <code>kafka_partition</code> and <code>kafka_offset</code>. <code>make audit-provenance</code> reports duplicate rows and missing offsets for a time window. It sees nothing before Kafka, nothing at a window's edges, in a partition with no stored row, or past raw retention, so a clean audit does not prove that nothing was lost (<a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/schema.md</a>).</li>
 </ul>
-
 <div class="callout callout-warning">
   <p class="callout-title">If you use Druid flow data for billing</p>
   <p>If you use Druid flow data for billing, or for capacity accounting keyed to Kafka offsets, Sanzu does not replace that. Its requirements document lists usage billing and any use requiring exact accounting as non-goals (<a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">docs/prd-netflow-pipeline.md</a>).</p>
@@ -356,8 +350,8 @@
 <ul>
   <li><strong>One hot exporter saturates one partition.</strong> The busiest exporter must fit one Connect replica.</li>
   <li><strong>UDP receive-buffer drops</strong> need a node-level sysctl and a pod restart.</li>
-  <li><strong>Kafka retention headroom.</strong> Lag beyond raw-topic retention loses data. Retention defaults to 48 hours. Unreleased (in the next release): alerts for retention headroom and lag in time, which need Prometheus to keep at least 42 hours of history for the default retention.</li>
-  <li><strong>Enrichment freshness.</strong> Updating the built-in CSV files needs a Connect restart, which rebalances. Enrichers refresh while Connect runs and flag what they could not resolve (<a href="../operate/enrichers.html">Enrichers</a>), unreleased (in the next release).</li>
+  <li><strong>Kafka retention headroom.</strong> Lag beyond raw-topic retention loses data. Retention defaults to 48 hours. New in 0.2.0: alerts for retention headroom and lag in time, which need Prometheus to keep at least 42 hours of history for the default retention.</li>
+  <li><strong>Enrichment freshness.</strong> Updating the built-in CSV files needs a Connect restart, which rebalances. Enrichers refresh while Connect runs and flag what they could not resolve (<a href="../operate/enrichers.html">Enrichers</a>), new in 0.2.0.</li>
   <li><strong>Backup restore preconditions.</strong> Restore needs the same shard count and empty target tables.</li>
   <li><strong>DLQ ownership.</strong> Someone must review <code>flows-dlq</code> and choose replay flags.</li>
 </ul>
@@ -365,7 +359,7 @@
 <h2 id="strengths">Druid's strengths that remain</h2>
 <p>Sanzu does not match these today:</p>
 <ul>
-  <li><strong>Transactional Kafka publication.</strong> It covers the hop from Kafka to published segments. It does not cover the collector.</li>
+  <li><strong>One transaction for everything published.</strong> It covers the hop from Kafka to published segments, aggregates included. It does not cover the collector.</li>
   <li><strong>Raw-grain history kept online</strong> in object storage.</li>
   <li><strong>Bitmap filtering</strong> on arbitrary string dimensions.</li>
   <li><strong>Scale-out query serving</strong> with service tiers and query lanes (https://druid.apache.org/docs/latest/operations/mixed-workloads/).</li>
@@ -386,7 +380,7 @@
     <tr><th scope="row">Do retried batches dedupe on 0.1.1's async default?</th>
       <td>Deterministic routing alone does not make retries dedupe (https://clickhouse.com/docs/guides/developer/deduplicating-inserts-on-retries).</td>
       <td>Agrees, and says retries may not dedupe even on one shard with <code>async_insert=1</code>, against the ClickHouse guide's statement that async inserts are deduplicated on retries &ldquo;in the same way as synchronous inserts&rdquo;.</td>
-      <td><strong>Measured, unreleased.</strong> The insert fault test found a resent block stored again under <code>async_insert=1</code> when flushed with other inserts. Limits: one shard, Docker.</td></tr>
+      <td><strong>Measured.</strong> The insert fault test found a resent block stored again under <code>async_insert=1</code> when flushed with other inserts. Limits: one shard, Docker. 0.2.0 pins <code>async_insert=0</code>.</td></tr>
     <tr><th scope="row">&ldquo;Approximate by default&rdquo;</th>
       <td>It needs qualifying by engine, function and query shape. TopN is used only for eligible plans; its candidate width is max(1000, threshold) and can be raised; Dart is always exact (https://druid.apache.org/docs/latest/querying/topnquery/, https://druid.apache.org/docs/latest/querying/dart/).</td>
       <td>Agrees with the qualification. Holds that the default posture differs: both approximation flags default to true in Druid SQL, while ClickHouse <code>COUNT(DISTINCT)</code> is exact.</td>
@@ -410,7 +404,7 @@
     <tr><th scope="row">What a fix for double counting must prove</th>
       <td>Prevention must be shown by readers seeing correct contributions after recovery. Provenance and reconciliation are diagnostics.</td>
       <td>Agrees, and adopts the reviewer's acceptance tests.</td>
-      <td>Agreed. Prevention is in progress, unreleased.</td></tr>
+      <td>Agreed. 0.2.0 ships exactly-once into raw; its fault evidence is in <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md">insert-faults.md</a>.</td></tr>
   </tbody>
 </table>
 </div>
@@ -424,7 +418,7 @@
   <a class="pager-prev" href="../start/onboarding-exporter.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Onboard an exporter</span></a>
   <a class="pager-next" href="../druid/migration.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Move a Druid NetFlow setup</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/druid/index.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/druid/index.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/druid/index.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/druid/index.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.2.0</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->
@@ -448,11 +442,11 @@
         <li><a href="#query-and-keep">Querying and keeping data</a></li>
       </ol>
     </li>
-    <li><a href="#double-counting">Double counting today</a>
+    <li><a href="#double-counting">Double counting</a>
       <ol>
         <li><a href="#what-happens">What happens</a></li>
         <li><a href="#what-is-measured">What is measured</a></li>
-        <li><a href="#what-ships-in-the-next-release">What ships in the next release</a></li>
+        <li><a href="#what-0-2-0-adds">What 0.2.0 adds</a></li>
       </ol>
     </li>
     <li><a href="#signatures">Operating signatures, both sides</a>

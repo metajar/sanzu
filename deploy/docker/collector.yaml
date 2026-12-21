@@ -17,6 +17,8 @@ services:
     image: sanzu-goflow2:${SANZU_VERSION:-dev}
     build:
       context: ../../goflow2/build
+      additional_contexts:
+        licences: ../../enrichers/licences
       dockerfile: Dockerfile
     restart: unless-stopped
     # Above -transport.kafka.closetimeout: time to flush, or to count and log what cannot be, before SIGKILL (default 10 s; goflow2/README.md, "Producer").

@@ -1,0 +1,24 @@
+# R7 run 3, 2026-12-12 UTC: console output of 'failover-acct.sh 3' (copied verbatim from the session log; it was not saved to a file at the time).
+# Lines 'sanzu-k3s-gen-vip-N ...' are the generators' network-namespace counters, read while paused: they cannot be re-read now (console-only).
+# The stored count (the '::ffff:192.168.1.219 lab-gen-host N' line) was re-queried on 2026-12-13 and matches: requery-20261213.txt.
+# The VIP/event lines are failover.sh's log (failover-3.log).
+T0 2026-12-12 17:55:15 generators started
+sanzu-k3s-gen-vip-1 datagrams=273 other_pkts=9 tx_bytes=221532 flows_sent~4232 icmp_dest_unreach=14 udp_rcvbuf/err=0
+sanzu-k3s-gen-vip-2 datagrams=264 other_pkts=10 tx_bytes=214836 flows_sent~4104 icmp_dest_unreach=23 udp_rcvbuf/err=0
+T1 2026-12-12 17:58:16 paused for counting, unpaused
+flows sent (both) ~ 8336
+::ffff:192.168.1.219	lab-gen-host	1744
+
+17:55:46.261 announcing node k8s-worker-2, goflow2 pod there sanzu-goflow2-66b549d7c5-zqldn, VIP MAC bc:24:11:f6:20:04
+17:55:46.277 VIP MAC bc:24:11:f6:20:04
+17:55:49.277 DELETE pod sanzu-goflow2-66b549d7c5-zqldn
+17:55:49.399 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+17:55:49.593 event nodeAssigned              announcing from node "k8s-worker-1" with protocol "layer2"
+17:55:49.625 event nodeAssigned              announcing from node "k8s-worker-1" with protocol "layer2"
+17:55:49.709 VIP MAC bc:24:11:c1:0d:41
+17:55:50.058 sanzu-k3s-gen-vip-1 exited (code 1); docker start
+17:55:50.356 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+17:55:50.400 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+17:55:50.367 sanzu-k3s-gen-vip-2 exited (code 1); docker start
+17:55:50.563 VIP MAC bc:24:11:f6:20:04
+17:58:16.360 end; goflow2 pods: sanzu-goflow2-66b549d7c5-gwghg@k8s-worker-1(2/2) sanzu-goflow2-66b549d7c5-zwd9s@k8s-worker-2(2/2)

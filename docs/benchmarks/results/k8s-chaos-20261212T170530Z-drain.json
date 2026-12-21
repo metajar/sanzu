@@ -1,0 +1,923 @@
+{
+ "experiment": "drain",
+ "start": {
+  "label": "start",
+  "time": 1797095185.4804702,
+  "kafka": {
+   "hw": {
+    "0": 1379624,
+    "1": 1088631,
+    "10": 6150998,
+    "11": 1186015,
+    "12": 1717816,
+    "13": 1308314,
+    "14": 976475,
+    "15": 1179907,
+    "16": 1323813,
+    "17": 4008589,
+    "18": 614545,
+    "19": 2597670,
+    "2": 2489871,
+    "20": 2203899,
+    "21": 692290,
+    "22": 5982759,
+    "23": 1093197,
+    "3": 737401,
+    "4": 945042,
+    "5": 1483767,
+    "6": 2251413,
+    "7": 1052186,
+    "8": 2322490,
+    "9": 1343924
+   },
+   "oldest": {
+    "0": 0,
+    "1": 0,
+    "10": 0,
+    "11": 0,
+    "12": 0,
+    "13": 0,
+    "14": 0,
+    "15": 0,
+    "16": 0,
+    "17": 0,
+    "18": 0,
+    "19": 0,
+    "2": 0,
+    "20": 0,
+    "21": 0,
+    "22": 0,
+    "23": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0,
+    "8": 0,
+    "9": 0
+   },
+   "committed": {
+    "0": 1379624,
+    "1": 1088631,
+    "10": 6150998,
+    "11": 1186015,
+    "12": 1717816,
+    "13": 1308314,
+    "14": 976475,
+    "15": 1179907,
+    "16": 1323813,
+    "17": 4008589,
+    "18": 614545,
+    "19": 2597670,
+    "2": 2489871,
+    "20": 2203899,
+    "21": 692290,
+    "22": 5982759,
+    "23": 1093197,
+    "3": 737401,
+    "4": 945042,
+    "5": 1483767,
+    "6": 2251413,
+    "7": 1052186,
+    "8": 2322490,
+    "9": 1343924
+   },
+   "leader": {
+    "0": 1,
+    "1": 2,
+    "10": 0,
+    "11": 1,
+    "12": 0,
+    "13": 1,
+    "14": 2,
+    "15": 0,
+    "16": 2,
+    "17": 1,
+    "18": 0,
+    "19": 1,
+    "2": 0,
+    "20": 2,
+    "21": 0,
+    "22": 2,
+    "23": 1,
+    "3": 1,
+    "4": 0,
+    "5": 2,
+    "6": 0,
+    "7": 1,
+    "8": 2,
+    "9": 2
+   },
+   "dlq_hw": {
+    "0": 0
+   },
+   "pending": {
+    "0": 0,
+    "1": 0,
+    "10": 0,
+    "11": 0,
+    "12": 0,
+    "13": 0,
+    "14": 0,
+    "15": 0,
+    "16": 0,
+    "17": 0,
+    "18": 0,
+    "19": 0,
+    "2": 0,
+    "20": 0,
+    "21": 0,
+    "22": 0,
+    "23": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0,
+    "8": 0,
+    "9": 0
+   },
+   "total": 46130636
+  },
+  "counts": {
+   "per_replica": {
+    "0-0": {
+     "partitions": {},
+     "raw_total": 23065318,
+     "rollup_total": {
+      "flows_1m": 23065318,
+      "flows_5m": 23065318,
+      "flows_1h": 23065318
+     }
+    },
+    "0-1": {
+     "partitions": {},
+     "raw_total": 23065318,
+     "rollup_total": {
+      "flows_1m": 23065318,
+      "flows_5m": 23065318,
+      "flows_1h": 23065318
+     }
+    },
+    "1-0": {
+     "partitions": {},
+     "raw_total": 23065318,
+     "rollup_total": {
+      "flows_1m": 23065318,
+      "flows_5m": 23065318,
+      "flows_1h": 23065318
+     }
+    },
+    "1-1": {
+     "partitions": {},
+     "raw_total": 23065318,
+     "rollup_total": {
+      "flows_1m": 23065318,
+      "flows_5m": 23065318,
+      "flows_1h": 23065318
+     }
+    }
+   },
+   "union": {}
+  },
+  "replicas": {
+   "0-0": {
+    "pod": "chi-sanzu-sanzu-0-0-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   },
+   "0-1": {
+    "pod": "chi-sanzu-sanzu-0-1-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   },
+   "1-0": {
+    "pod": "chi-sanzu-sanzu-1-0-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   },
+   "1-1": {
+    "pod": "chi-sanzu-sanzu-1-1-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   }
+  },
+  "connect": {
+   "sanzu-connect-dd996f5f9-5m797": {
+    "uid": "c7d639f8-0b53-491d-a831-854680013f48",
+    "node": "k8s-worker-1",
+    "restarts": 0,
+    "ready": true
+   },
+   "sanzu-connect-dd996f5f9-ggkk2": {
+    "uid": "2ba488bf-38f9-4391-8d27-a17b452045a0",
+    "node": "k8s-worker-2",
+    "restarts": 0,
+    "ready": true
+   }
+  },
+  "goflow": {
+   "sanzu-goflow2-66b549d7c5-2tc7j": 43984.0,
+   "sanzu-goflow2-66b549d7c5-rngq5": 0
+  }
+ },
+ "end": {
+  "label": "end",
+  "time": 1797095737.0723164,
+  "kafka": {
+   "hw": {
+    "0": 1397912,
+    "1": 1088631,
+    "10": 6155686,
+    "11": 1186015,
+    "12": 1717816,
+    "13": 1308314,
+    "14": 976475,
+    "15": 1179907,
+    "16": 1323813,
+    "17": 4008589,
+    "18": 614545,
+    "19": 2597670,
+    "2": 2489871,
+    "20": 2203899,
+    "21": 692290,
+    "22": 5982759,
+    "23": 1093197,
+    "3": 737401,
+    "4": 945042,
+    "5": 1483767,
+    "6": 2251413,
+    "7": 1052186,
+    "8": 2322490,
+    "9": 1343924
+   },
+   "oldest": {
+    "0": 0,
+    "1": 0,
+    "10": 0,
+    "11": 0,
+    "12": 0,
+    "13": 0,
+    "14": 0,
+    "15": 0,
+    "16": 0,
+    "17": 0,
+    "18": 0,
+    "19": 0,
+    "2": 0,
+    "20": 0,
+    "21": 0,
+    "22": 0,
+    "23": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0,
+    "8": 0,
+    "9": 0
+   },
+   "committed": {
+    "0": 1397912,
+    "1": 1088631,
+    "10": 6155686,
+    "11": 1186015,
+    "12": 1717816,
+    "13": 1308314,
+    "14": 976475,
+    "15": 1179907,
+    "16": 1323813,
+    "17": 4008589,
+    "18": 614545,
+    "19": 2597670,
+    "2": 2489871,
+    "20": 2203899,
+    "21": 692290,
+    "22": 5982759,
+    "23": 1093197,
+    "3": 737401,
+    "4": 945042,
+    "5": 1483767,
+    "6": 2251413,
+    "7": 1052186,
+    "8": 2322490,
+    "9": 1343924
+   },
+   "leader": {
+    "0": 1,
+    "1": 2,
+    "10": 0,
+    "11": 1,
+    "12": 0,
+    "13": 1,
+    "14": 2,
+    "15": 0,
+    "16": 2,
+    "17": 1,
+    "18": 0,
+    "19": 1,
+    "2": 0,
+    "20": 2,
+    "21": 0,
+    "22": 2,
+    "23": 1,
+    "3": 1,
+    "4": 0,
+    "5": 2,
+    "6": 0,
+    "7": 1,
+    "8": 2,
+    "9": 2
+   },
+   "dlq_hw": {
+    "0": 0
+   },
+   "pending": {
+    "0": 0,
+    "1": 0,
+    "10": 0,
+    "11": 0,
+    "12": 0,
+    "13": 0,
+    "14": 0,
+    "15": 0,
+    "16": 0,
+    "17": 0,
+    "18": 0,
+    "19": 0,
+    "2": 0,
+    "20": 0,
+    "21": 0,
+    "22": 0,
+    "23": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0,
+    "8": 0,
+    "9": 0
+   },
+   "total": 46153612
+  },
+  "counts": {
+   "per_replica": {
+    "0-0": {
+     "partitions": {
+      "0": {
+       "rows": 9144,
+       "distinct": 9144,
+       "min": 1379624,
+       "max": 1397910
+      },
+      "10": {
+       "rows": 2344,
+       "distinct": 2344,
+       "min": 6150998,
+       "max": 6155684
+      }
+     },
+     "raw_total": 23076806,
+     "rollup_total": {
+      "flows_1m": 23076806,
+      "flows_5m": 23076806,
+      "flows_1h": 23076806
+     }
+    },
+    "0-1": {
+     "partitions": {
+      "0": {
+       "rows": 9144,
+       "distinct": 9144,
+       "min": 1379624,
+       "max": 1397910
+      },
+      "10": {
+       "rows": 2344,
+       "distinct": 2344,
+       "min": 6150998,
+       "max": 6155684
+      }
+     },
+     "raw_total": 23076806,
+     "rollup_total": {
+      "flows_1m": 23076806,
+      "flows_5m": 23076806,
+      "flows_1h": 23076806
+     }
+    },
+    "1-0": {
+     "partitions": {
+      "0": {
+       "rows": 9144,
+       "distinct": 9144,
+       "min": 1379625,
+       "max": 1397911
+      },
+      "10": {
+       "rows": 2344,
+       "distinct": 2344,
+       "min": 6150999,
+       "max": 6155685
+      }
+     },
+     "raw_total": 23076806,
+     "rollup_total": {
+      "flows_1m": 23076806,
+      "flows_5m": 23076806,
+      "flows_1h": 23076806
+     }
+    },
+    "1-1": {
+     "partitions": {
+      "0": {
+       "rows": 9144,
+       "distinct": 9144,
+       "min": 1379625,
+       "max": 1397911
+      },
+      "10": {
+       "rows": 2344,
+       "distinct": 2344,
+       "min": 6150999,
+       "max": 6155685
+      }
+     },
+     "raw_total": 23076806,
+     "rollup_total": {
+      "flows_1m": 23076806,
+      "flows_5m": 23076806,
+      "flows_1h": 23076806
+     }
+    }
+   },
+   "union": {
+    "0": {
+     "rows": 18288,
+     "distinct": 18288,
+     "min": 1379624,
+     "max": 1397911
+    },
+    "10": {
+     "rows": 4688,
+     "distinct": 4688,
+     "min": 6150998,
+     "max": 6155685
+    }
+   }
+  },
+  "replicas": {
+   "0-0": {
+    "pod": "chi-sanzu-sanzu-0-0-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   },
+   "0-1": {
+    "pod": "chi-sanzu-sanzu-0-1-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   },
+   "1-0": {
+    "pod": "chi-sanzu-sanzu-1-0-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   },
+   "1-1": {
+    "pod": "chi-sanzu-sanzu-1-1-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   }
+  },
+  "connect": {
+   "sanzu-connect-dd996f5f9-dgv64": {
+    "uid": "eb1ca7d3-868f-4dc0-9457-165259e9ad37",
+    "node": "k8s-cp-1",
+    "restarts": 0,
+    "ready": true
+   },
+   "sanzu-connect-dd996f5f9-ggkk2": {
+    "uid": "2ba488bf-38f9-4391-8d27-a17b452045a0",
+    "node": "k8s-worker-2",
+    "restarts": 0,
+    "ready": true
+   }
+  },
+  "goflow": {
+   "sanzu-goflow2-66b549d7c5-rngq5": 18288.0,
+   "sanzu-goflow2-66b549d7c5-xk2q4": 0
+  }
+ },
+ "provenance": {
+  "ok": true,
+  "totals": {
+   "duplicate_rows": 0,
+   "duplicate_pairs": 0,
+   "conflicting_pairs": 0,
+   "reused_offsets": 0,
+   "missing": 0,
+   "dead_lettered": null,
+   "pending": 0,
+   "unexplained": 0
+  },
+  "detail": "rc=0 totals {'duplicate_rows': 0, 'duplicate_pairs': 0, 'conflicting_pairs': 0, 'reused_offsets': 0, 'missing': 0, 'dead_lettered': None, 'pending': 0, 'unexplained': 0}"
+ },
+ "info": {
+  "alerts": {
+   "KubeControllerManagerDown": {
+    "first": "17:06:31",
+    "last": "17:15:43",
+    "states": [
+     "firing"
+    ],
+    "labels": [
+     "{}"
+    ]
+   },
+   "KubeDeploymentReplicasMismatch": {
+    "first": "17:08:31",
+    "last": "17:08:51",
+    "states": [
+     "pending"
+    ],
+    "labels": [
+     "{\"instance\": \"10.42.2.78:8080\", \"namespace\": \"sanzu\", \"pod\": \"kube-prometheus-stack-kube-state-metrics-8548564d86-686wk\"}"
+    ]
+   },
+   "KubeMemoryOvercommit": {
+    "first": "17:06:31",
+    "last": "17:15:43",
+    "states": [
+     "firing"
+    ],
+    "labels": [
+     "{}"
+    ]
+   },
+   "KubePodNotReady": {
+    "first": "17:08:31",
+    "last": "17:12:53",
+    "states": [
+     "pending"
+    ],
+    "labels": [
+     "{\"namespace\": \"sanzu\", \"pod\": \"chi-sanzu-sanzu-1-1-0\"}",
+     "{\"namespace\": \"sanzu\", \"pod\": \"chk-sanzu-keeper-keeper-0-1-0\"}",
+     "{\"namespace\": \"sanzu\", \"pod\": \"sanzu-grafana-dd746fc58-qhw2d\"}",
+     "{\"namespace\": \"sanzu\", \"pod\": \"sanzu-kafka-dual-1\"}"
+    ]
+   },
+   "KubeProxyDown": {
+    "first": "17:06:31",
+    "last": "17:15:43",
+    "states": [
+     "firing"
+    ],
+    "labels": [
+     "{}"
+    ]
+   },
+   "KubeSchedulerDown": {
+    "first": "17:06:31",
+    "last": "17:15:43",
+    "states": [
+     "firing"
+    ],
+    "labels": [
+     "{}"
+    ]
+   },
+   "KubeStatefulSetReplicasMismatch": {
+    "first": "17:08:31",
+    "last": "17:12:23",
+    "states": [
+     "pending"
+    ],
+    "labels": [
+     "{\"instance\": \"10.42.2.78:8080\", \"namespace\": \"sanzu\", \"pod\": \"kube-prometheus-stack-kube-state-metrics-8548564d86-686wk\"}"
+    ]
+   },
+   "SanzuClickHouseReplicaReadonly": {
+    "first": "17:08:31",
+    "last": "17:08:51",
+    "states": [
+     "pending"
+    ],
+    "labels": [
+     "{\"instance\": \"10.42.1.127:9363\"}"
+    ]
+   },
+   "SanzuCollectorKafkaShortfall": {
+    "first": "17:09:51",
+    "last": "17:12:13",
+    "states": [
+     "pending"
+    ],
+    "labels": [
+     "{}"
+    ]
+   },
+   "SanzuExporterClusterAddress": {
+    "first": "17:09:21",
+    "last": "17:15:43",
+    "states": [
+     "firing",
+     "pending"
+    ],
+    "labels": [
+     "{\"exporter\": \"10.42.1.75\"}"
+    ]
+   },
+   "SanzuExporterSilent": {
+    "first": "17:06:31",
+    "last": "17:15:43",
+    "states": [
+     "firing"
+    ],
+    "labels": [
+     "{\"exporter\": \"10.200.0.1\"}",
+     "{\"exporter\": \"10.200.0.101\"}",
+     "{\"exporter\": \"10.200.0.102\"}",
+     "{\"exporter\": \"10.200.0.103\"}"
+    ]
+   },
+   "SanzuKafkaConsumerFallingBehind": {
+    "first": "17:10:52",
+    "last": "17:13:43",
+    "states": [
+     "pending"
+    ],
+    "labels": [
+     "{}"
+    ]
+   },
+   "SanzuKafkaDiskFillingUp": {
+    "first": "17:06:31",
+    "last": "17:15:43",
+    "states": [
+     "firing",
+     "pending"
+    ],
+    "labels": [
+     "{\"instance\": \"data-sanzu-kafka-dual-0\"}",
+     "{\"instance\": \"data-sanzu-kafka-dual-1\"}",
+     "{\"instance\": \"data-sanzu-kafka-dual-2\"}"
+    ]
+   },
+   "SanzuKafkaUnderReplicated": {
+    "first": "17:08:51",
+    "last": "17:13:03",
+    "states": [
+     "pending"
+    ],
+    "labels": [
+     "{}"
+    ]
+   },
+   "SanzuTargetDown": {
+    "first": "17:08:31",
+    "last": "17:12:53",
+    "states": [
+     "pending"
+    ],
+    "labels": [
+     "{\"instance\": \"10.42.1.125:7000\", \"namespace\": \"sanzu\", \"pod\": \"chk-sanzu-keeper-keeper-0-1-0\"}",
+     "{\"instance\": \"10.42.1.129:8443\", \"namespace\": \"sanzu\", \"pod\": \"chi-sanzu-sanzu-1-1-0\"}",
+     "{\"instance\": \"10.42.1.129:9363\", \"namespace\": \"sanzu\", \"pod\": \"chi-sanzu-sanzu-1-1-0\"}",
+     "{\"instance\": \"10.42.1.131:9404\", \"namespace\": \"sanzu\", \"pod\": \"sanzu-kafka-dual-1\"}"
+    ]
+   },
+   "TargetDown": {
+    "first": "17:08:11",
+    "last": "17:12:33",
+    "states": [
+     "pending"
+    ],
+    "labels": [
+     "{\"namespace\": \"sanzu\"}"
+    ]
+   }
+  },
+  "pod_events": [
+   "17:08:04 chi-sanzu-sanzu-1-1-0: Running/ready=True/restarts=0@k8s-worker-1 -> Terminating/ready=True/restarts=0@k8s-worker-1",
+   "17:08:04 chk-sanzu-keeper-keeper-0-1-0: Running/ready=True/restarts=0@k8s-worker-1 -> Pending/ready=False/restarts=0@-",
+   "17:08:04 sanzu-connect-dd996f5f9-dgv64: appeared on k8s-cp-1 (Pending, ready=False)",
+   "17:08:04 sanzu-goflow2-66b549d7c5-xk2q4: appeared on k8s-worker-2 (Pending, ready=False)",
+   "17:08:04 sanzu-grafana-dd746fc58-qhw2d: appeared on k8s-worker-2 (Running, ready=False)",
+   "17:08:04 sanzu-kafka-dual-1: Running/ready=True/restarts=0@k8s-worker-1 -> Pending/ready=False/restarts=0@-",
+   "17:08:04 sanzu-connect-dd996f5f9-5m797: gone (was Running/ready=True@k8s-worker-1)",
+   "17:08:04 sanzu-goflow2-66b549d7c5-2tc7j: gone (was Running/ready=True@k8s-worker-1)",
+   "17:08:04 sanzu-grafana-dd746fc58-rqgft: gone (was Running/ready=True@k8s-worker-1)",
+   "17:08:07 sanzu-connect-dd996f5f9-dgv64: Pending/ready=False/restarts=0@k8s-cp-1 -> Running/ready=False/restarts=0@k8s-cp-1",
+   "17:08:07 sanzu-goflow2-66b549d7c5-xk2q4: Pending/ready=False/restarts=0@k8s-worker-2 -> Running/ready=True/restarts=0@k8s-worker-2",
+   "17:08:10 chi-sanzu-sanzu-1-1-0: Terminating/ready=True/restarts=0@k8s-worker-1 -> Terminating/ready=False/restarts=0@k8s-worker-1",
+   "17:08:10 sanzu-connect-dd996f5f9-dgv64: Running/ready=False/restarts=0@k8s-cp-1 -> Running/ready=True/restarts=0@k8s-cp-1",
+   "17:08:31 chi-sanzu-sanzu-1-1-0: gone (was Terminating/ready=False@k8s-worker-1)",
+   "17:08:34 chi-sanzu-sanzu-1-1-0: gone/ready=False/restarts=0@k8s-worker-1 -> Pending/ready=False/restarts=0@-",
+   "17:08:34 sanzu-grafana-dd746fc58-qhw2d: Running/ready=False/restarts=0@k8s-worker-2 -> Running/ready=True/restarts=0@k8s-worker-2",
+   "17:12:02 chi-sanzu-sanzu-1-1-0: Pending/ready=False/restarts=0@- -> Pending/ready=False/restarts=0@k8s-worker-1",
+   "17:12:02 chk-sanzu-keeper-keeper-0-1-0: Pending/ready=False/restarts=0@- -> Pending/ready=False/restarts=0@k8s-worker-1",
+   "17:12:02 sanzu-kafka-dual-1: Pending/ready=False/restarts=0@- -> Pending/ready=False/restarts=0@k8s-worker-1",
+   "17:12:05 chi-sanzu-sanzu-1-1-0: Pending/ready=False/restarts=0@k8s-worker-1 -> Running/ready=False/restarts=0@k8s-worker-1",
+   "17:12:05 chk-sanzu-keeper-keeper-0-1-0: Pending/ready=False/restarts=0@k8s-worker-1 -> Running/ready=False/restarts=0@k8s-worker-1",
+   "17:12:05 sanzu-kafka-dual-1: Pending/ready=False/restarts=0@k8s-worker-1 -> Running/ready=False/restarts=0@k8s-worker-1",
+   "17:12:09 chk-sanzu-keeper-keeper-0-1-0: Running/ready=False/restarts=0@k8s-worker-1 -> Running/ready=True/restarts=0@k8s-worker-1",
+   "17:12:15 chi-sanzu-sanzu-1-1-0: Running/ready=False/restarts=0@k8s-worker-1 -> Running/ready=True/restarts=0@k8s-worker-1",
+   "17:12:45 sanzu-kafka-dual-1: Running/ready=False/restarts=0@k8s-worker-1 -> Running/ready=True/restarts=0@k8s-worker-1"
+  ],
+  "connect_incarnations": {
+   "sanzu-connect-dd996f5f9-5m797": {
+    "uid": "c7d639f8-0b53-491d-a831-854680013f48",
+    "restarts": 0,
+    "last_terminated": null,
+    "node": "k8s-worker-1"
+   },
+   "sanzu-connect-dd996f5f9-ggkk2": {
+    "uid": "2ba488bf-38f9-4391-8d27-a17b452045a0",
+    "restarts": 0,
+    "last_terminated": null,
+    "node": "k8s-worker-2"
+   },
+   "sanzu-connect-dd996f5f9-dgv64": {
+    "uid": "eb1ca7d3-868f-4dc0-9457-165259e9ad37",
+    "restarts": 0,
+    "last_terminated": null,
+    "node": "k8s-cp-1"
+   }
+  },
+  "goflow": {
+   "sanzu-goflow2-66b549d7c5-2tc7j": {
+    "first": 43984.0,
+    "last": 48640.0,
+    "last_seen": 1797095281.6586487,
+    "gone": 1797095284.0640357,
+    "late": false
+   },
+   "sanzu-goflow2-66b549d7c5-rngq5": {
+    "first": 0,
+    "last": 18288.0,
+    "last_seen": 1797095749.8240874,
+    "gone": null,
+    "late": false
+   },
+   "sanzu-goflow2-66b549d7c5-xk2q4": {
+    "first": 0.0,
+    "last": 0,
+    "last_seen": 1797095749.9579654,
+    "gone": null,
+    "late": true
+   }
+  },
+  "monitor_errors": [],
+  "fault": {
+   "node": "k8s-worker-1",
+   "sanzu_pods_per_node": {
+    "k8s-worker-1": 7,
+    "k8s-cp-1": 4,
+    "k8s-worker-2": 6
+   },
+   "pods_on_node": [
+    "chi-sanzu-sanzu-0-0-0",
+    "chi-sanzu-sanzu-1-1-0",
+    "chk-sanzu-keeper-keeper-0-1-0",
+    "sanzu-connect-dd996f5f9-5m797",
+    "sanzu-goflow2-66b549d7c5-2tc7j",
+    "sanzu-grafana-dd746fc58-rqgft",
+    "sanzu-kafka-dual-1"
+   ],
+   "pods_without_controller": [],
+   "drain_started": "17:08:02",
+   "drain_completed": false,
+   "drain_output": [
+    "evicting pod sanzu/chi-sanzu-sanzu-0-0-0",
+    "error when evicting pods/\"chi-sanzu-sanzu-0-0-0\" -n \"sanzu\" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.",
+    "evicting pod sanzu/chi-sanzu-sanzu-0-0-0",
+    "error when evicting pods/\"chi-sanzu-sanzu-0-0-0\" -n \"sanzu\" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.",
+    "evicting pod sanzu/chi-sanzu-sanzu-0-0-0",
+    "error when evicting pods/\"chi-sanzu-sanzu-0-0-0\" -n \"sanzu\" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.",
+    "evicting pod sanzu/chi-sanzu-sanzu-0-0-0",
+    "error when evicting pods/\"chi-sanzu-sanzu-0-0-0\" -n \"sanzu\" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.",
+    "evicting pod sanzu/chi-sanzu-sanzu-0-0-0",
+    "error when evicting pods/\"chi-sanzu-sanzu-0-0-0\" -n \"sanzu\" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.",
+    "evicting pod sanzu/chi-sanzu-sanzu-0-0-0",
+    "error when evicting pods/\"chi-sanzu-sanzu-0-0-0\" -n \"sanzu\" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.",
+    "evicting pod sanzu/chi-sanzu-sanzu-0-0-0",
+    "error when evicting pods/\"chi-sanzu-sanzu-0-0-0\" -n \"sanzu\" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.",
+    "evicting pod sanzu/chi-sanzu-sanzu-0-0-0",
+    "error when evicting pods/\"chi-sanzu-sanzu-0-0-0\" -n \"sanzu\" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.",
+    "evicting pod sanzu/chi-sanzu-sanzu-0-0-0",
+    "error when evicting pods/\"chi-sanzu-sanzu-0-0-0\" -n \"sanzu\" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.",
+    "evicting pod sanzu/chi-sanzu-sanzu-0-0-0",
+    "error when evicting pods/\"chi-sanzu-sanzu-0-0-0\" -n \"sanzu\" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.",
+    "evicting pod sanzu/chi-sanzu-sanzu-0-0-0",
+    "error when evicting pods/\"chi-sanzu-sanzu-0-0-0\" -n \"sanzu\" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.",
+    "evicting pod sanzu/chi-sanzu-sanzu-0-0-0",
+    "error when evicting pods/\"chi-sanzu-sanzu-0-0-0\" -n \"sanzu\" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.",
+    "evicting pod sanzu/chi-sanzu-sanzu-0-0-0",
+    "error when evicting pods/\"chi-sanzu-sanzu-0-0-0\" -n \"sanzu\" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.",
+    "evicting pod sanzu/chi-sanzu-sanzu-0-0-0",
+    "error when evicting pods/\"chi-sanzu-sanzu-0-0-0\" -n \"sanzu\" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.",
+    "evicting pod sanzu/chi-sanzu-sanzu-0-0-0",
+    "error when evicting pods/\"chi-sanzu-sanzu-0-0-0\" -n \"sanzu\" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.",
+    "evicting pod sanzu/chi-sanzu-sanzu-0-0-0",
+    "error when evicting pods/\"chi-sanzu-sanzu-0-0-0\" -n \"sanzu\" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.",
+    "evicting pod sanzu/chi-sanzu-sanzu-0-0-0",
+    "error when evicting pods/\"chi-sanzu-sanzu-0-0-0\" -n \"sanzu\" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.",
+    "evicting pod sanzu/chi-sanzu-sanzu-0-0-0",
+    "error when evicting pods/\"chi-sanzu-sanzu-0-0-0\" -n \"sanzu\" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.",
+    "evicting pod sanzu/chi-sanzu-sanzu-0-0-0",
+    "error when evicting pods/\"chi-sanzu-sanzu-0-0-0\" -n \"sanzu\" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.",
+    "evicting pod sanzu/chi-sanzu-sanzu-0-0-0",
+    "error when evicting pods/\"chi-sanzu-sanzu-0-0-0\" -n \"sanzu\" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget."
+   ],
+   "uncordoned": "17:12:02",
+   "cordoned_seconds": 240.5,
+   "recovery_seconds_after_fault_end": 46.9,
+   "fault_to_all_ready_seconds": 287.9
+  },
+  "audit_attempts": 1,
+  "audit_seconds": 15.4
+ },
+ "checks": [
+  {
+   "name": "kafka: records produced during the experiment",
+   "ok": true,
+   "detail": "22976 records, partitions {0: 18288, 10: 4688}"
+  },
+  {
+   "name": "kafka: consumer lag 0 on every partition",
+   "ok": true,
+   "detail": "pending per partition {0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0, 10: 0, 11: 0, 12: 0, 13: 0, 14: 0, 15: 0, 16: 0, 17: 0, 18: 0, 19: 0, 20: 0, 21: 0, 22: 0, 23: 0}"
+  },
+  {
+   "name": "DLQ: nothing dead-lettered",
+   "ok": true,
+   "detail": "flows-dlq end offsets moved by 0"
+  },
+  {
+   "name": "goflow2 sent = Kafka offsets -- within the unscraped window of a pod that went away",
+   "ok": true,
+   "detail": "goflow2 22944 (sanzu-goflow2-66b549d7c5-2tc7j(gone 17:08:04)=4656, sanzu-goflow2-66b549d7c5-rngq5=18288, sanzu-goflow2-66b549d7c5-xk2q4(replaced pod)=0), Kafka 22976, Kafka - goflow2 = 32; Kafka holds 32 more than goflow2's last scrapes: goflow2 pod(s) ['sanzu-goflow2-66b549d7c5-2tc7j'] went away and could not be scraped for their final 3 s (bound 340 at --goflow-max-rate 100/s). NOT a loss; raw = Kafka exactly (next check); goflow2 pods that went away: ['sanzu-goflow2-66b549d7c5-2tc7j']"
+  },
+  {
+   "name": "raw rows = Kafka offsets (0 missing, 0 duplicates, contiguous per partition)",
+   "ok": true,
+   "detail": "raw rows 22976, distinct (partition,offset) 22976, Kafka 22976; missing 0, duplicates 0"
+  },
+  {
+   "name": "replicas of each shard hold the same rows; shards add up to Kafka",
+   "ok": true,
+   "detail": "rows per replica {'0-0': 11488, '0-1': 11488, '1-0': 11488, '1-1': 11488}, shard sum 22976, Kafka 22976, duplicates per replica {'0-0': 0, '0-1': 0, '1-0': 0, '1-1': 0}"
+  },
+  {
+   "name": "rollups flows_1m/5m/1h = raw, per shard and replica",
+   "ok": true,
+   "detail": "{'0-0': {'raw': 11488, 'flows_1m': 11488, 'flows_5m': 11488, 'flows_1h': 11488, 'absolute_raw_minus_rollup_1m/5m/1h': [0, 0, 0]}, '0-1': {'raw': 11488, 'flows_1m': 11488, 'flows_5m': 11488, 'flows_1h': 11488, 'absolute_raw_minus_rollup_1m/5m/1h': [0, 0, 0]}, '1-0': {'raw': 11488, 'flows_1m': 11488, 'flows_5m': 11488, 'flows_1h': 11488, 'absolute_raw_minus_rollup_1m/5m/1h': [0, 0, 0]}, '1-1': {'raw': 11488, 'flows_1m': 11488, 'flows_5m': 11488, 'flows_1h': 11488, 'absolute_raw_minus_rollup_1m/5m/1h': [0, 0, 0]}}"
+  },
+  {
+   "name": "replication: no read-only replica, queues empty",
+   "ok": true,
+   "detail": "{'0-0': {'pod': 'chi-sanzu-sanzu-0-0-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, '0-1': {'pod': 'chi-sanzu-sanzu-0-1-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, '1-0': {'pod': 'chi-sanzu-sanzu-1-0-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, '1-1': {'pod': 'chi-sanzu-sanzu-1-1-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}}"
+  },
+  {
+   "name": "clickhouse/audit/provenance.py: 0 duplicates, 0 missing, 0 unexplained",
+   "ok": true,
+   "detail": "rc=0 totals {'duplicate_rows': 0, 'duplicate_pairs': 0, 'conflicting_pairs': 0, 'reused_offsets': 0, 'missing': 0, 'dead_lettered': None, 'pending': 0, 'unexplained': 0}"
+  },
+  {
+   "name": "no waiting claims in the Connect logs",
+   "ok": true,
+   "detail": "0 'claim is waiting' lines"
+  },
+  {
+   "name": "sanzu_sink_partition_blocked_seconds = 0 at the end",
+   "ok": true,
+   "detail": "max 0.0"
+  },
+  {
+   "name": "no Connect container restarted",
+   "ok": true,
+   "detail": "restarted containers: none"
+  },
+  {
+   "name": "no integrity alert fired",
+   "ok": true,
+   "detail": "integrity alerts that fired: none"
+  }
+ ]
+}

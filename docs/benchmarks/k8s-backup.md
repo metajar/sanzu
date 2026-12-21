@@ -97,5 +97,5 @@ only `sanzu` under both shard paths. `sanzu.flows` and the live tables were neve
 ## 5. State left behind
 
 Backup enabled (CronJob `sanzu-clickhouse-backup`, daily 02:30 UTC), SeaweedFS running in ns `s3`, bucket holds
-`20261211T190636Z/`. The real restore on live tables (TRUNCATE + RESTORE) was **not run**; its documented commands are
+`20261211T190636Z/`. The real restore on live tables (TRUNCATE + RESTORE) was **not run** here (the drill of 2026-12-12 ran it: [k8s-restore-drill.md](k8s-restore-drill.md)); its documented commands are
 the unchanged procedure, with only the scratch variant exercised.

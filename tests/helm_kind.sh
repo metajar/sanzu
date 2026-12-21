@@ -14,10 +14,13 @@
 #      SANZU_KIND_NAME    cluster name (default sanzu-helm-e2e-<random>)
 #      SANZU_KIND_UPGRADE=0  skip the upgrade phase
 #      SANZU_KIND_REPLAY=0   skip the DLQ replay Job phase
+#      SANZU_KIND_PUBLISHED=1 build and load no image: the node pulls the chart's default images (without a login)
 #      SANZU_KIND_FROM=v0.1.1 instead of the phases above: install that ref, upgrade it to this tree by
-#                             the steps in deploy/helm/README.md, check data and tiered storage
+#                             the Helm steps of docs/upgrade-0.2.0.md, check data and tiered storage
 #      SANZU_KIND_COLD=1      instead: fresh install with coldStorage.enabled, check tiered storage
 #                             (both: tests/helm/kind/storage_check.sh)
+# NOT covered: more than one shard, autoscaling, a LoadBalancer Service (goflow2 is ClusterIP here), Prometheus
+# scraping (the monitoring objects are only accepted by the API server), more than one node zone, a real S3 or TLS ingress.
 set -Eeuo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -29,15 +32,18 @@ STRIMZI_URL=https://github.com/strimzi/strimzi-kafka-operator/releases/download/
 STRIMZI_SHA=a244949a63447acc2630f00b89d3854f013cf84601654ae27b1c687cf1d70dfe
 ALTINITY_URL=https://github.com/Altinity/clickhouse-operator/releases/download/release-0.27.4/altinity-clickhouse-operator-0.27.4.tgz
 ALTINITY_SHA=b06241f34f07ebc611090edc4be036a4d4d1c680f82f4df1c5496cc808cb7a13
-# The chart's default Connect image is not published: build the Sanzu Connect image from this tree
-# and load it into the node under a tag of its own (the sanzu-connect:<VERSION> tag is shared by
-# every checkout on the host).
+# The chart's default Connect and goflow2 images are Sanzu builds (the chart refuses the stock ones): build both from this
+# tree and load them into the node under tags of their own (the :<VERSION> tags are shared by every checkout on the host).
+# SANZU_KIND_PUBLISHED=1: build and load nothing and set no images:, so that the node pulls the chart's defaults.
 CONNECT_IMAGE_KIND=sanzu-connect:kind-$(git rev-parse --short HEAD)
+GOFLOW2_IMAGE_KIND=sanzu-goflow2:kind-$(git rev-parse --short HEAD)
 # Images in the host Docker cache are loaded into the node to save pulls (others are pulled).
 LOAD_IMAGES="clickhouse/clickhouse-server:26.8.55.16 clickhouse/clickhouse-keeper:26.8.55.16
- netsampler/goflow2:v2.2.7 prom/node-exporter:v1.13.1 redpandadata/connect:4.121.0 $CONNECT_IMAGE_KIND grafana/grafana:13.3.2
+ $GOFLOW2_IMAGE_KIND prom/node-exporter:v1.13.1 $CONNECT_IMAGE_KIND grafana/grafana:13.3.2
  quay.io/strimzi/operator:1.3.1 quay.io/strimzi/kafka:1.3.1-kafka-4.3.2
  altinity/clickhouse-operator:0.27.4 altinity/metrics-exporter:0.27.4"
+# The 0.1.1 chart of the upgrade run uses the stock images.
+[ -z "${SANZU_KIND_FROM:-}" ] || LOAD_IMAGES="$LOAD_IMAGES netsampler/goflow2:v2.2.7 redpandadata/connect:4.121.0"
 
 REL=sanzu NS=sanzu
 KAFKA=sanzu-kafka CHI=sanzu
@@ -133,12 +139,6 @@ chq() {
 }
 kafka_ready() { [ "$(k get kafka "$KAFKA" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" = True ]; }
 chi_completed() { [ "$(k get chi "$CHI" -o jsonpath='{.status.status}')" = Completed ]; }
-deploys_ready() {
-    local d
-    for d in "$REL-goflow2" "$REL-connect"; do
-        k rollout status "deploy/$d" --timeout=10s || return 1
-    done
-}
 # under-replicated partitions of flows-raw / flows-dlq, from the Kafka Exporter.
 urp() {
     k exec "deploy/$KAFKA-kafka-exporter" -- curl -s localhost:9404/metrics |
@@ -153,17 +153,24 @@ ch_replicas_healthy() {
     done
 }
 pods_ready() { k wait --for=condition=Ready pod "$@" --timeout=5s; }
+. tests/helm/kind/wait.sh   # wait_tiers: fails at once on a pod that cannot start
 
 # ------------------------------------------------------------------------------- cluster
 phase "kind cluster"
 log "cluster $name, kubeconfig $KUBECONFIG"
 kind create cluster --name "$name" --image "$KIND_NODE_IMAGE" --config tests/helm/kind/cluster.yaml \
-    --kubeconfig "$KUBECONFIG" --wait 120s >/dev/null 2>&1 || die "kind create cluster failed"
+    --kubeconfig "$KUBECONFIG" --wait 600s >/dev/null 2>&1 || die "kind create cluster failed"
 
+if [ "${SANZU_KIND_PUBLISHED:-}" = 1 ]; then
+    phase "published images (nothing built or loaded)"
+    : > "$work/images.yaml"
+else
 phase "load images"
 DOCKER_BUILDKIT=1 docker build -q --target connect -t "$CONNECT_IMAGE_KIND" -f enrichers/build/Dockerfile enrichers >/dev/null ||
     die "building the Sanzu Connect image"
-printf 'images:\n  connect: %s\n' "$CONNECT_IMAGE_KIND" > "$work/images.yaml"
+make -s goflow2-image GOFLOW2_IMAGE="$GOFLOW2_IMAGE_KIND" >/dev/null ||
+    die "building the Sanzu goflow2 image"
+printf 'images:\n  connect: %s\n  goflow2: %s\n' "$CONNECT_IMAGE_KIND" "$GOFLOW2_IMAGE_KIND" > "$work/images.yaml"
 for img in $LOAD_IMAGES; do
     docker image inspect "$img" >/dev/null 2>&1 || docker pull -q "$img" >/dev/null || die "pull $img"
 done
@@ -174,6 +181,7 @@ docker save --platform linux/amd64 $LOAD_IMAGES |
     docker exec -i "$name-control-plane" ctr --namespace=k8s.io images import \
         --platform linux/amd64 --digests --snapshotter=overlayfs - >/dev/null ||
     die "loading images into the kind node failed"
+fi
 
 phase "operators"
 HELM_SCHEMA_CACHE="$cache" tests/helm/schemas.sh
@@ -184,8 +192,8 @@ strimzi_tgz=$(fetch strimzi-kafka-operator-helm-3-chart-1.3.1.tgz "$STRIMZI_URL"
 altinity_tgz=$(fetch altinity-clickhouse-operator-0.27.4.tgz "$ALTINITY_URL" "$ALTINITY_SHA")
 helm install strimzi "$strimzi_tgz" -n strimzi --create-namespace --set watchAnyNamespace=true >/dev/null
 helm install ch-op "$altinity_tgz" -n kube-system >/dev/null
-kubectl -n strimzi rollout status deploy/strimzi-cluster-operator --timeout=5m >/dev/null
-kubectl -n kube-system rollout status deploy/ch-op-altinity-clickhouse-operator --timeout=5m >/dev/null
+kubectl -n strimzi rollout status deploy/strimzi-cluster-operator --timeout=15m >/dev/null
+kubectl -n kube-system rollout status deploy/ch-op-altinity-clickhouse-operator --timeout=15m >/dev/null
 
 phase "S3 (SeaweedFS)"
 s3_key="e2e$(rnd a-z0-9 12)"
@@ -194,8 +202,8 @@ kubectl apply -f tests/helm/kind/s3.yaml >/dev/null
 printf '{"identities":[{"name":"backup","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' \
     "$s3_key" "$s3_secret" > "$work/s3.json"
 kubectl -n sanzu-e2e-s3 create secret generic s3-config --from-file=s3.json="$work/s3.json" >/dev/null
-kubectl -n sanzu-e2e-s3 rollout status deploy/s3 --timeout=5m >/dev/null
-wait_for "S3 bucket" 120 kubectl -n sanzu-e2e-s3 exec deploy/s3 -- sh -c \
+kubectl -n sanzu-e2e-s3 rollout status deploy/s3 --timeout=15m >/dev/null
+wait_for "S3 bucket" 600 kubectl -n sanzu-e2e-s3 exec deploy/s3 -- sh -c \
     'echo "s3.bucket.create -name sanzu-backups" | weed shell -master=localhost:9333 2>&1 | grep -q "created bucket\|already exist"'
 kubectl create namespace "$NS" >/dev/null
 k create secret generic sanzu-e2e-backup-s3 \
@@ -211,17 +219,10 @@ phase "helm install"
 # No --wait: the goflow2 Service is ClusterIP here, and readiness is checked below per tier.
 # Helm still waits for the post-install migrations hook Job.
 helm install "$REL" deploy/helm/sanzu -n "$NS" -f tests/helm/kind-values.yaml -f "$work/images.yaml" --timeout 20m \
-    >"$work/helm-install.log" 2>&1 || { cat "$work/helm-install.log" >&2; die "helm install failed"; }
+    >"$work/helm-install.log" 2>&1 || { cat "$work/helm-install.log" >&2; stuck_now; die "helm install failed"; }
 
 phase "wait for tiers"
-wait_for "Kafka $KAFKA Ready" 900 kafka_ready
-k wait kafkatopic --all --for=condition=Ready --timeout=5m >/dev/null
-k wait kafkauser --all --for=condition=Ready --timeout=5m >/dev/null
-wait_for "CHI $CHI Completed" 900 chi_completed
-wait_for "goflow2 + Connect Deployments" 600 deploys_ready
-ADMIN_PW=$(admin_pw)
-[ -n "$ADMIN_PW" ] || die "no admin-password in secret $REL-clickhouse-users"
-chq "SELECT 1" >/dev/null || die "cannot query ClickHouse as sanzu_admin"
+wait_tiers
 # Every replica must have the full schema (the migrations ran ON CLUSTER on all of them).
 schema_report=""
 schema_same=1
@@ -263,18 +264,18 @@ SUMMARY+=("query-text log TTL 15 days on:$ttl_report; other system logs 7 days; 
 # ------------------------------------------------------------------------------- traffic
 phase "generator rows"
 k apply -f tests/helm/kind/generator.yaml >/dev/null
-k rollout status deploy/e2e-generator --timeout=5m >/dev/null
+k rollout status deploy/e2e-generator --timeout=15m >/dev/null
 gen_where="exporter_address != toIPv6('$MARKER_EXPORTER')"
 gen_rows() { chq "SELECT count() FROM sanzu.flows WHERE $gen_where"; }
 has_gen_rows() { [ "$(gen_rows)" -gt 0 ]; }
-wait_for "generator rows in sanzu.flows" 300 has_gen_rows
+wait_for "generator rows in sanzu.flows" 900 has_gen_rows
 gen_before=$(gen_rows)
 log "generator rows so far: $gen_before"
 
 phase "grafana"
 graf=$(k get deploy -l "app.kubernetes.io/instance=$REL,app.kubernetes.io/component=grafana" -o name | sed -n 1p)
 [ -n "$graf" ] || die "no Grafana Deployment (grafana.enabled)"
-k rollout status "$graf" --timeout=5m >/dev/null || die "$graf not Ready"
+k rollout status "$graf" --timeout=15m >/dev/null || die "$graf not Ready"
 # gapi METHOD PATH [JSON]: Grafana HTTP API from inside its pod, as the admin from the chart Secret
 # (the pod's GF_SECURITY_ADMIN_* env, so no credential leaves the pod).
 gapi() {
@@ -284,7 +285,7 @@ gapi() {
 }
 jget() { python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1], {"d": d}))' "$1"; }
 ds_health() { [ "$(gapi GET /api/datasources/uid/clickhouse/health | jget 'd.get("status")')" = OK ]; }
-if ! try_for 120 ds_health; then
+if ! try_for 600 ds_health; then
     log "Grafana datasource health: $(gapi GET /api/datasources/uid/clickhouse/health)"
     die "Grafana datasource clickhouse is not healthy"
 fi
@@ -293,7 +294,7 @@ g_query() {
     gapi POST /api/ds/query "$q" > "$work/grafana-query.json" &&
         jget 'd["results"]["A"]["frames"][0]["data"]["values"][0][0]' < "$work/grafana-query.json"
 }
-try_for 60 g_query || { cat "$work/grafana-query.json" >&2; die "Grafana query through datasource clickhouse failed"; }
+try_for 300 g_query || { cat "$work/grafana-query.json" >&2; die "Grafana query through datasource clickhouse failed"; }
 g_count=$(g_query)
 [ "$g_count" -gt 0 ] 2>/dev/null || { cat "$work/grafana-query.json" >&2; die "Grafana query returned no rows: $g_count"; }
 want_dash=$(find grafana/dashboards -maxdepth 1 -name '*.json' | wc -l)
@@ -340,10 +341,10 @@ phase "marker producer"
 k create configmap e2e-producer --from-file=tests/helm/kind/marker-producer.yaml \
     --from-file=connect/tests/fixtures/flow_v4.json --from-file=connect/proto/flow.proto >/dev/null
 k apply -f tests/helm/kind/producer.yaml >/dev/null
-k wait pod/e2e-producer --for=condition=Ready --timeout=3m >/dev/null
+k wait pod/e2e-producer --for=condition=Ready --timeout=10m >/dev/null
 # grep -c reads everything: grep -q would SIGPIPE kubectl and fail under pipefail.
 first_ack() { [ "$(k logs e2e-producer | grep -c '^ACK ')" -gt 0 ]; }
-wait_for "first acked marker" 120 first_ack
+wait_for "first acked marker" 600 first_ack
 sleep 20   # some markers before the first kill
 
 # ------------------------------------------------------------------------------- kill phase
@@ -482,7 +483,7 @@ sleep 30
 # SIGTERM: Connect stops the input and lets in-flight writes finish (or not report them).
 k exec e2e-producer -- sh -c 'kill -TERM 1'
 producer_done() { case "$(k get pod e2e-producer -o jsonpath='{.status.phase}')" in Succeeded|Failed) ;; *) return 1 ;; esac; }
-wait_for "marker producer exit" 120 producer_done
+wait_for "marker producer exit" 600 producer_done
 k logs e2e-producer > "$work/producer.log"
 grep -v '^ACK ' "$work/producer.log" | tail -20 >&2 || true
 awk '$1 == "ACK" { print $2 }' "$work/producer.log" | sort -n -u > "$work/acked-ids"

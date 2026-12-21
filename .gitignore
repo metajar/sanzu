@@ -8,3 +8,4 @@ tests/helm/.cache/
 
 # Impeccable: per-machine hook consent
 .impeccable/config.local.json
+.licences-image.*/

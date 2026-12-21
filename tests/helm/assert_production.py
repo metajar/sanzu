@@ -14,7 +14,7 @@ production install:
 - Grafana: Ingress with TLS, ClusterIP Service without a nodePort, hosted at the Ingress host
 - replicas: goflow2 / Connect >= 2, ClickHouse >= 2 replicas per shard and >= 2 shards, Keeper 3, Kafka 3, topics RF 3
 - exactly-once delivery, Connect replicas <= flows-raw partitions
-- Kafka retention + 24 h below the 15 days raw TTL (the chart refuses otherwise: re-checked on the render)
+- Kafka retention + one segment + 24 h below the sink's age limit of 312 h (the chart refuses otherwise: re-checked on the render)
 - Connect enrichment data is a dataVolume, not the sample data
 """
 import os
@@ -124,7 +124,7 @@ raw = next((tp for tp in t.all(docs, "KafkaTopic") if dig(tp, "spec", "topicName
 if t.ok(raw, "no flows-raw KafkaTopic"):
     t.ok(dig(connect, "spec", "replicas") <= dig(raw, "spec", "partitions"), "Connect replicas exceed flows-raw partitions")
     ret_h = dig(raw, "spec", "config", "retention.ms", default=0) / 3600000
-    t.ok(ret_h > 0 and ret_h + 24 < 15 * 24, f"flows-raw retention {ret_h} h + 24 h must stay below the 15 days raw TTL")
+    t.ok(ret_h > 0 and ret_h + 6 + 24 < 15 * 24 - 48, f"flows-raw retention {ret_h} h + a segment of 6 h + 24 h must stay below the sink's age limit (312 h)")
 vols = dig(connect, "spec", "template", "spec", "volumes", default=[])
 data = [v for v in vols if v.get("name") == "data"]
 t.ok(data and "persistentVolumeClaim" in data[0], "Connect enrichment data is not a dataVolume (sample data must not run in production)")

@@ -1,0 +1,327 @@
+17:05:30 ===== experiment drain =====
+17:05:30 image: ghcr.io/metajar/sanzu-connect:rc-704beae
+17:05:31 nodes: k8s-cp-1       Ready   control-plane   26h   v1.37.3+k3s1 | k8s-worker-1   Ready   worker          26h   v1.37.3+k3s1 | k8s-worker-2   Ready   worker          26h   v1.37.3+k3s1 | 
+17:05:31 waiting[preflight]: not ready: none; ClickHouse pods ready 4/4
+17:05:33 preflight ok: 3 nodes Ready, ClickHouse 2 shards x 2 replicas, 2 Connect pods
+17:05:33 generators paused: sanzu-k3s-gen-1, sanzu-k3s-gen-2
+17:05:35 settle[start]: kafka end offsets 46130636, lag 400, still for 1s, replica queues/readonly none, replicas answering 4
+17:05:42 settle[start]: kafka end offsets 46130636, lag 0, still for 7s, replica queues/readonly none, replicas answering 4
+17:06:25 quiesced after 51s; START COUNTS
+17:06:31   Kafka end offsets 46130636 {0: 1379624, 1: 1088631, 2: 2489871, 3: 737401, 4: 945042, 5: 1483767, 6: 2251413, 7: 1052186, 8: 2322490, 9: 1343924, 10: 6150998, 11: 1186015, 12: 1717816, 13: 1308314, 14: 976475, 15: 1179907, 16: 1323813, 17: 4008589, 18: 614545, 19: 2597670, 20: 2203899, 21: 692290, 22: 5982759, 23: 1093197}, committed {0: 1379624, 1: 1088631, 2: 2489871, 3: 737401, 4: 945042, 5: 1483767, 6: 2251413, 7: 1052186, 8: 2322490, 9: 1343924, 10: 6150998, 11: 1186015, 12: 1717816, 13: 1308314, 14: 976475, 15: 1179907, 16: 1323813, 17: 4008589, 18: 614545, 19: 2597670, 20: 2203899, 21: 692290, 22: 5982759, 23: 1093197}
+17:06:31   raw rows per replica {'0-0': 23065318, '0-1': 23065318, '1-0': 23065318, '1-1': 23065318}
+17:06:31   rollup sums per replica {'0-0': {'flows_1m': 23065318, 'flows_5m': 23065318, 'flows_1h': 23065318}, '0-1': {'flows_1m': 23065318, 'flows_5m': 23065318, 'flows_1h': 23065318}, '1-0': {'flows_1m': 23065318, 'flows_5m': 23065318, 'flows_1h': 23065318}, '1-1': {'flows_1m': 23065318, 'flows_5m': 23065318, 'flows_1h': 23065318}}
+17:06:31   goflow2 counters {'sanzu-goflow2-66b549d7c5-2tc7j': 43984.0, 'sanzu-goflow2-66b549d7c5-rngq5': 0}
+17:06:31   Connect pods {'sanzu-connect-dd996f5f9-5m797': {'uid': 'c7d639f8-0b53-491d-a831-854680013f48', 'node': 'k8s-worker-1', 'restarts': 0, 'ready': True}, 'sanzu-connect-dd996f5f9-ggkk2': {'uid': '2ba488bf-38f9-4391-8d27-a17b452045a0', 'node': 'k8s-worker-2', 'restarts': 0, 'ready': True}}
+17:06:31 generators running: sanzu-k3s-gen-1, sanzu-k3s-gen-2
+17:06:31 traffic for 90s before the fault
+17:08:02 FAULT drain: k8s-worker-1 hosts 7 Sanzu pods ({'k8s-worker-1': 7, 'k8s-cp-1': 4, 'k8s-worker-2': 6}): ['chi-sanzu-sanzu-0-0-0', 'chi-sanzu-sanzu-1-1-0', 'chk-sanzu-keeper-keeper-0-1-0', 'sanzu-connect-dd996f5f9-5m797', 'sanzu-goflow2-66b549d7c5-2tc7j', 'sanzu-grafana-dd746fc58-rqgft', 'sanzu-kafka-dual-1']
+17:08:02 PDBs: chi-sanzu-sanzu               N/A   1     1     26h | chk-sanzu-keeper-keeper       N/A   1     1     26h | sanzu-connect                 N/A   1     1     26h | sanzu-goflow2                 N/A   1     1     15h | sanzu-kafka-entity-operator   N/A   1     1     26h | sanzu-kafka-kafka             2     N/A   1     26h | sanzu-kafka-kafka-exporter    N/A   1     1     26h | 
+17:08:02 running: kubectl drain k8s-worker-1 --ignore-daemonsets --delete-emptydir-data --timeout=300s
+17:12:02 drain still running after the hold of 240s: stopping it and uncordoning
+17:12:02 drain| evicting pod sanzu/chi-sanzu-sanzu-0-0-0
+17:12:02 drain| error when evicting pods/"chi-sanzu-sanzu-0-0-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+17:12:02 drain| evicting pod sanzu/chi-sanzu-sanzu-0-0-0
+17:12:02 drain| error when evicting pods/"chi-sanzu-sanzu-0-0-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+17:12:02 drain| evicting pod sanzu/chi-sanzu-sanzu-0-0-0
+17:12:02 drain| error when evicting pods/"chi-sanzu-sanzu-0-0-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+17:12:02 drain| evicting pod sanzu/chi-sanzu-sanzu-0-0-0
+17:12:02 drain| error when evicting pods/"chi-sanzu-sanzu-0-0-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+17:12:02 drain| evicting pod sanzu/chi-sanzu-sanzu-0-0-0
+17:12:02 drain| error when evicting pods/"chi-sanzu-sanzu-0-0-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+17:12:02 drain| evicting pod sanzu/chi-sanzu-sanzu-0-0-0
+17:12:02 drain| error when evicting pods/"chi-sanzu-sanzu-0-0-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+17:12:02 drain| evicting pod sanzu/chi-sanzu-sanzu-0-0-0
+17:12:02 drain| error when evicting pods/"chi-sanzu-sanzu-0-0-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+17:12:02 drain| evicting pod sanzu/chi-sanzu-sanzu-0-0-0
+17:12:02 drain| error when evicting pods/"chi-sanzu-sanzu-0-0-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+17:12:02 drain| evicting pod sanzu/chi-sanzu-sanzu-0-0-0
+17:12:02 drain| error when evicting pods/"chi-sanzu-sanzu-0-0-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+17:12:02 drain| evicting pod sanzu/chi-sanzu-sanzu-0-0-0
+17:12:02 drain| error when evicting pods/"chi-sanzu-sanzu-0-0-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+17:12:02 drain| evicting pod sanzu/chi-sanzu-sanzu-0-0-0
+17:12:02 drain| error when evicting pods/"chi-sanzu-sanzu-0-0-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+17:12:02 drain| evicting pod sanzu/chi-sanzu-sanzu-0-0-0
+17:12:02 drain| error when evicting pods/"chi-sanzu-sanzu-0-0-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+17:12:02 drain| evicting pod sanzu/chi-sanzu-sanzu-0-0-0
+17:12:02 drain| error when evicting pods/"chi-sanzu-sanzu-0-0-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+17:12:02 drain| evicting pod sanzu/chi-sanzu-sanzu-0-0-0
+17:12:02 drain| error when evicting pods/"chi-sanzu-sanzu-0-0-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+17:12:02 drain| evicting pod sanzu/chi-sanzu-sanzu-0-0-0
+17:12:02 drain| error when evicting pods/"chi-sanzu-sanzu-0-0-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+17:12:02 drain| evicting pod sanzu/chi-sanzu-sanzu-0-0-0
+17:12:02 drain| error when evicting pods/"chi-sanzu-sanzu-0-0-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+17:12:02 drain| evicting pod sanzu/chi-sanzu-sanzu-0-0-0
+17:12:02 drain| error when evicting pods/"chi-sanzu-sanzu-0-0-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+17:12:02 drain| evicting pod sanzu/chi-sanzu-sanzu-0-0-0
+17:12:02 drain| error when evicting pods/"chi-sanzu-sanzu-0-0-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+17:12:02 drain| evicting pod sanzu/chi-sanzu-sanzu-0-0-0
+17:12:02 drain| error when evicting pods/"chi-sanzu-sanzu-0-0-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+17:12:02 drain| evicting pod sanzu/chi-sanzu-sanzu-0-0-0
+17:12:02 drain| error when evicting pods/"chi-sanzu-sanzu-0-0-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+17:12:02 uncordon k8s-worker-1: schedulable=True
+17:12:03 waiting[recovery after drain]: not ready: chi-sanzu-sanzu-1-1-0, chk-sanzu-keeper-keeper-0-1-0, sanzu-kafka-dual-1; ClickHouse pods ready 3/4
+17:12:12 waiting[recovery after drain]: not ready: chi-sanzu-sanzu-1-1-0, sanzu-kafka-dual-1; ClickHouse pods ready 3/4
+17:12:17 waiting[recovery after drain]: not ready: sanzu-kafka-dual-1; ClickHouse pods ready 4/4
+17:12:48 waiting[recovery after drain]: not ready: none; ClickHouse pods ready 4/4
+17:12:49 RECOVERED: every pod Ready 288s after the fault started
+17:12:49 traffic for 120s after recovery
+17:14:49 generators paused: sanzu-k3s-gen-1, sanzu-k3s-gen-2
+17:14:50 settle[end]: kafka end offsets 46153612, lag 544, still for 0s, replica queues/readonly none, replicas answering 4
+17:14:56 settle[end]: kafka end offsets 46153612, lag 0, still for 6s, replica queues/readonly none, replicas answering 4
+17:15:36 DRAINED after 47s (offsets still 45s, lag 0, replicas converged)
+17:15:52 generators running: sanzu-k3s-gen-1, sanzu-k3s-gen-2
+
+17:15:52 RESULTS drain:
+17:15:52   PASS  kafka: records produced during the experiment
+17:15:52         22976 records, partitions {0: 18288, 10: 4688}
+17:15:52   PASS  kafka: consumer lag 0 on every partition
+17:15:52         pending per partition {0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0, 10: 0, 11: 0, 12: 0, 13: 0, 14: 0, 15: 0, 16: 0, 17: 0, 18: 0, 19: 0, 20: 0, 21: 0, 22: 0, 23: 0}
+17:15:52   PASS  DLQ: nothing dead-lettered
+17:15:52         flows-dlq end offsets moved by 0
+17:15:52   PASS  goflow2 sent = Kafka offsets -- within the unscraped window of a pod that went away
+17:15:52         goflow2 22944 (sanzu-goflow2-66b549d7c5-2tc7j(gone 17:08:04)=4656, sanzu-goflow2-66b549d7c5-rngq5=18288, sanzu-goflow2-66b549d7c5-xk2q4(replaced pod)=0), Kafka 22976, Kafka - goflow2 = 32; Kafka holds 32 more than goflow2's last scrapes: goflow2 pod(s) ['sanzu-goflow2-66b549d7c5-2tc7j'] went away and could not be scraped for their final 3 s (bound 340 at --goflow-max-rate 100/s). NOT a loss; raw = Kafka exactly (next check); goflow2 pods that went away: ['sanzu-goflow2-66b549d7c5-2tc7j']
+17:15:52   PASS  raw rows = Kafka offsets (0 missing, 0 duplicates, contiguous per partition)
+17:15:52         raw rows 22976, distinct (partition,offset) 22976, Kafka 22976; missing 0, duplicates 0
+17:15:52   PASS  replicas of each shard hold the same rows; shards add up to Kafka
+17:15:52         rows per replica {'0-0': 11488, '0-1': 11488, '1-0': 11488, '1-1': 11488}, shard sum 22976, Kafka 22976, duplicates per replica {'0-0': 0, '0-1': 0, '1-0': 0, '1-1': 0}
+17:15:52   PASS  rollups flows_1m/5m/1h = raw, per shard and replica
+17:15:52         {'0-0': {'raw': 11488, 'flows_1m': 11488, 'flows_5m': 11488, 'flows_1h': 11488, 'absolute_raw_minus_rollup_1m/5m/1h': [0, 0, 0]}, '0-1': {'raw': 11488, 'flows_1m': 11488, 'flows_5m': 11488, 'flows_1h': 11488, 'absolute_raw_minus_rollup_1m/5m/1h': [0, 0, 0]}, '1-0': {'raw': 11488, 'flows_1m': 11488, 'flows_5m': 11488, 'flows_1h': 11488, 'absolute_raw_minus_rollup_1m/5m/1h': [0, 0, 0]}, '1-1': {'raw': 11488, 'flows_1m': 11488, 'flows_5m': 11488, 'flows_1h': 11488, 'absolute_raw_minus_rollup_1m/5m/1h': [0, 0, 0]}}
+17:15:52   PASS  replication: no read-only replica, queues empty
+17:15:52         {'0-0': {'pod': 'chi-sanzu-sanzu-0-0-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, '0-1': {'pod': 'chi-sanzu-sanzu-0-1-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, '1-0': {'pod': 'chi-sanzu-sanzu-1-0-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, '1-1': {'pod': 'chi-sanzu-sanzu-1-1-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}}
+17:15:52   PASS  clickhouse/audit/provenance.py: 0 duplicates, 0 missing, 0 unexplained
+17:15:52         rc=0 totals {'duplicate_rows': 0, 'duplicate_pairs': 0, 'conflicting_pairs': 0, 'reused_offsets': 0, 'missing': 0, 'dead_lettered': None, 'pending': 0, 'unexplained': 0}
+17:15:52   PASS  no waiting claims in the Connect logs
+17:15:52         0 'claim is waiting' lines
+17:15:52   PASS  sanzu_sink_partition_blocked_seconds = 0 at the end
+17:15:52         max 0.0
+17:15:52   PASS  no Connect container restarted
+17:15:52         restarted containers: none
+17:15:52   PASS  no integrity alert fired
+17:15:52         integrity alerts that fired: none
+17:15:52 ALERTS during the experiment (excluding lab alerts): {
+ "KubeControllerManagerDown": {
+  "first": "17:06:31",
+  "last": "17:15:43",
+  "states": [
+   "firing"
+  ],
+  "labels": [
+   "{}"
+  ]
+ },
+ "KubeDeploymentReplicasMismatch": {
+  "first": "17:08:31",
+  "last": "17:08:51",
+  "states": [
+   "pending"
+  ],
+  "labels": [
+   "{\"instance\": \"10.42.2.78:8080\", \"namespace\": \"sanzu\", \"pod\": \"kube-prometheus-stack-kube-state-metrics-8548564d86-686wk\"}"
+  ]
+ },
+ "KubeMemoryOvercommit": {
+  "first": "17:06:31",
+  "last": "17:15:43",
+  "states": [
+   "firing"
+  ],
+  "labels": [
+   "{}"
+  ]
+ },
+ "KubePodNotReady": {
+  "first": "17:08:31",
+  "last": "17:12:53",
+  "states": [
+   "pending"
+  ],
+  "labels": [
+   "{\"namespace\": \"sanzu\", \"pod\": \"chi-sanzu-sanzu-1-1-0\"}",
+   "{\"namespace\": \"sanzu\", \"pod\": \"chk-sanzu-keeper-keeper-0-1-0\"}",
+   "{\"namespace\": \"sanzu\", \"pod\": \"sanzu-grafana-dd746fc58-qhw2d\"}",
+   "{\"namespace\": \"sanzu\", \"pod\": \"sanzu-kafka-dual-1\"}"
+  ]
+ },
+ "KubeProxyDown": {
+  "first": "17:06:31",
+  "last": "17:15:43",
+  "states": [
+   "firing"
+  ],
+  "labels": [
+   "{}"
+  ]
+ },
+ "KubeSchedulerDown": {
+  "first": "17:06:31",
+  "last": "17:15:43",
+  "states": [
+   "firing"
+  ],
+  "labels": [
+   "{}"
+  ]
+ },
+ "KubeStatefulSetReplicasMismatch": {
+  "first": "17:08:31",
+  "last": "17:12:23",
+  "states": [
+   "pending"
+  ],
+  "labels": [
+   "{\"instance\": \"10.42.2.78:8080\", \"namespace\": \"sanzu\", \"pod\": \"kube-prometheus-stack-kube-state-metrics-8548564d86-686wk\"}"
+  ]
+ },
+ "SanzuClickHouseReplicaReadonly": {
+  "first": "17:08:31",
+  "last": "17:08:51",
+  "states": [
+   "pending"
+  ],
+  "labels": [
+   "{\"instance\": \"10.42.1.127:9363\"}"
+  ]
+ },
+ "SanzuCollectorKafkaShortfall": {
+  "first": "17:09:51",
+  "last": "17:12:13",
+  "states": [
+   "pending"
+  ],
+  "labels": [
+   "{}"
+  ]
+ },
+ "SanzuExporterClusterAddress": {
+  "first": "17:09:21",
+  "last": "17:15:43",
+  "states": [
+   "firing",
+   "pending"
+  ],
+  "labels": [
+   "{\"exporter\": \"10.42.1.75\"}"
+  ]
+ },
+ "SanzuExporterSilent": {
+  "first": "17:06:31",
+  "last": "17:15:43",
+  "states": [
+   "firing"
+  ],
+  "labels": [
+   "{\"exporter\": \"10.200.0.1\"}",
+   "{\"exporter\": \"10.200.0.101\"}",
+   "{\"exporter\": \"10.200.0.102\"}",
+   "{\"exporter\": \"10.200.0.103\"}"
+  ]
+ },
+ "SanzuKafkaConsumerFallingBehind": {
+  "first": "17:10:52",
+  "last": "17:13:43",
+  "states": [
+   "pending"
+  ],
+  "labels": [
+   "{}"
+  ]
+ },
+ "SanzuKafkaDiskFillingUp": {
+  "first": "17:06:31",
+  "last": "17:15:43",
+  "states": [
+   "firing",
+   "pending"
+  ],
+  "labels": [
+   "{\"instance\": \"data-sanzu-kafka-dual-0\"}",
+   "{\"instance\": \"data-sanzu-kafka-dual-1\"}",
+   "{\"instance\": \"data-sanzu-kafka-dual-2\"}"
+  ]
+ },
+ "SanzuKafkaUnderReplicated": {
+  "first": "17:08:51",
+  "last": "17:13:03",
+  "states": [
+   "pending"
+  ],
+  "labels": [
+   "{}"
+  ]
+ },
+ "SanzuTargetDown": {
+  "first": "17:08:31",
+  "last": "17:12:53",
+  "states": [
+   "pending"
+  ],
+  "labels": [
+   "{\"instance\": \"10.42.1.125:7000\", \"namespace\": \"sanzu\", \"pod\": \"chk-sanzu-keeper-keeper-0-1-0\"}",
+   "{\"instance\": \"10.42.1.129:8443\", \"namespace\": \"sanzu\", \"pod\": \"chi-sanzu-sanzu-1-1-0\"}",
+   "{\"instance\": \"10.42.1.129:9363\", \"namespace\": \"sanzu\", \"pod\": \"chi-sanzu-sanzu-1-1-0\"}",
+   "{\"instance\": \"10.42.1.131:9404\", \"namespace\": \"sanzu\", \"pod\": \"sanzu-kafka-dual-1\"}"
+  ]
+ },
+ "TargetDown": {
+  "first": "17:08:11",
+  "last": "17:12:33",
+  "states": [
+   "pending"
+  ],
+  "labels": [
+   "{\"namespace\": \"sanzu\"}"
+  ]
+ }
+}
+17:15:52 POD EVENTS:
+17:15:52   17:08:04 chi-sanzu-sanzu-1-1-0: Running/ready=True/restarts=0@k8s-worker-1 -> Terminating/ready=True/restarts=0@k8s-worker-1
+17:15:52   17:08:04 chk-sanzu-keeper-keeper-0-1-0: Running/ready=True/restarts=0@k8s-worker-1 -> Pending/ready=False/restarts=0@-
+17:15:52   17:08:04 sanzu-connect-dd996f5f9-dgv64: appeared on k8s-cp-1 (Pending, ready=False)
+17:15:52   17:08:04 sanzu-goflow2-66b549d7c5-xk2q4: appeared on k8s-worker-2 (Pending, ready=False)
+17:15:52   17:08:04 sanzu-grafana-dd746fc58-qhw2d: appeared on k8s-worker-2 (Running, ready=False)
+17:15:52   17:08:04 sanzu-kafka-dual-1: Running/ready=True/restarts=0@k8s-worker-1 -> Pending/ready=False/restarts=0@-
+17:15:52   17:08:04 sanzu-connect-dd996f5f9-5m797: gone (was Running/ready=True@k8s-worker-1)
+17:15:52   17:08:04 sanzu-goflow2-66b549d7c5-2tc7j: gone (was Running/ready=True@k8s-worker-1)
+17:15:52   17:08:04 sanzu-grafana-dd746fc58-rqgft: gone (was Running/ready=True@k8s-worker-1)
+17:15:52   17:08:07 sanzu-connect-dd996f5f9-dgv64: Pending/ready=False/restarts=0@k8s-cp-1 -> Running/ready=False/restarts=0@k8s-cp-1
+17:15:52   17:08:07 sanzu-goflow2-66b549d7c5-xk2q4: Pending/ready=False/restarts=0@k8s-worker-2 -> Running/ready=True/restarts=0@k8s-worker-2
+17:15:52   17:08:10 chi-sanzu-sanzu-1-1-0: Terminating/ready=True/restarts=0@k8s-worker-1 -> Terminating/ready=False/restarts=0@k8s-worker-1
+17:15:52   17:08:10 sanzu-connect-dd996f5f9-dgv64: Running/ready=False/restarts=0@k8s-cp-1 -> Running/ready=True/restarts=0@k8s-cp-1
+17:15:52   17:08:31 chi-sanzu-sanzu-1-1-0: gone (was Terminating/ready=False@k8s-worker-1)
+17:15:52   17:08:34 chi-sanzu-sanzu-1-1-0: gone/ready=False/restarts=0@k8s-worker-1 -> Pending/ready=False/restarts=0@-
+17:15:52   17:08:34 sanzu-grafana-dd746fc58-qhw2d: Running/ready=False/restarts=0@k8s-worker-2 -> Running/ready=True/restarts=0@k8s-worker-2
+17:15:52   17:12:02 chi-sanzu-sanzu-1-1-0: Pending/ready=False/restarts=0@- -> Pending/ready=False/restarts=0@k8s-worker-1
+17:15:52   17:12:02 chk-sanzu-keeper-keeper-0-1-0: Pending/ready=False/restarts=0@- -> Pending/ready=False/restarts=0@k8s-worker-1
+17:15:52   17:12:02 sanzu-kafka-dual-1: Pending/ready=False/restarts=0@- -> Pending/ready=False/restarts=0@k8s-worker-1
+17:15:52   17:12:05 chi-sanzu-sanzu-1-1-0: Pending/ready=False/restarts=0@k8s-worker-1 -> Running/ready=False/restarts=0@k8s-worker-1
+17:15:52   17:12:05 chk-sanzu-keeper-keeper-0-1-0: Pending/ready=False/restarts=0@k8s-worker-1 -> Running/ready=False/restarts=0@k8s-worker-1
+17:15:52   17:12:05 sanzu-kafka-dual-1: Pending/ready=False/restarts=0@k8s-worker-1 -> Running/ready=False/restarts=0@k8s-worker-1
+17:15:52   17:12:09 chk-sanzu-keeper-keeper-0-1-0: Running/ready=False/restarts=0@k8s-worker-1 -> Running/ready=True/restarts=0@k8s-worker-1
+17:15:52   17:12:15 chi-sanzu-sanzu-1-1-0: Running/ready=False/restarts=0@k8s-worker-1 -> Running/ready=True/restarts=0@k8s-worker-1
+17:15:52   17:12:45 sanzu-kafka-dual-1: Running/ready=False/restarts=0@k8s-worker-1 -> Running/ready=True/restarts=0@k8s-worker-1
+17:15:52 CONNECT incarnations: {
+ "sanzu-connect-dd996f5f9-5m797": {
+  "uid": "c7d639f8-0b53-491d-a831-854680013f48",
+  "restarts": 0,
+  "last_terminated": null,
+  "node": "k8s-worker-1"
+ },
+ "sanzu-connect-dd996f5f9-ggkk2": {
+  "uid": "2ba488bf-38f9-4391-8d27-a17b452045a0",
+  "restarts": 0,
+  "last_terminated": null,
+  "node": "k8s-worker-2"
+ },
+ "sanzu-connect-dd996f5f9-dgv64": {
+  "uid": "eb1ca7d3-868f-4dc0-9457-165259e9ad37",
+  "restarts": 0,
+  "last_terminated": null,
+  "node": "k8s-cp-1"
+ }
+}
+17:15:52 Connect log kept: docs/benchmarks/results/k8s-chaos-20261212T170530Z-drain-connect-sanzu-connect-dd996f5f9-5m797.log
+17:15:52 Connect log kept: docs/benchmarks/results/k8s-chaos-20261212T170530Z-drain-connect-sanzu-connect-dd996f5f9-dgv64.log
+17:15:52 Connect log kept: docs/benchmarks/results/k8s-chaos-20261212T170530Z-drain-connect-sanzu-connect-dd996f5f9-ggkk2.log
+17:15:52 Connect log kept: docs/benchmarks/results/k8s-chaos-20261212T170530Z-drain-goflow2-sanzu-goflow2-66b549d7c5-2tc7j.log
+17:15:52 Connect log kept: docs/benchmarks/results/k8s-chaos-20261212T170530Z-drain-goflow2-sanzu-goflow2-66b549d7c5-rngq5.log
+17:15:52 Connect log kept: docs/benchmarks/results/k8s-chaos-20261212T170530Z-drain-goflow2-sanzu-goflow2-66b549d7c5-xk2q4.log

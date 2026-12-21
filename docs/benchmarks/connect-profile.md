@@ -1,6 +1,6 @@
 # Connect and ClickHouse CPU profiles (task prod-perf, unit PP1)
 
-**Unreleased.** Where Connect and ClickHouse spend their CPU, per delivery mode, at 8,000 flows/s and at a saturating 50,000 flows/s
+Where Connect and ClickHouse spend their CPU, per delivery mode, at 8,000 flows/s and at a saturating 50,000 flows/s
 target. Harness: `loadtest/profile.sh` (+ `loadtest/profile.override.yaml`); raw data and the full generated analysis (top-30 flat and
 cumulative lists, heap and allocation tops, per-run stage tables, per-run ClickHouse tables) in
 [results/profile-20261212T051344Z/](results/profile-20261212T051344Z/) (`analysis.md`, one directory per run with the `.pb.gz`

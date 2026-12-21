@@ -1,0 +1,169 @@
+18:15:19 ===== experiment audit =====
+18:15:19 image: ghcr.io/metajar/sanzu-connect:rc-704beae
+18:15:20 nodes: k8s-cp-1       Ready   control-plane   27h   v1.37.3+k3s1 | k8s-worker-1   Ready   worker          27h   v1.37.3+k3s1 | k8s-worker-2   Ready   worker          27h   v1.37.3+k3s1 | 
+18:15:20 waiting[preflight]: not ready: none; ClickHouse pods ready 4/4
+18:15:21 preflight ok: 3 nodes Ready, ClickHouse 2 shards x 2 replicas, 2 Connect pods
+18:15:21 generators paused: sanzu-k3s-gen-vip-1, sanzu-k3s-gen-vip-2
+18:15:22 settle[start]: kafka end offsets 46408732, lag 784, still for 1s, replica queues/readonly {'0-0': {'pod': 'chi-sanzu-sanzu-0-0-0', 'tables': 7, 'readonly': 0, 'queue': 1, 'delay': 0.0}, '0-1': {'pod': 'chi-sanzu-sanzu-0-1-0', 'tables': 7, 'readonly': 0, 'queue': 1, 'delay': 0.0}, '1-0': {'pod': 'chi-sanzu-sanzu-1-0-0', 'tables': 7, 'readonly': 0, 'queue': 3, 'delay': 0.0}, '1-1': {'pod': 'chi-sanzu-sanzu-1-1-0', 'tables': 7, 'readonly': 0, 'queue': 1, 'delay': 0.0}}, replicas answering 4
+18:15:29 settle[start]: kafka end offsets 46408796, lag 0, still for 0s, replica queues/readonly none, replicas answering 4
+18:16:17 quiesced after 56s; START COUNTS
+18:16:23   Kafka end offsets 46408796 {0: 1425104, 1: 1088631, 2: 2489871, 3: 737401, 4: 945042, 5: 1483767, 6: 2251413, 7: 1052186, 8: 2322490, 9: 1343924, 10: 6383678, 11: 1186015, 12: 1717816, 13: 1308314, 14: 976475, 15: 1179907, 16: 1323813, 17: 4008589, 18: 614545, 19: 2597670, 20: 2203899, 21: 692290, 22: 5982759, 23: 1093197}, committed {0: 1425104, 1: 1088631, 2: 2489871, 3: 737401, 4: 945042, 5: 1483767, 6: 2251413, 7: 1052186, 8: 2322490, 9: 1343924, 10: 6383678, 11: 1186015, 12: 1717816, 13: 1308314, 14: 976475, 15: 1179907, 16: 1323813, 17: 4008589, 18: 614545, 19: 2597670, 20: 2203899, 21: 692290, 22: 5982759, 23: 1093197}
+18:16:23   raw rows per replica {'0-0': 23204398, '0-1': 23204398, '1-0': 23204398, '1-1': 23204398}
+18:16:23   rollup sums per replica {'0-0': {'flows_1m': 23204398, 'flows_5m': 23204398, 'flows_1h': 23204398}, '0-1': {'flows_1m': 23204398, 'flows_5m': 23204398, 'flows_1h': 23204398}, '1-0': {'flows_1m': 23204398, 'flows_5m': 23204398, 'flows_1h': 23204398}, '1-1': {'flows_1m': 23204398, 'flows_5m': 23204398, 'flows_1h': 23204398}}
+18:16:23   goflow2 counters {'sanzu-goflow2-66b549d7c5-gwghg': 904.0, 'sanzu-goflow2-66b549d7c5-k9v9g': 40368.0}
+18:16:23   Connect pods {'sanzu-connect-dd996f5f9-fqgsb': {'uid': 'e76222b4-a40f-4ae7-b7b6-e3b26f6fefc1', 'node': 'k8s-worker-2', 'restarts': 0, 'ready': True}, 'sanzu-connect-dd996f5f9-hxpw7': {'uid': '428c12f8-d6eb-4018-8ed4-c74b711ed334', 'node': 'k8s-worker-1', 'restarts': 0, 'ready': True}}
+18:16:23 generators running: sanzu-k3s-gen-vip-1, sanzu-k3s-gen-vip-2
+18:16:23 traffic for 90s before the fault
+18:17:53 traffic for 120s after recovery
+18:19:54 generators paused: sanzu-k3s-gen-vip-1, sanzu-k3s-gen-vip-2
+18:19:55 settle[end]: kafka end offsets 46419220, lag 664, still for 0s, replica queues/readonly none, replicas answering 4
+18:20:01 settle[end]: kafka end offsets 46419220, lag 72, still for 6s, replica queues/readonly none, replicas answering 4
+18:20:07 settle[end]: kafka end offsets 46419220, lag 0, still for 12s, replica queues/readonly none, replicas answering 4
+18:20:43 DRAINED after 50s (offsets still 45s, lag 0, replicas converged)
+18:20:53 generators running: sanzu-k3s-gen-vip-1, sanzu-k3s-gen-vip-2
+
+18:20:53 RESULTS audit:
+18:20:53   PASS  kafka: records produced during the experiment
+18:20:53         10424 records, partitions {10: 10424}
+18:20:53   PASS  kafka: consumer lag 0 on every partition
+18:20:53         pending per partition {0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0, 10: 0, 11: 0, 12: 0, 13: 0, 14: 0, 15: 0, 16: 0, 17: 0, 18: 0, 19: 0, 20: 0, 21: 0, 22: 0, 23: 0}
+18:20:53   PASS  DLQ: nothing dead-lettered
+18:20:53         flows-dlq end offsets moved by 0
+18:20:53   PASS  goflow2 sent = Kafka offsets
+18:20:53         goflow2 10424 (sanzu-goflow2-66b549d7c5-gwghg=0, sanzu-goflow2-66b549d7c5-k9v9g=10424), Kafka 10424, Kafka - goflow2 = 0
+18:20:53   PASS  raw rows = Kafka offsets (0 missing, 0 duplicates, contiguous per partition)
+18:20:53         raw rows 10424, distinct (partition,offset) 10424, Kafka 10424; missing 0, duplicates 0
+18:20:53   PASS  replicas of each shard hold the same rows; shards add up to Kafka
+18:20:53         rows per replica {'0-0': 5212, '0-1': 5212, '1-0': 5212, '1-1': 5212}, shard sum 10424, Kafka 10424, duplicates per replica {'0-0': 0, '0-1': 0, '1-0': 0, '1-1': 0}
+18:20:53   PASS  rollups flows_1m/5m/1h = raw, per shard and replica
+18:20:53         {'0-0': {'raw': 5212, 'flows_1m': 5212, 'flows_5m': 5212, 'flows_1h': 5212, 'absolute_raw_minus_rollup_1m/5m/1h': [0, 0, 0]}, '0-1': {'raw': 5212, 'flows_1m': 5212, 'flows_5m': 5212, 'flows_1h': 5212, 'absolute_raw_minus_rollup_1m/5m/1h': [0, 0, 0]}, '1-0': {'raw': 5212, 'flows_1m': 5212, 'flows_5m': 5212, 'flows_1h': 5212, 'absolute_raw_minus_rollup_1m/5m/1h': [0, 0, 0]}, '1-1': {'raw': 5212, 'flows_1m': 5212, 'flows_5m': 5212, 'flows_1h': 5212, 'absolute_raw_minus_rollup_1m/5m/1h': [0, 0, 0]}}
+18:20:53   PASS  replication: no read-only replica, queues empty
+18:20:53         {'0-0': {'pod': 'chi-sanzu-sanzu-0-0-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, '0-1': {'pod': 'chi-sanzu-sanzu-0-1-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, '1-0': {'pod': 'chi-sanzu-sanzu-1-0-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, '1-1': {'pod': 'chi-sanzu-sanzu-1-1-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}}
+18:20:53   PASS  clickhouse/audit/provenance.py: 0 duplicates, 0 missing, 0 unexplained
+18:20:53         rc=0 totals {'duplicate_rows': 0, 'duplicate_pairs': 0, 'conflicting_pairs': 0, 'reused_offsets': 0, 'missing': 0, 'dead_lettered': None, 'pending': 0, 'unexplained': 0}
+18:20:53   PASS  no waiting claims in the Connect logs
+18:20:53         0 'claim is waiting' lines
+18:20:53   PASS  sanzu_sink_partition_blocked_seconds = 0 at the end
+18:20:53         max 0.0
+18:20:53   PASS  no Connect container restarted
+18:20:53         restarted containers: none
+18:20:53   PASS  no integrity alert fired
+18:20:53         integrity alerts that fired: none
+18:20:53 ALERTS during the experiment (excluding lab alerts): {
+ "KubeControllerManagerDown": {
+  "first": "18:16:24",
+  "last": "18:20:44",
+  "states": [
+   "firing"
+  ],
+  "labels": [
+   "{}"
+  ]
+ },
+ "KubeMemoryOvercommit": {
+  "first": "18:16:24",
+  "last": "18:20:44",
+  "states": [
+   "firing"
+  ],
+  "labels": [
+   "{}"
+  ]
+ },
+ "KubeProxyDown": {
+  "first": "18:16:24",
+  "last": "18:20:44",
+  "states": [
+   "firing"
+  ],
+  "labels": [
+   "{}"
+  ]
+ },
+ "KubeSchedulerDown": {
+  "first": "18:16:24",
+  "last": "18:20:44",
+  "states": [
+   "firing"
+  ],
+  "labels": [
+   "{}"
+  ]
+ },
+ "SanzuClickHouseDiskFillingUp": {
+  "first": "18:16:24",
+  "last": "18:20:44",
+  "states": [
+   "firing",
+   "pending"
+  ],
+  "labels": [
+   "{\"instance\": \"10.42.0.40:9363\"}",
+   "{\"instance\": \"10.42.1.127:9363\"}",
+   "{\"instance\": \"10.42.1.132:9363\"}",
+   "{\"instance\": \"10.42.2.144:9363\"}"
+  ]
+ },
+ "SanzuCollectorKafkaShortfall": {
+  "first": "18:16:24",
+  "last": "18:20:13",
+  "states": [
+   "pending"
+  ],
+  "labels": [
+   "{}"
+  ]
+ },
+ "SanzuExporterSilent": {
+  "first": "18:16:24",
+  "last": "18:20:44",
+  "states": [
+   "firing"
+  ],
+  "labels": [
+   "{\"exporter\": \"10.200.0.1\"}",
+   "{\"exporter\": \"10.200.0.101\"}",
+   "{\"exporter\": \"10.200.0.102\"}",
+   "{\"exporter\": \"10.200.0.103\"}"
+  ]
+ },
+ "SanzuKafkaConsumerFallingBehind": {
+  "first": "18:19:24",
+  "last": "18:19:44",
+  "states": [
+   "pending"
+  ],
+  "labels": [
+   "{}"
+  ]
+ },
+ "SanzuKafkaDiskFillingUp": {
+  "first": "18:16:24",
+  "last": "18:20:44",
+  "states": [
+   "firing"
+  ],
+  "labels": [
+   "{\"instance\": \"data-sanzu-kafka-dual-0\"}"
+  ]
+ }
+}
+18:20:53 POD EVENTS:
+18:20:53 CONNECT incarnations: {
+ "sanzu-connect-dd996f5f9-fqgsb": {
+  "uid": "e76222b4-a40f-4ae7-b7b6-e3b26f6fefc1",
+  "restarts": 0,
+  "last_terminated": null,
+  "node": "k8s-worker-2"
+ },
+ "sanzu-connect-dd996f5f9-hxpw7": {
+  "uid": "428c12f8-d6eb-4018-8ed4-c74b711ed334",
+  "restarts": 0,
+  "last_terminated": null,
+  "node": "k8s-worker-1"
+ }
+}
+18:20:53 Connect log kept: docs/benchmarks/results/k8s-chaos-20261212T181519Z-audit-connect-sanzu-connect-dd996f5f9-fqgsb.log
+18:20:53 Connect log kept: docs/benchmarks/results/k8s-chaos-20261212T181519Z-audit-connect-sanzu-connect-dd996f5f9-hxpw7.log
+18:20:53 Connect log kept: docs/benchmarks/results/k8s-chaos-20261212T181519Z-audit-goflow2-sanzu-goflow2-66b549d7c5-gwghg.log
+18:20:53 Connect log kept: docs/benchmarks/results/k8s-chaos-20261212T181519Z-audit-goflow2-sanzu-goflow2-66b549d7c5-k9v9g.log

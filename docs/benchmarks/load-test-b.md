@@ -2,7 +2,7 @@
 
 Date: 2026-12-05. Harness: `make bench-loadtest` ([loadtest/README.md](../../loadtest/README.md)).
 
-> **Scope.** Every figure on this page is for the at-least-once pipeline (0.1.x, now `connect/pipeline-at-least-once.yaml`). The unreleased exactly-once pipeline has not been measured on a quiet host yet; method and open items: [exactly-once.md](exactly-once.md).
+> **Scope.** Every figure on this page is for the at-least-once pipeline (0.1.x, now `connect/pipeline-at-least-once.yaml`). The exactly-once pipeline (the default since 0.2.0) was measured separately; method, results and open items: [exactly-once.md](exactly-once.md).
 
 ## Verdict and decision
 

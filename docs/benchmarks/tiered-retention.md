@@ -30,7 +30,7 @@ number. [What the ALTERs do](#what-the-alters-do) says which claims were observe
 - Partitions are days and `ttl_only_drop_parts = 1`: a part moves, or is dropped, when its **newest**
   row is old enough. Expect up to about one day more than the nominal 3 hot and 15 total.
 - Exactly-once replays: a re-read Kafka batch makes the sink look up its offsets in `flows_local` (the
-  `prov_bm` projection, which works on either volume). With `flows-raw` kept 48 h (the default) replayed
+  `prov_units` projection, which works on either volume). With `flows-raw` kept 48 h (the default) replayed
   rows are younger than the 3 hot days. If you keep `flows-raw` longer than 3 days, or replay older rows
   from the DLQ (kept 168 h), those lookups read parts on `cold` and catch-up is slower. Moves keep part
   names, so the rollup heal (which follows `system.part_log`) is not affected (exactly-once lead,
@@ -236,7 +236,7 @@ only affects what is still stored.
 
 ## Proposed docs text
 
-**CHANGELOG.md**, under Unreleased:
+**CHANGELOG.md**, under 0.2.0:
 
 > - **Tiered raw retention** (migration `0213`): raw flows stay 3 days on the ClickHouse data disk, then
 >   move to a `cold` disk; deletion stays at 15 days. Upgrade note: every replica needs
@@ -252,7 +252,7 @@ only affects what is still stored.
 **docs/rollups.md**, replace "`sanzu.flows` keeps raw rows for 15 days.":
 
 > `sanzu.flows` keeps raw rows for 15 days, the last 3 days on the data disk and the rest on the cold disk
-> ([tiered retention](benchmarks/tiered-retention.md)).
+> ([tiered retention](tiered-retention.md)).
 
 and under "Disk use per flow":
 
@@ -265,7 +265,7 @@ and under "Disk use per flow":
 > (`/var/lib/clickhouse-cold`, raw older than 3 days). No alert watches either; check
 > `SELECT name, free_space, total_space FROM system.disks`. Below 10 % free on `default`, ClickHouse moves
 > raw parts to `cold` early. To change hot days or retention follow
-> [tiered retention](benchmarks/tiered-retention.md#changing-hot-days-or-raw-retention): set
+> [tiered retention](tiered-retention.md#changing-hot-days-or-raw-retention): set
 > `materialize_ttl_recalculate_only = 1` before any `MODIFY TTL`, and keep the query-log TTL equal to raw
 > retention.
 
@@ -278,10 +278,10 @@ test-tiered-retention: up ## Start the stack, then check raw retention tiers: di
 
 **5-minute sketch retention** (0214):
 
-- **CHANGELOG.md**, under Unreleased: "`flows_distinct_5m` now keeps 30 days instead of 90 (migration
+- **CHANGELOG.md**, under 0.2.0: "`flows_distinct_5m` now keeps 30 days instead of 90 (migration
   `0214`). Upgrading deletes 5-minute sketches older than 30 days; hourly sketches (365 days) are
   unchanged. The distinct-address panels read the 5-minute table for ranges starting within 30 days and
-  count every whole bucket that overlaps the range." Also change "(90 days)" in the Unreleased sketch entry.
+  count every whole bucket that overlaps the range." Also change "(90 days)" in the 0.2.0 sketch entry.
 - **docs/rollups.md**: "(90 days)" to "(30 days)"; "read `flows_distinct_5m` for ranges up to 90 days" to
   "read `flows_distinct_5m` for ranges that start within the last 30 days, else `flows_distinct_1h`, over
   every whole bucket that overlaps the range"; in "Disk of the sketch tables" the 5m totals become 0.27 TB

@@ -35,6 +35,9 @@ type CHError struct {
 }
 
 func (e *CHError) Error() string {
+	if e.Code == 0 { // perhaps not from ClickHouse (a proxy's page): the start shows what answered
+		return fmt.Sprintf("clickhouse: http %d without an exception code: %q", e.HTTP, truncate(e.Text, 200))
+	}
 	return fmt.Sprintf("clickhouse: http %d code %d: %s", e.HTTP, e.Code, e.Text)
 }
 
@@ -86,7 +89,9 @@ func Classify(err error) Class {
 	if ce.Code == 117 && strings.Contains(ce.Text, "Unknown field found while parsing") {
 		return ClassTransient
 	}
-	if ce.HTTP == 400 || dataCodes[ce.Code] {
+	// ClickHouse names its code, in the header or the body. A 400 without one is a proxy's or a load balancer's: no
+	// proof that a row is bad, so nothing goes to the DLQ for it
+	if ce.HTTP == 400 && ce.Code != 0 || dataCodes[ce.Code] {
 		return ClassData
 	}
 	return ClassTransient

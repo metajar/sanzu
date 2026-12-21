@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.2.0">rev 0.2.0</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -142,7 +142,7 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Operate</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>5 of 9</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.2.0</dd></div>
   <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a><a href="https://github.com/metajar/sanzu/blob/main/connect/data/README.md">connect/<wbr>data/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/connect/data/geoip/README.md">connect/<wbr>data/<wbr>geoip/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/connect/data/exporters.csv">connect/<wbr>data/<wbr>exporters.csv</a><a href="https://github.com/metajar/sanzu/blob/main/connect/data/interfaces.csv">connect/<wbr>data/<wbr>interfaces.csv</a><a href="https://github.com/metajar/sanzu/blob/main/generator/README.md">generator/<wbr>README.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
@@ -183,6 +183,10 @@
 </table>
 </div>
 <p>The rows for <code>edge-4</code> and <code>edge-5</code> have no <code>sampling_rate</code> on purpose, so a stored rate of 100 or 2000 can only have come from the flows.</p>
+<div class="callout callout-warning">
+  <p class="callout-title">Do not use the sample rows for real traffic</p>
+  <p>The sample inventory also has <code>192.168.1.1</code> (<code>edge-1</code>, sampling rate 1000), a common LAN address. A real device at that address would be labelled <code>edge-1</code> and kept out of the unknown-exporter alert. Use your own <code>exporters.csv</code>.</p>
+</div>
 
 <h2 id="edit-build-load-docker">Edit, build, load (Docker)</h2>
 <ol class="steps">
@@ -253,7 +257,7 @@ python3 connect/data/tools/geoip_compile.py COUNTRY.mmdb ASN.mmdb my-gen/geoip.m
     <pre><code>kubectl -n sanzu rollout restart deployment/sanzu-connect</code></pre>
     <p>If you changed <code>connect.env</code>, <code>helm upgrade</code> restarts the pods for you.</p></li>
 </ol>
-<p>The repository renders and checks <code>dataVolume</code>, but has not run it on a cluster.</p>
+<p>The repository renders and checks <code>dataVolume</code>. On a cluster it has run only from a ConfigMap (the k3s lab, since its 0.2.0 upgrade); a PVC, image volume or Secret source has not been run.</p>
 
 <h3 id="connect-sampledata-true-demos"><code>connect.sampleData: true</code> (demos)</h3>
 <p>The chart packages the checkout's <code>gen/</code> into a ConfigMap. <code>helm upgrade</code> picks up rebuilt files, and the changed checksum restarts Connect. The chart refuses to render when the Connect files exceed 900 KiB, about 8-9 thousand interfaces.</p>
@@ -280,7 +284,7 @@ python3 connect/data/tools/geoip_compile.py COUNTRY.mmdb ASN.mmdb my-gen/geoip.m
   <a class="pager-prev" href="../operate/dashboards.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Dashboards tour</span></a>
   <a class="pager-next" href="../operate/enrichers.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Enrichers</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/operate/enrichment-data.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/operate/enrichment-data.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/operate/enrichment-data.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/operate/enrichment-data.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.2.0</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->

@@ -3,7 +3,7 @@
 Lab: k3s v1.37.3, `k8s-cp-1` (192.168.1.24), `k8s-worker-1` (192.168.1.115), `k8s-worker-2` (192.168.1.180); release `sanzu`
 (chart from this branch, goflow2 image `ghcr.io/metajar/sanzu-goflow2:rc-2bcace8`), k3s ServiceLB (klipper-lb), **not
 MetalLB**. Run 2026-12-12 00:10-00:22 UTC, helm revisions 10 -> 14 (13 = second DaemonSet round, 14 = back to the
-Deployment of `lab-values.yaml`).
+Deployment of `lab-values.yaml`). MetalLB L2 was tested later the same day: [MetalLB L2 on the k3s lab](#metallb-l2-on-the-k3s-lab).
 
 ## The problem (from the H8 chaos run, [k8s-chaos.md](k8s-chaos.md), "Generators that vanished")
 
@@ -106,7 +106,8 @@ DaemonSet (00:12:21-23) lost a packet for each exporter, 1 refusal each.
   state, so what made the H8 generators exit is still not established.
 - **Consequence for the README checklist**: with k3s ServiceLB a node IP is not a safe exporter target in any case (wrong
   address or black-holed flow), so the checklist says: exporters on a VIP from MetalLB (or another LB that announces only
-  from nodes with a local endpoint), and a DaemonSet on the nodes the VIP can land on. MetalLB itself was **not** tested.
+  from nodes with a local endpoint), and a DaemonSet on the nodes the VIP can land on. MetalLB was not part of this run; see
+  [MetalLB L2 on the k3s lab](#metallb-l2-on-the-k3s-lab) (tested with a Deployment, not a DaemonSet).
 
 ## Result 3: hostPort DaemonSet (H11): refused by Pod Security, option removed from the chart
 
@@ -146,3 +147,65 @@ restarted after each round and are running (`sanzu-k3s-gen-1/2` against 192.168.
 
 Release `sanzu` revision 14: `lab-values.yaml` only (Deployment, 2 goflow2 pods, `images.goflow2` rc-2bcace8), node labels removed,
 PDB `sanzu-goflow2` back, Grafana NodePort 32304, all pods Ready.
+
+## MetalLB L2 on the k3s lab
+
+Run 2026-12-12, about 17:45-18:20 UTC, k3s v1.37.3 (3 nodes), release `sanzu` (chart 0.2.0), goflow2 as a `Deployment` with
+2 replicas behind one VIP (192.168.1.240). MetalLB 0.16.2 (chart 0.16.2), **layer 2 mode only**. Raw evidence, scripts and
+values: [results/k8s-metallb-20261212T1742Z](results/k8s-metallb-20261212T1742Z/).
+
+### Setup
+
+- MetalLB chart values: `loadBalancerClass: metallb.io/metallb` (k3s ServiceLB keeps every other LoadBalancer Service) and
+  `frrk8s.enabled: false` (L2 does not need frr-k8s).
+- MetalLB in its own namespace, `metallb-system`, labelled Pod Security `privileged`; namespace `sanzu` stays `restricted`.
+- An `IPAddressPool` and an `L2Advertisement`.
+- Sanzu values: `goflow2.service.loadBalancerClass: metallb.io/metallb` and the annotation
+  `metallb.io/loadBalancerIPs: 192.168.1.240`. The chart keeps `externalTrafficPolicy: Local`.
+
+### Procedure
+
+1. **Switch the existing release.** `spec.loadBalancerClass` cannot be added to an existing Service ("may not change once
+   set"), so: `kubectl -n sanzu delete svc sanzu-goflow2`, then `helm upgrade` with the new values. Helm recreates the
+   Service. Ingest pauses meanwhile: 12 s from the delete until the VIP was assigned.
+2. **Point the senders at the VIP.**
+3. **Fail over.** Find the announcing node (the VIP's MAC on the sender host, cross-checked with MetalLB's
+   `ServiceL2Status`), delete the goflow2 pod on it, poll the VIP's MAC every 0.2 s
+   ([failover.sh](results/k8s-metallb-20261212T1742Z/failover.sh)).
+4. **Count the loss** (runs 4-6) with a router-like sender ([probe.py](results/k8s-metallb-20261212T1742Z/probe.py)): one
+   fixed UDP source port, 20 packets/s of 8 NetFlow v5 records, each packet numbered, so the stored rows show which packets
+   were lost. 4,001 packets per run.
+
+The scripts are lab-specific: addresses and container names are hard-coded.
+
+### Results: deleting the goflow2 pod behind the announcing node
+
+| run | VIP on the other node | VIP back on the replacement pod's node | probe packets lost | gap | gap starts after the delete |
+|---|---|---|---|---|---|
+| 1 (no probe) | +0.61 s | +1.26 s | - | - | - |
+| 3 (no probe; generators blackholed 4.5 min) | +0.43 s | +1.29 s | - | - | - |
+| 4 | +0.59 s | +2.33 s | 9 of 4,001 (72 flows) | 0.45 s | +0.13 s |
+| 5 | +0.55 s | +2.49 s | 6 of 4,001 (48 flows) | 0.30 s | +0.15 s |
+| 6 | +0.57 s | +1.25 s | 7 + 1 of 4,001 (64 flows) | 0.35 s, plus 1 packet at the move back | +0.08 s |
+
+- 0 duplicates and no misattribution in the probe rows.
+- **Why there is a gap.** goflow2 closes its UDP socket at once on SIGTERM, before MetalLB moves the VIP.
+- **Why the VIP moves twice.** The replacement pod was scheduled on the same node and was Ready in about 1 s; MetalLB then
+  moved the VIP back. That second move lost nothing in runs 4 and 5 and one packet in run 6.
+
+### Other results
+
+| check | result |
+|---|---|
+| Stored exporter address | the generator host's own address for all 173,488 flows stored 17:45:08-18:15:00, through 6 pod deletions ([query](results/k8s-metallb-20261212T1742Z/requery-20261213.txt)) |
+| `SanzuExporterClusterAddress`, `SanzuUnknownExporter` | never fired ([Prometheus query](results/k8s-metallb-20261212T1742Z/requery-20261213.txt)) |
+| Delete the pod **not** behind the VIP (run 2) | no loss: 7,768 flows sent, 7,768 stored ([run 2](results/k8s-metallb-20261212T1742Z/failover-2-acct.txt); the sent count is from the generators' counters at the time, console-only; the stored count was re-queried) |
+| Exactly-once audit afterwards | all PASS ([audit](results/k8s-chaos-20261212T181519Z-audit.txt)) |
+
+**One observation, seen once in 5 failovers and not confirmed on the node (run 3).** The test generators (nflow-generator)
+exited on an ICMP port unreachable and were restarted at once, with a new source port, during the ~1 s re-election. Nothing
+from them was stored until they had stopped sending for 45 s. This is consistent with a stale UDP conntrack entry. A sender
+that keeps one source port was never blackholed. `SanzuExporterSilent` shows such an exporter.
+
+**Not tested:** MetalLB BGP, Cilium (L2 or BGP), a DaemonSet collector behind MetalLB, a node failure (only pod deletes),
+throughput through the VIP.

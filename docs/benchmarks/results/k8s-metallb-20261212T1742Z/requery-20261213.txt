@@ -1,0 +1,93 @@
+# R7/R4 re-query, run 2026-12-13T20:11:48Z (read-only)
+
+## (a)(d) attribution: every flow stored 17:45:08-18:15:00 (the switch to the VIP until the audit)
+-- SELECT exporter_address, exporter_name, count() AS flows, isIPAddressInRange(IPv6NumToString(exporter_address), '::ffff:10.42.0.0/112') OR isIPAddressInRange(IPv6NumToString(exporter_address), '::ffff:10.43.0.0/112') AS cluster_cidr FROM sanzu.flows WHERE time_received BETWEEN '2026-12-12 17:45:08' AND '2026-12-12 18:15:00' GROUP BY 1,2,4 FORMAT TSVWithNames
+exporter_address	exporter_name	flows	cluster_cidr
+::ffff:192.168.1.219	lab-gen-host	173488	0
+
+## Run 2 stored (window T0-1 .. T1+1 of failover-acct.sh; T0 17:51:26, T1 17:54:28)
+-- SELECT exporter_address, exporter_name, count() FROM sanzu.flows WHERE time_received BETWEEN toDateTime('2026-12-12 17:51:26') - 1 AND toDateTime('2026-12-12 17:54:28') + 1 GROUP BY 1,2
+::ffff:192.168.1.219	lab-gen-host	7768
+
+## Run 3 stored (T0 17:55:15, T1 17:58:16)
+-- SELECT exporter_address, exporter_name, count() FROM sanzu.flows WHERE time_received BETWEEN toDateTime('2026-12-12 17:55:15') - 1 AND toDateTime('2026-12-12 17:58:16') + 1 GROUP BY 1,2
+::ffff:192.168.1.219	lab-gen-host	1744
+
+## Run 3 stall: generator flows (not the probe) stored per 15 s, 17:55:00-18:01:30
+## (generators exited and restarted 17:55:50; stopped 17:59:40; started 18:00:26; see generator-restarts.log)
+-- SELECT toStartOfInterval(time_received, INTERVAL 15 SECOND) AS t, count() FROM sanzu.flows WHERE time_received BETWEEN '2026-12-12 17:55:00' AND '2026-12-12 18:01:30' AND src_as != 64999 GROUP BY t ORDER BY t WITH FILL FROM toDateTime('2026-12-12 17:55:00') TO toDateTime('2026-12-12 18:01:30') STEP 15
+2026-12-12 17:55:00	576
+2026-12-12 17:55:15	880
+2026-12-12 17:55:30	608
+2026-12-12 17:55:45	256
+2026-12-12 17:56:00	0
+2026-12-12 17:56:15	0
+2026-12-12 17:56:30	0
+2026-12-12 17:56:45	0
+2026-12-12 17:57:00	0
+2026-12-12 17:57:15	0
+2026-12-12 17:57:30	0
+2026-12-12 17:57:45	0
+2026-12-12 17:58:00	0
+2026-12-12 17:58:15	0
+2026-12-12 17:58:30	0
+2026-12-12 17:58:45	0
+2026-12-12 17:59:00	0
+2026-12-12 17:59:15	0
+2026-12-12 17:59:30	0
+2026-12-12 17:59:45	0
+2026-12-12 18:00:00	0
+2026-12-12 18:00:15	240
+2026-12-12 18:00:30	944
+2026-12-12 18:00:45	600
+2026-12-12 18:01:00	928
+2026-12-12 18:01:15	912
+2026-12-12 18:01:30	16
+
+## Probe runs 4-6: rows per packet, bounded to each run's first and last send time (probe-N.out) + 3 s
+run 4 window 1797098541..1797098744: packets stored 3992, packets with other than 8 rows 0, exporter addresses: ['::ffff:192.168.1.219'] 
+run 5 window 1797098791..1797098994: packets stored 3995, packets with other than 8 rows 0, exporter addresses: ['::ffff:192.168.1.219'] 
+run 6 window 1797099031..1797099234: packets stored 3993, packets with other than 8 rows 0, exporter addresses: ['::ffff:192.168.1.219'] 
+
+## (b) alerts 17:45:08-18:15:00 (Prometheus)
+-- PromQL at 18:15:00 UTC: max_over_time(sanzu_exporter_unknown_flows{cluster_address="1"}[1792s])
+   (no series)
+
+-- PromQL at 18:15:00 UTC: max_over_time(ALERTS{alertname=~"SanzuExporterClusterAddress|SanzuUnknownExporter|SanzuCollectorUdpLoss|SanzuCollectorKafkaShortfall"}[1792s])
+   {"alertname": "SanzuCollectorKafkaShortfall", "alertstate": "pending", "severity": "warning"} 1
+
+## goflow2 drop counters during R7 (17:45:08-18:15:00): highest value of each pod's counter
+-- PromQL at 18:15:00 UTC: max_over_time(goflow2_kafka_dropped_flows_total[1792s])
+   {"container": "goflow2", "endpoint": "metrics", "instance": "10.42.1.136:8080", "job": "goflow2", "namespace": "sanzu", "pod": "sanzu-goflow2-66b549d7c5-t7ldq", "service": "sanzu-goflow2-metrics"} 0
+   {"container": "goflow2", "endpoint": "metrics", "instance": "10.42.1.140:8080", "job": "goflow2", "namespace": "sanzu", "pod": "sanzu-goflow2-66b549d7c5-gwghg", "service": "sanzu-goflow2-metrics"} 0
+   {"container": "goflow2", "endpoint": "metrics", "instance": "10.42.2.145:8080", "job": "goflow2", "namespace": "sanzu", "pod": "sanzu-goflow2-66b549d7c5-xk2q4", "service": "sanzu-goflow2-metrics"} 0
+   {"container": "goflow2", "endpoint": "metrics", "instance": "10.42.2.148:8080", "job": "goflow2", "namespace": "sanzu", "pod": "sanzu-goflow2-66b549d7c5-zqldn", "service": "sanzu-goflow2-metrics"} 0
+   {"container": "goflow2", "endpoint": "metrics", "instance": "10.42.2.149:8080", "job": "goflow2", "namespace": "sanzu", "pod": "sanzu-goflow2-66b549d7c5-zwd9s", "service": "sanzu-goflow2-metrics"} 0
+   {"container": "goflow2", "endpoint": "metrics", "instance": "10.42.2.150:8080", "job": "goflow2", "namespace": "sanzu", "pod": "sanzu-goflow2-66b549d7c5-c86lm", "service": "sanzu-goflow2-metrics"} 0
+   {"container": "goflow2", "endpoint": "metrics", "instance": "10.42.2.151:8080", "job": "goflow2", "namespace": "sanzu", "pod": "sanzu-goflow2-66b549d7c5-7bpm7", "service": "sanzu-goflow2-metrics"} 0
+   {"container": "goflow2", "endpoint": "metrics", "instance": "10.42.2.152:8080", "job": "goflow2", "namespace": "sanzu", "pod": "sanzu-goflow2-66b549d7c5-k9v9g", "service": "sanzu-goflow2-metrics"} 0
+
+-- PromQL at 18:15:00 UTC: max_over_time(goflow2_flow_dropped_packets_total[1792s])
+   (no series)
+
+## Run 3 stall: packets each goflow2 pod received 17:56:00-17:59:40 (goflow2_flow_traffic_packets_total has a series per
+## sending address only once a packet arrives; no series for a pod = it received none). zwd9s on k8s-worker-2 was behind the VIP.
+-- PromQL at 17:59:40 UTC: sum by (pod) (increase(goflow2_flow_traffic_packets_total[220s]))
+   {"pod": "sanzu-goflow2-66b549d7c5-gwghg"} 0
+
+-- PromQL at 17:59:40 UTC: count by (pod) (goflow2_flow_traffic_packets_total)
+   {"pod": "sanzu-goflow2-66b549d7c5-gwghg"} 1
+
+-- PromQL at 17:59:40 UTC: min_over_time(up{job="goflow2"}[220s])
+   {"container": "goflow2", "endpoint": "metrics", "instance": "10.42.1.140:8080", "job": "goflow2", "namespace": "sanzu", "pod": "sanzu-goflow2-66b549d7c5-gwghg", "service": "sanzu-goflow2-metrics"} 1
+   {"container": "goflow2", "endpoint": "metrics", "instance": "10.42.2.149:8080", "job": "goflow2", "namespace": "sanzu", "pod": "sanzu-goflow2-66b549d7c5-zwd9s", "service": "sanzu-goflow2-metrics"} 1
+
+## R4 (chaos drain + kafka-broker, 17:05:30-17:22:08): goflow2 drop counters, highest value of each pod's counter
+-- PromQL at 17:22:08 UTC: max_over_time(goflow2_kafka_dropped_flows_total[998s])
+   {"container": "goflow2", "endpoint": "metrics", "instance": "10.42.0.37:8080", "job": "goflow2", "namespace": "sanzu", "pod": "sanzu-goflow2-66b549d7c5-rngq5", "service": "sanzu-goflow2-metrics"} 0
+   {"container": "goflow2", "endpoint": "metrics", "instance": "10.42.1.126:8080", "job": "goflow2", "namespace": "sanzu", "pod": "sanzu-goflow2-66b549d7c5-2tc7j", "service": "sanzu-goflow2-metrics"} 0
+   {"container": "goflow2", "endpoint": "metrics", "instance": "10.42.2.145:8080", "job": "goflow2", "namespace": "sanzu", "pod": "sanzu-goflow2-66b549d7c5-xk2q4", "service": "sanzu-goflow2-metrics"} 0
+
+-- PromQL at 17:22:08 UTC: max_over_time(goflow2_flow_dropped_packets_total[998s])
+   (no series)
+

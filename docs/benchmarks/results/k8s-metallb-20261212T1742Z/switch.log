@@ -1,0 +1,9 @@
+17:44:56.515 delete svc sanzu-goflow2
+service "sanzu-goflow2" deleted from sanzu namespace
+17:44:56.700 helm upgrade
+STATUS: deployed
+REVISION: 30
+Watch: alerts SanzuSinkPartitionBlocked, SanzuSinkUnverified, SanzuSinkConfigError
+WARNING: Grafana SSO is not configured (no GF_AUTH_* key in grafana.env).
+17:45:08.615 upgrade returned
+17:45:08.697 svc ingress: 192.168.1.240

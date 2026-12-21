@@ -15,5 +15,10 @@ spec:
   replicas: {{ $t.replicas }}
   config:
     retention.ms: {{ mul $t.retentionHours 3600000 | int64 }}
+    {{- if eq $key "flowsRaw" }}
+    # Kafka deletes whole segments, and a new one starts only after 1 GiB or 7 days unless this is set: a partition with
+    # little traffic could keep records up to a week beyond the retention, and a replay would read them.
+    segment.ms: {{ mul (int (include "sanzu.kafka.flowsRawSegmentHours" $)) 3600000 | int64 }}
+    {{- end }}
     min.insync.replicas: {{ $t.minInsyncReplicas }}
 {{- end }}

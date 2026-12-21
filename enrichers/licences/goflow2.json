@@ -1,0 +1,8 @@
+{
+  "exceptions": [
+    {"module": "github.com/hashicorp/go-uuid", "licence": "MPL-2.0", "reason": "unmodified; its source is named in the index"}
+  ],
+  "notes": [
+    {"module": "github.com/netsampler/goflow2/v2", "version": "v2.2.7", "note": "patched by the Sanzu project, see goflow2/README.md"}
+  ]
+}

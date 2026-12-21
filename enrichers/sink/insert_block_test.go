@@ -44,6 +44,13 @@ func TestInsertIsOneBlockSoTheTokenAloneDeduplicates(t *testing.T) {
 	if q.Get("input_format_parallel_parsing") != "0" {
 		t.Errorf("input_format_parallel_parsing = %q, want 0 (a body over 10 MiB would get a per-chunk deduplication id)", q.Get("input_format_parallel_parsing"))
 	}
+	// the backend knows of one shard or none here (no Check ran): the INSERT is pinned all the same
+	if q.Get("insert_shard_id") != "1" {
+		t.Errorf("insert_shard_id %q, want 1 (a cluster that grew from one shard would split the INSERT)", q.Get("insert_shard_id"))
+	}
+	if q.Get("async_insert") != "0" {
+		t.Errorf("async_insert = %q, want 0 (concurrent INSERTs would share a block)", q.Get("async_insert"))
+	}
 	if q.Get("max_insert_block_size_bytes") != "0" || q.Get("max_insert_block_size") != "1048576" {
 		t.Errorf("block size settings %q / %q, want 1048576 / 0", q.Get("max_insert_block_size"), q.Get("max_insert_block_size_bytes"))
 	}

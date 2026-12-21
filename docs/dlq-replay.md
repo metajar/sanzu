@@ -3,7 +3,7 @@
 Inspect `flows-dlq` and re-send its records once the cause is fixed. The tool is
 `connect/dlq/` (`replay.sh` with `replay.yaml`, or `replay-at-least-once.yaml` in at-least-once mode), run in the Sanzu Connect image.
 
-**Unreleased:** in exactly-once delivery mode (the default of the unreleased chart and Docker stack, [delivery.md](delivery.md)) replay goes through the same ClickHouse sink as the pipeline and is repeatable: [Exactly-once mode](#exactly-once-mode-unreleased). Everything below that is not under that heading describes at-least-once mode, which is what 0.1.x ships.
+In exactly-once delivery mode (the default of the chart and the Docker stack since 0.2.0, [delivery.md](delivery.md)) replay goes through the same ClickHouse sink as the pipeline and is repeatable: [Exactly-once mode](#exactly-once-mode). Everything below that is not under that heading describes at-least-once mode, the only mode in 0.1.x.
 
 ## What is in the DLQ
 
@@ -89,13 +89,14 @@ not offered: the pod needs the user's Secrets, two CAs and the tool's files.
 every 5th flow for a while, then a dry run must count them and write nothing, a replay must store
 each exactly once, and a second run must replay none.
 
-## Exactly-once mode (unreleased)
+## Exactly-once mode
 
 `SANZU_DELIVERY=exactly-once` (Helm `connect.delivery`, the default) makes `replay.sh` run `replay.yaml`. An `insert` record goes through the sink `sanzu_clickhouse` in its `rows` mode, the same code as the pipeline:
 
-- the sink first looks the row up by the `flows-raw` partition and offset the row itself carries (`kafka_partition` and `kafka_offset` in its JSON: the provenance of the original record, not the DLQ topic's own partition and offset) (the `prov_bm` projection, [schema.md](schema.md#exactly-once-delivery-what-it-needs-from-the-schema)) and **does not insert a row that is stored**; the rest goes with the deduplication token `sanzu-dlq:<topic>:<partition>:<offset>` of the record's first dead-lettering and is re-sent after any error until ClickHouse acknowledges it;
+- the sink first looks the row up by the `flows-raw` partition and offset the row itself carries (`kafka_partition` and `kafka_offset` in its JSON: the provenance of the original record, not the DLQ topic's own partition and offset) (the `prov_units` projection, [schema.md](schema.md#exactly-once-delivery-what-it-needs-from-the-schema)) and **does not insert a row that is stored**; the rest goes with the deduplication token `sanzu-dlq:<topic>:<partition>:<offset>` of the record's first dead-lettering and is re-sent after any error until ClickHouse acknowledges it;
 - the sink sends the row to its shard itself, so `REPLAY_SHARDS` is not used;
 - a row ClickHouse rejects as bad data goes back to `flows-dlq` (`redlq`), as before.
+- the replay does not heal rollups and does not count: if a replay is killed, or its INSERT fails, after ClickHouse stored the row in raw and before the rollups got it, the next replay finds the row stored and goes on, so the rollups stay short by that row and no sink counter shows it. `SanzuRollupMismatch` shows it for `flows_1m`, `flows_5m` and `flows_1h` only for the last 3 closed hours and each hour again up to 48 to 49 hours after it ended; `flows-dlq` keeps its records 168 hours, so a replay of older records has no alert. After a replay run `clickhouse/verify_rollups.sh` over the hours it touched (whole ended hours, not older than 6 days), and the fix is a [rebuild of that hour](rollups.md#rebuild-a-rollup-from-raw) (from reading the code, not reproduced in a test).
 
 What follows for the guarantee:
 
@@ -151,7 +152,7 @@ makes a re-run with a fresh or reset group a no-op, **but only**:
   of the table (`replicated_deduplication_window`), live inserts included, so on a busy cluster
   much less than an hour;
 - **on a single-shard cluster**. Before migration 0203 `sanzu.flows` places rows with `rand()` and a shard knows only
-  its own tokens (0203, unreleased, shards by `kafka_partition + kafka_offset`, but this mode does not use that). With more than one shard, assume a repeat duplicates. (The tool also pins a
+  its own tokens (0203, since 0.2.0, shards by `kafka_partition + kafka_offset`, but this mode does not use that). With more than one shard, assume a repeat duplicates. (The tool also pins a
   token to one shard, `insert_shard_id` from `REPLAY_SHARDS`, which Helm sets from
   `clickhouse.shardsCount`. That narrows the risk but is not tested on a real multi-shard
   cluster, and changing the shard count moves the pins.)
@@ -173,6 +174,20 @@ same `(kafka_partition, kafka_offset)` twice = the same flow twice":
   neighbours in offset order. Replaying a decode record twice gives two pairs: the audit cannot
   see that duplicate.
 - Rows of insert records dead-lettered by 0.1.x have no provenance.
+
+## After an interrupted replay (exactly-once mode)
+
+A replay that was interrupted (Ctrl-C, a killed container or Job pod) or ended with an error may have stored a row in raw before its rollups got it (from reading the code; see the [residual](delivery.md#residuals)). Nothing counts that, so check:
+
+1. **Run the replay again until it finishes.** The same group resumes where it stopped.
+2. **Check the rollups for the affected hours** with `clickhouse/verify_rollups.sh`. The affected hours are those of the replayed flows' own `time_received`, **not** the hour of the replay; `replay.sh` prints them (UTC) on stderr when it is interrupted or fails, up to 20. Only hours that have ended can be checked, and not older than 6 days:
+   - Docker: `clickhouse/verify_rollups.sh --docker [--project NAME] --from 'YYYY-MM-DD HH:00' --to 'YYYY-MM-DD HH:00'` (`--to` exclusive)
+   - Kubernetes: `clickhouse/verify_rollups.sh --helm --namespace NS --release NAME --from ... --to ...`
+
+   Exit 0 means every hour agrees on every replica; 1 means a difference (one line per difference on stdout); 4 means no difference, but a named hour has no row at all, neither in raw nor in the five tables (nothing was compared there; check that you named the right hours); 5 means it could not check (a replica does not answer, or an hour is still changing).
+3. **If it reports a shortfall, rebuild those hours from raw** as in [rollups.md](rollups.md#rebuild-a-rollup-from-raw) (with the [rule](rollups.md#connect-during-a-rebuild-exactly-once-mode) for Connect, and no replay running), and run the check again until it exits 0.
+
+A run killed hard prints nothing, so do this after any replay you know or suspect was interrupted. An earlier run's hours are not known to the next run.
 
 ## Position of a group
 
@@ -210,7 +225,7 @@ class will wait on it again. Its class is `insert:117`, which it shares with oth
   108 ms server-side), so 10,000 rows take about 20 minutes. Each INSERT also makes a small part
   for ClickHouse to merge. For a very large DLQ, consider loading the rows in bulk by hand.
 - Recreating the DLQ topic restarts offsets, so new records can reuse tokens still remembered:
-  such a row would be silently dropped. Wait out the window before replaying after that.
+  such a row would be silently dropped. With Connect stopped, deduplication records do not expire: ClickHouse expires them relative to each table's newest record, not the clock, so waiting does not clear them. In exactly-once mode raise the generation first (`clickhouse/raise_generation.sh`, [the runbook](operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)): replay rows then carry the new generation in their token and are not taken for stored ones (from the token format). In at-least-once mode there is no such step: do not replay records whose tokens may still be inside the deduplication window.
 - In at-least-once mode the pipeline itself is at-least-once: if it dead-lettered a row twice, replay inserts it twice.
 - Dry runs read partitions 0-255; a real run supports up to 63 DLQ partitions.
 

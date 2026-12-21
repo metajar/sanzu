@@ -1,9 +1,12 @@
 # Exactly-once delivery: cost and capacity
 
-**Unreleased.** This page holds the method and the measurements for the exactly-once mode ([delivery.md](../delivery.md)).
+This page holds the method and the measurements for the exactly-once mode ([delivery.md](../delivery.md)).
 Measured 2026-12-10 in a quiet window on a shared 16-core host (no other Sanzu stack up; the 1-minute load at the start of every
 counted run was 1.76-4.42), ClickHouse 26.8.55.16, one image for both arms: `sanzu-connect:u4-ab-1016728`
 (`sha256:506d047a20287e232e18c1245e1b0b4f1facdcbc1abaf359e28eb5ef0e9744f1`, commit `1016728`).
+
+The measurements on this page were taken before the unit-index tokens, with first-offset tokens and the projection `prov_bm`
+([delivery.md](../delivery.md#how-it-works)). Lookup cost and INSERT counts were not measured again here.
 
 ## What will be measured
 

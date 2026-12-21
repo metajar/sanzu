@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.2.0">rev 0.2.0</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -142,7 +142,7 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Operate</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>4 of 9</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.2.0</dd></div>
   <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/README.md">grafana/<wbr>dashboards/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/<wbr>rollups.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/traffic-overview.json">grafana/<wbr>dashboards/<wbr>traffic-overview.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/top-talkers.json">grafana/<wbr>dashboards/<wbr>top-talkers.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/exporters-interfaces.json">grafana/<wbr>dashboards/<wbr>exporters-interfaces.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/raw-flows.json">grafana/<wbr>dashboards/<wbr>raw-flows.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/pipeline-health.json">grafana/<wbr>dashboards/<wbr>pipeline-health.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/operations.json">grafana/<wbr>dashboards/<wbr>operations.json</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-ops-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-ops-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md">docs/<wbr>operations-runbook.md</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/grafana/dashboards-configmaps.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>grafana/<wbr>dashboards-configmaps.yaml</a></dd></div>
 </dl>
 <!-- /site:sheet -->
@@ -166,7 +166,7 @@
 
 <h2 id="data-sources-and-access">Data sources and access</h2>
 <p>Two data sources are provisioned: <code>clickhouse</code> (the flow database) and <code>prometheus</code> (health metrics). Grafana reads ClickHouse as the user <code>grafana</code>, which can only <code>SELECT</code> from the <code>sanzu</code> database, with caps on time and memory per query that cannot be raised. See <a href="security.html">Security model</a>.</p>
-<p><strong>Unreleased (in the next release).</strong> A third data source, <code>clickhouse-forensics</code> (user <code>grafana_forensics</code>), serves Raw flow search with longer, lower-priority queries; pick it in Explore for anything heavy. The other ClickHouse panels are cached for 60 seconds, so an answer can be up to 60 seconds old (Pipeline health, which refreshes every 30 seconds, does not use the cache). The cache's age limit was checked on a Docker stack (<code>make test-query-cache</code>), and on the Helm chart, <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt">installed on kind</a> (single node), both data sources answered; the cache and the limits were not exercised there.</p>
+<p>A third data source, <code>clickhouse-forensics</code> (user <code>grafana_forensics</code>), serves Raw flow search with longer, lower-priority queries and its own limits; pick it in Explore for anything heavy. A lane is a choice of data source, not an access boundary. The other ClickHouse panels are cached for 60 seconds, so an answer can be up to 60 seconds old (Pipeline health, which refreshes every 30 seconds, does not use the cache). The cache's age limit was checked on a Docker stack (<code>make test-query-cache</code>), and on the Helm chart, <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt">installed on kind</a> (single node), both data sources answered; the cache and the limits were not exercised there.</p>
 
 <h2 id="settings-shared-by-the-traffic-dashboards">Settings shared by the traffic dashboards</h2>
 <h3 id="which-table-is-read">Which table is read</h3>
@@ -213,7 +213,7 @@
     <tr><td>Total traffic, Average bit rate, Total packets</td><td>Volume in the selected range, scaled.</td></tr>
     <tr><td>Flow records</td><td>How many records arrived (not scaled).</td></tr>
     <tr><td>Exporters</td><td>How many distinct routers reported. Ignores Count.</td></tr>
-    <tr><td>Distinct source addresses, Distinct destination addresses, and their per-bucket series (unreleased)</td><td>How many distinct addresses were seen, from sketch tables that reach back 30 days (5 minutes) or 365 days (1 hour); a range that starts more than 30 days ago reads the hourly one, and whole buckets are counted. Each is an estimate and says so: <code>estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)</code>. They cover only flows stored since the migration. With sampling the value is a lower bound of the number of hosts, because only the addresses of stored flow records are counted.</td></tr>
+    <tr><td>Distinct source addresses, Distinct destination addresses, and their per-bucket series</td><td>How many distinct addresses were seen, from sketch tables that reach back 30 days (5 minutes) or 365 days (1 hour); a range that starts more than 30 days ago reads the hourly one, and whole buckets are counted. Each is an estimate and says so: <code>estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)</code>. They cover only flows stored since the migration. With sampling the value is a lower bound of the number of hosts, because only the addresses of stored flow records are counted.</td></tr>
     <tr><td>Traffic with unknown sampling rate</td><td>Share of reported bytes with rate 0. Ignores Count. 0 when every sampling rate is known; the Docker demo's NetFlow v5 <code>generator</code> keeps it above 0.</td></tr>
     <tr><td>Traffic not counted: unknown boundary</td><td>Share Count cannot place because the interface has no boundary. Left out of the other panels.</td></tr>
     <tr><td>Traffic (bits/s) and Packets/s by IP version</td><td>IPv4 against IPv6 over time.</td></tr>
@@ -286,11 +286,11 @@
   </tbody>
 </table>
 </div>
-<p>Unreleased (in the next release): an exact address in Src or Dst address uses a skip index and reads about 1 % of the granules instead of all of them, so it is fast over the whole 15 days. A range (CIDR) is not helped and scans the whole time range, as before: narrow the time range for it. Right after an upgrade the index is built for existing data in the background, and until then older data answers slowly.</p>
+<p>An exact address in Src or Dst address uses a skip index and reads about 1 % of the granules instead of all of them, so it is fast over the whole 15 days. A range (CIDR) is not helped and scans the whole time range, as before: narrow the time range for it. Right after an upgrade the index is built for existing data in the background, and until then older data answers slowly.</p>
 <p>An empty box matches everything. Rows show time, exporter, interface indexes, both addresses and ports, protocol, bytes and packets (scaled and as reported), sampling rate, AS numbers, TCP flags and flow type.</p>
 
 <h2 id="sanzu-operations">Sanzu operations</h2>
-<p>Open this one first when something seems late or missing. It is newer than the 0.1.1 release, reads Prometheus and refreshes every 30 seconds. Each panel's description says what is normal and what to do. The top row, <em>Is the pipeline keeping up?</em>, answers:</p>
+<p>Open this one first when something seems late or missing. It is new in 0.2.0, reads Prometheus and refreshes every 30 seconds. Each panel's description says what is normal and what to do. The top row, <em>Is the pipeline keeping up?</em>, answers:</p>
 <div class="table-wrap">
 <table>
   <thead><tr><th>Panel</th><th>Answers</th></tr></thead>
@@ -307,7 +307,7 @@
 </table>
 </div>
 <p>The rows below show Kafka lag per partition, the consumer group, the brokers, Connect, ClickHouse and the collector. The age figures are estimates with limits: <a href="monitoring.html#lag-in-time">Lag in time</a>. The alerts and their runbook: <a href="monitoring.html#operations-alerts">Operations alerts</a>.</p>
-<p>On Kubernetes the dashboard needs the operations rules loaded (<code>monitoring.prometheusRules.enabled</code> and <code>.ops.enabled</code>) and the chart's monitors. The Kafka disk panels need kubelet volume statistics, and <em>Connect autoscaler replicas</em> and <em>CPU vs limit per pod</em> need kube-state-metrics and cAdvisor. Those Kubernetes-only panels have not been run against a real cluster. <code>grafana.dashboards.operations.enabled: false</code> leaves the dashboard out.</p>
+<p>On Kubernetes the dashboard needs the operations rules loaded (<code>monitoring.prometheusRules.enabled</code> and <code>.ops.enabled</code>) and the chart's monitors. The Kafka disk panels need kubelet volume statistics, and <em>Connect autoscaler replicas</em> and <em>CPU vs limit per pod</em> need kube-state-metrics and cAdvisor. On a three-node k3s cluster with kube-prometheus-stack every expression of this dashboard and of Pipeline health was run against that Prometheus; the empty panels were explained by the setup, for example no autoscaler and no CPU limit (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-monitoring.md">results</a>). The Grafana pages themselves were not checked in that run. <code>grafana.dashboards.operations.enabled: false</code> leaves the dashboard out.</p>
 
 <h2 id="pipeline-health">Pipeline health</h2>
 <p>This one reads Prometheus and refreshes every 30 seconds. The alert behind a panel is described in <a href="monitoring.html">Monitoring and alerts</a>.</p>
@@ -326,13 +326,15 @@
     <tr><td>Failed inserts and replication delay</td><td>No failures; delay near 0.</td></tr>
     <tr><td>Enrichment misses/s and miss ratio</td><td>Low for the data you maintain.</td></tr>
     <tr><td>Enrichment data age</td><td>Under 35 days for GeoIP, 90 for the others.</td></tr>
+    <tr><td>Connect hot path: flows sent to the Bloblang path, and valid records re-encoded before decode, by reason</td><td>No fallback that keeps rising (see <a href="monitoring.html#sanzuflownativefallback">SanzuFlowNativeFallback</a>).</td></tr>
+    <tr><td>Exactly-once delivery: Duplicates prevented, Blocked partitions</td><td>No blocked partition. Shows data only in exactly-once mode.</td></tr>
     <tr><td>Provenance: raw flows by Kafka offset (collapsed)</td><td>0 duplicate rows. Expand the row to run it: it scans <code>sanzu.flows</code>, so it queries only while open.</td></tr>
   </tbody>
 </table>
 </div>
 
 <h3 id="udp-drops-before-goflow2">UDP drops before goflow2</h3>
-<p>This panel is new in 0.1.1. It counts datagrams (UDP packets) that the kernel dropped because a goflow2 socket's <a href="../learn/glossary.html#receive-buffer">receive buffer</a> was full. It draws two series per goflow2 instance:</p>
+<p>This panel counts datagrams (UDP packets) that the kernel dropped because a goflow2 socket's <a href="../learn/glossary.html#receive-buffer">receive buffer</a> was full. It draws two series per goflow2 instance:</p>
 <ul>
   <li><strong>Drops per second</strong>, left axis, as a plain number (<code>sanzu:collector_udp_rcvbuf_drops:rate1m</code>).</li>
   <li><strong>Loss ratio over 5 minutes</strong>, right axis, as a percentage: drops / (read + drops) (<code>sanzu:collector_udp_loss:ratio_rate5m</code>). The alert <code>SanzuCollectorUdpLoss</code> fires above 0.1% for 5 minutes.</li>
@@ -340,7 +342,7 @@
 <p>Loss further upstream is not counted: on the network, on the host or node interface, or in Docker's port proxy. A note panel on the dashboard says the same. What to do about drops: <a href="monitoring.html#sanzucollectorudploss">SanzuCollectorUdpLoss</a>.</p>
 
 <h3 id="renamed-topics-on-kubernetes">Renamed topics on Kubernetes</h3>
-<p>The dashboard files name the default Kafka topics <code>flows-raw</code> and <code>flows-dlq</code> and the group <code>sanzu-connect</code>. Since 0.1.1, the Helm chart puts your <code>kafka.topics.*.name</code> and <code>kafka.connectGroup</code> values into the dashboard ConfigMaps it renders. With the default names the content is unchanged.</p>
+<p>The dashboard files name the default Kafka topics <code>flows-raw</code> and <code>flows-dlq</code> and the group <code>sanzu-connect</code>. The Helm chart puts your <code>kafka.topics.*.name</code> and <code>kafka.connectGroup</code> values into the dashboard ConfigMaps it renders. With the default names the content is unchanged.</p>
 
 <h3 id="provenance-raw-flows-by-kafka-offset">Provenance: raw flows by Kafka offset</h3>
 <p>The last row is collapsed on purpose: its panels scan <code>sanzu.flows</code>, so they run only when you expand the row. Every raw row names the <code>flows-raw</code> record it came from (<code>kafka_partition</code>, <code>kafka_offset</code>), so the same pair stored twice is the same flow stored twice.</p>
@@ -348,7 +350,7 @@
   <li><strong>Duplicate rows by Kafka offset</strong> is exact: rows beyond the first of a pair, by <code>time_received</code>. Rows without provenance are left out; duplicates made before Kafka have two different offsets and are not counted.</li>
   <li><strong>Kafka offsets without a stored row</strong> is a quick count that does not separate dead-lettered, still-pending and truly unexplained offsets (its description lists what it includes).</li>
 </ul>
-<p>What neither panel can see: anything before Kafka (UDP loss, the collector's <code>acks=1</code> producer), offsets before the first or after the last stored row of a partition (a window reaching the newest row is extended to the committed offset when Kafka is read), partitions with no stored row, rows past the 15-day raw retention — and a clean count of missing offsets does not prove nothing was lost. The tool with the full split: <a href="../reference/schema.html#provenance">Schema columns, Provenance</a>.</p>
+<p>What neither panel can see: anything before Kafka (UDP loss, flows the collector's producer dropped), offsets before the first or after the last stored row of a partition (a window reaching the newest row is extended to the committed offset when Kafka is read), partitions with no stored row, rows past the 15-day raw retention — and a clean count of missing offsets does not prove nothing was lost. The tool with the full split: <a href="../reference/schema.html#provenance">Schema columns, Provenance</a>.</p>
 
 </article>
 <!-- site:pagefoot -->
@@ -356,7 +358,7 @@
   <a class="pager-prev" href="../operate/monitoring.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Monitoring and alerts</span></a>
   <a class="pager-next" href="../operate/enrichment-data.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Refresh enrichment data</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/operate/dashboards.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/operate/dashboards.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/operate/dashboards.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/operate/dashboards.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.2.0</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->

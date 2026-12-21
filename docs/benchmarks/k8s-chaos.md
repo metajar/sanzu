@@ -78,6 +78,25 @@ The generators are resumed at the end of every experiment, always.
 The lab traffic generators (`nflow-generator`, started with `docker run --rm`) are **a lab convenience, not part of Sanzu**: if one
 has exited the script starts it again (`--gen-run`, `--gen-target`) and says so in the report. See "Generators that vanished" below.
 
+## Results on the 0.2.0 release candidate (k3s lab, 2026-12-12, UTC)
+
+Same lab, after upgrading release `sanzu` to chart 0.2.0 with `ghcr.io/metajar/sanzu-connect:rc-704beae` and
+`ghcr.io/metajar/sanzu-goflow2:rc-704beae` by docs/upgrade-0.2.0.md (exactly-once, native pipeline, Connect 2, goflow2 2,
+ClickHouse 2 shards x 2 replicas). `tests/k8s/chaos.sh drain kafka-broker`, exit 0, every check PASS in both runs ([console log](results/k8s-chaos-20261212T170530Z-console.log), with the exit code its wrapper printed).
+
+| run (results file `k8s-chaos-<id>`) | fault | all pods Ready after | Kafka records | raw rows per replica x shards | goflow2 vs Kafka |
+|---|---|---|---|---|---|
+| `20261212T170530Z-drain` | drain `k8s-worker-1` (7 Sanzu pods), stopped after the 240 s hold (the single ClickHouse PDB, maxUnavailable 1, let `chi-sanzu-sanzu-1-1-0` go first; it stayed Pending on its node-pinned `local-path` volume, so `0-0-0` could not be evicted until it was back), uncordon | 288 s | 22,976 | 11,488 x 2 | Kafka 32 above goflow2's last scrapes (unscraped final 3 s of the evicted pod); that pod logged `flows_not_delivered=0 flows_dropped_since_start=0` |
+| `20261212T171552Z-kafka-broker` | delete `sanzu-kafka-dual-1` (leader of the busiest partition) | 37 s | 12,192 | 6,096 x 2 | 12,192 = 12,192 |
+
+Both runs: `provenance.py` 0 duplicates / 0 missing / 0 unexplained, rollups `flows_1m/5m/1h` = raw per shard and replica, DLQ +0,
+0 `claim is waiting`, `sanzu_sink_partition_blocked_seconds` 0, no Connect restart, no integrity alert; `goflow2_kafka_dropped_flows_total`
+0 on every goflow2 pod over the runs and no `goflow2_flow_dropped_packets_total` series (Prometheus, re-read on 2026-12-13:
+[query](results/k8s-metallb-20261212T1742Z/requery-20261213.txt)). The lab's nflow generators exited when the drain evicted the
+goflow2 pod (ICMP refused) and were started again during the fault. After the drain no goflow2 pod ran on `k8s-worker-1`, where the
+generators send: ServiceLB then forwarded with SNAT and `SanzuExporterClusterAddress` fired (as designed; see
+k8s-collector-placement.md) until a goflow2 pod was placed there again after the runs.
+
 ## Results (k3s lab, 2026-12-11, UTC)
 
 Cluster: k3s v1.37.3, 1 control plane + 2 workers; release `sanzu` (chart 0.1.1), Connect image
@@ -89,6 +108,8 @@ the traffic (the other goflow2 pod counted 0). The k8s-lab-done.md counting is k
 **Short answer.** Kafka -> ClickHouse was exact in every run: 0 missing, 0 duplicates, every partition's offsets contiguous, replicas of a shard
 equal, `flows_1m/5m/1h` = raw on all four replicas, `provenance.py` 0/0, no waiting claim, no Connect restart, DLQ unchanged, no integrity alert.
 The one thing that was not exact is **before Kafka**: goflow2 lost flows while its Kafka broker went away (below).
+
+**What these runs do not show for the sink** (2026-12-15; from the evidence audit of the kept pod logs). The script checks counts and has no evidence of an INSERT meeting a fault. "Exact in every run" holds for the counts. The `keeper` run is weak for the sink: Connect's logs hold one line each and no error, so no INSERT is shown to have met the Keeper loss, and it does not show that the sink survived one in the middle of an INSERT. The `drain` runs show a rolling loss of pods (a Connect pod got SIGTERM and was replaced), but not a rebalance during INSERTs: no count of replayed or uncommitted records was kept.
 
 | run (results file `k8s-chaos-<id>`) | fault | all pods Ready after | Kafka records | raw rows per replica x shards | goflow2 vs Kafka |
 |---|---|---|---|---|---|

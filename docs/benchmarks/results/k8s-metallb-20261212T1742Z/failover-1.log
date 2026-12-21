@@ -1,0 +1,87 @@
+17:47:21.644 announcing node k8s-worker-2, goflow2 pod there sanzu-goflow2-66b549d7c5-xk2q4, VIP MAC bc:24:11:f6:20:04
+17:47:21.663 VIP MAC bc:24:11:f6:20:04
+17:47:24.662 DELETE pod sanzu-goflow2-66b549d7c5-xk2q4
+17:47:24.768 event IPAllocated   Assigned IP ["192.168.1.240"]
+17:47:24.778 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+17:47:24.784 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+17:47:25.056 event nodeAssigned              announcing from node "k8s-worker-1" with protocol "layer2"
+17:47:25.088 event IPAllocated               Assigned IP ["192.168.1.240"]
+17:47:25.094 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+17:47:25.101 event nodeAssigned              announcing from node "k8s-worker-1" with protocol "layer2"
+17:47:25.270 VIP MAC bc:24:11:c1:0d:41
+17:47:25.709 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+17:47:25.717 event IPAllocated               Assigned IP ["192.168.1.240"]
+17:47:25.724 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+17:47:25.740 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+17:47:25.745 event IPAllocated               Assigned IP ["192.168.1.240"]
+17:47:25.752 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+17:47:25.920 VIP MAC bc:24:11:f6:20:04
+17:49:51.401 end; goflow2 pods: sanzu-goflow2-66b549d7c5-t7ldq@k8s-worker-1(2/2) sanzu-goflow2-66b549d7c5-zqldn@k8s-worker-2(2/2) 
+17:52:01.254 event IPAllocated               Assigned IP ["192.168.1.240"]
+17:52:01.271 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+17:52:01.280 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+17:52:01.503 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+17:52:01.511 event IPAllocated               Assigned IP ["192.168.1.240"]
+17:52:01.517 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+17:52:02.261 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+17:52:02.278 event IPAllocated               Assigned IP ["192.168.1.240"]
+17:52:02.291 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+17:52:02.303 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+17:52:02.311 event IPAllocated               Assigned IP ["192.168.1.240"]
+17:52:02.319 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+17:55:49.374 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+17:55:49.388 event IPAllocated               Assigned IP ["192.168.1.240"]
+17:55:49.400 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+17:55:49.591 event nodeAssigned              announcing from node "k8s-worker-1" with protocol "layer2"
+17:55:49.614 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+17:55:49.621 event IPAllocated               Assigned IP ["192.168.1.240"]
+17:55:49.628 event nodeAssigned              announcing from node "k8s-worker-1" with protocol "layer2"
+17:55:50.319 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+17:55:50.337 event IPAllocated               Assigned IP ["192.168.1.240"]
+17:55:50.357 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+17:55:50.377 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+17:55:50.390 event IPAllocated               Assigned IP ["192.168.1.240"]
+17:55:50.401 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+18:02:51.942 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+18:02:51.958 event IPAllocated               Assigned IP ["192.168.1.240"]
+18:02:51.983 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+18:02:52.376 event nodeAssigned              announcing from node "k8s-worker-1" with protocol "layer2"
+18:02:52.420 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+18:02:52.434 event IPAllocated               Assigned IP ["192.168.1.240"]
+18:02:52.447 event nodeAssigned              announcing from node "k8s-worker-1" with protocol "layer2"
+18:02:53.138 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+18:02:53.159 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+18:02:53.170 event IPAllocated               Assigned IP ["192.168.1.240"]
+18:02:53.193 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+18:02:53.206 event IPAllocated               Assigned IP ["192.168.1.240"]
+18:02:53.217 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+18:07:01.793 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+18:07:01.822 event IPAllocated               Assigned IP ["192.168.1.240"]
+18:07:01.836 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+18:07:02.093 event nodeAssigned              announcing from node "k8s-worker-1" with protocol "layer2"
+18:07:02.115 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+18:07:02.126 event IPAllocated               Assigned IP ["192.168.1.240"]
+18:07:02.141 event nodeAssigned              announcing from node "k8s-worker-1" with protocol "layer2"
+18:07:03.050 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+18:07:03.080 event IPAllocated               Assigned IP ["192.168.1.240"]
+18:07:03.104 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+18:07:03.121 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+18:07:03.153 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+18:07:03.169 event IPAllocated               Assigned IP ["192.168.1.240"]
+18:07:03.179 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+18:09:02.751 event UpdatedLoadBalancer       Updated LoadBalancer with new IPs: [192.168.1.115 192.168.1.24] -> [192.168.1.24]
+18:09:06.381 event UpdatedLoadBalancer       Updated LoadBalancer with new IPs: [192.168.1.24] -> [192.168.1.24]
+18:09:06.419 event UpdatedLoadBalancer       Updated LoadBalancer with new IPs: [192.168.1.24] -> [192.168.1.180 192.168.1.24]
+18:11:02.145 event IPAllocated               Assigned IP ["192.168.1.240"]
+18:11:02.165 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+18:11:02.179 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+18:11:02.419 event nodeAssigned              announcing from node "k8s-worker-1" with protocol "layer2"
+18:11:02.470 event IPAllocated               Assigned IP ["192.168.1.240"]
+18:11:02.478 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+18:11:02.494 event nodeAssigned              announcing from node "k8s-worker-1" with protocol "layer2"
+18:11:03.208 event IPAllocated               Assigned IP ["192.168.1.240"]
+18:11:03.238 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+18:11:03.249 event IPAllocated               Assigned IP ["192.168.1.240"]
+18:11:03.257 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+18:11:03.268 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+18:11:03.283 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
