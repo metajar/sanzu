@@ -283,6 +283,9 @@ f.read_offsets, f.committed_but_absent = lambda: {1: 1016, 2: 50}, lambda a, b: 
 note, bad = f.judge_committed("ch-kill", {1: 900, 2: 50}, 0)
 check(len(bad) == 1 and "8 of 116 rows" in bad[0] and note["after"] == {1: 1016, 2: 50}, "judge_committed: rows lost: %r" % bad)
 check(f.judge_committed("data-error-bisect", {1: 900, 2: 50}, 8)[1] == [], "judge_committed: all of them dead-lettered")
+f.committed_but_absent = lambda a, b: {}
+check(len(f.judge_committed("data-error-bisect", {1: 900, 2: 50}, 1)[1]) == 1, "judge_committed: a dead-lettered row is also in raw")
+check(f.judge_committed("dlq-replay-twice", {1: 900, 2: 50}, 1 - 1)[1] == [], "judge_committed: dead-lettered, replayed into raw")
 check(f.judge_committed("ch-kill", "no answer", 0)[1] == [] and len(f.judge_committed("keeper-outage", "no answer", 0)[1]) == 1
       and "not_decidable" in f.judge_committed("ch-kill", "no answer", 0)[0], "judge_committed: not decidable")
 f.read_offsets, f.committed_but_absent, f.sync_replicas = keep

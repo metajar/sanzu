@@ -1773,6 +1773,9 @@ func (s *statesSim) holeLoop() {
 	defer s.loops.Done()
 	r := rand.New(rand.NewSource(s.st.seed*9176 + 7))
 	for s.nap(2*time.Minute + time.Duration(r.Int63n(int64(20*time.Minute)))) {
+		if s.draining.Load() {
+			return // the last event is over: an operator delete every half hour (each one restarts every process and waits out a raise) never lets the drain finish (seed 78)
+		}
 		top := r.Intn(2) == 0
 		pick := r.Intn(1 << 20)
 		select {
