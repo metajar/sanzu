@@ -47,7 +47,7 @@ each record's partition and offset, and compared with the stored IDs, ID by ID. 
                 hour is replayed exactly and the lagging partition read on. Before it the control: the same with a
                 reset by hand (--to-datetime) must lose records, and the provenance audit must show it
   mv-fail-handover
-                a second Connect stores rows in raw while its push to flows_5m fails (Code 252) and is killed before a
+                a second Connect stores rows in raw while its push to flows_5m fails (Code 395) and is killed before a
                 retry succeeds; the first one takes its partitions over and must heal those rollups or count them
   keeper-outage `docker stop` clickhouse-keeper for KEEPER_OUTAGE_S (12 min: longer than the sink's 10-minute timers) while
                 INSERTs wait in their Keeper commit (failpoint rmt_delay_commit_part). Such an INSERT leaves an Active
@@ -1907,8 +1907,16 @@ def fault_mv_fail(ds, info, kind):
                                 + exceptions_seen(code, since, "clickhouse-02")}
 
 
+# mv-fail-handover needs the push to fail after raw committed. parts_to_throw_insert (252) does not give that: the
+# view's sink checks it when it starts, mostly before raw's part is committed (gate row S3 on 20aee7a: in all 3
+# attempts none of the second Connect's failed INSERTs left a raw part). A CHECK is evaluated on the block that raw's
+# sink has passed on; throwIf raises 395, which the sink takes as transient like 252 (a plain CHECK: 469, data)
+MV_PUSH_CODE = 395
+MV_PUSH_FAILS = "ADD CONSTRAINT eo_mv_fail CHECK throwIf(flow_count > 0, 'eo_mv_fail') = 0"
+
+
 def unpushed_tokens(address, since):
-    """{token: raw part} of the INSERTs from `address` that failed with Code 252 since `since`, left a raw part and
+    """{token: raw part} of the INSERTs from `address` that failed with Code MV_PUSH_CODE since `since`, left a raw part and
     neither logged a flows_5m part nor succeeded in a retry: raw holds their rows, flows_5m does not."""
     for r in REPLICAS:
         system_on(r, "SYSTEM FLUSH LOGS")
@@ -1919,7 +1927,7 @@ def unpushed_tokens(address, since):
     return dict(rows(
         "SELECT token, any(part_name) FROM (%s) AS q INNER JOIN (%s) AS p USING (query_id) WHERE query_id NOT IN (%s) "
         "AND token != '' AND token NOT IN (%s) GROUP BY token" % (
-            ins % (", query_id", since, "exception_code = 252 AND endsWith(toString(address), ':%s')" % address),
+            ins % (", query_id", since, "exception_code = %d AND endsWith(toString(address), ':%s')" % (MV_PUSH_CODE, address)),
             new_part % (", part_name", "flows_local", since), new_part % ("", "flows_5m_local", since),
             ins % ("", since, "type = 'QueryFinish'"))))
 
@@ -1941,7 +1949,7 @@ def what_became_of(tokens, log_text, resent):
 
 def fault_mv_fail_handover(ds, info, meter):
     """A rollup push fails while the partition moves: the second Connect stores rows in raw, its push to flows_5m fails
-    (Code 252, parts_to_throw_insert = 1), and it is killed before a retry can succeed. The first Connect, alive all
+    (MV_PUSH_FAILS), and it is killed before a retry can succeed. The first Connect, alive all
     the time, takes its partitions over, finds rows stored that it did not send, and must heal their rollups or count
     them."""
     start_backlog(ds)
@@ -1951,7 +1959,7 @@ def fault_mv_fail_handover(ds, info, meter):
     still_inserting(ds, info, "before_the_failure")
     address, since = container_ip(name), server_time() - 2
     try:
-        ch("ALTER TABLE sanzu.flows_5m_local ON CLUSTER sanzu MODIFY SETTING parts_to_throw_insert = 1")
+        ch("ALTER TABLE sanzu.flows_5m_local ON CLUSTER sanzu " + MV_PUSH_FAILS)
         try:
             wait("no INSERT of the second Connect left raw rows without their rollup",
                  lambda: unpushed_tokens(address, since), 60, every=1)
@@ -1962,7 +1970,7 @@ def fault_mv_fail_handover(ds, info, meter):
         time.sleep(3)  # its INSERTs on the server end, while the push still fails
         left_behind = unpushed_tokens(address, since)
     finally:
-        ch("ALTER TABLE sanzu.flows_5m_local ON CLUSTER sanzu RESET SETTING parts_to_throw_insert")
+        ch("ALTER TABLE sanzu.flows_5m_local ON CLUSTER sanzu DROP CONSTRAINT IF EXISTS eo_mv_fail")
     info["window"]["raw_parts_without_rollup_at_the_handover"] = len(left_behind)
     log_since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(killed))
 
