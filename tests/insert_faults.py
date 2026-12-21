@@ -3431,7 +3431,10 @@ def reconcile_check(fault, before, part):
                 else:
                     divergence.append({"replica": replica, "table": table, "raw_minus_rollup": measured})
                 continue
-            if fault == "ch-kill" and reported and any(measured):
+            # keeper-stall-nodedup sets the dedup window to 0: raw may hold a record twice and the rollups once. The
+            # heal rebuilds that away only on shard 1 (rollup_diff reads clickhouse-01), so on shard 2 it is seen here
+            raw_extra_ok = fault == "ch-kill" or fault == "keeper-stall-nodedup" and SHARDS > 1 and not STRICT_EO
+            if raw_extra_ok and reported and any(measured):
                 # tolerated only when the rollup is right and raw holds the extra rows
                 # rollup minus produced; on several shards, minus the records this shard holds
                 over = row.get("over_produced") or [row[k] for k in ("extra_flows", "extra_bytes", "extra_packets")]
@@ -3442,8 +3445,8 @@ def reconcile_check(fault, before, part):
                 if what is None:
                     divergence.append({"replica": replica, "table": table, "raw_minus_rollup": measured})
                     continue
-                problems.append("ch-kill: %s: %s on %s: minus produced %s, raw minus rollup %s "
-                                "(flows, bytes, packets)" % (what, table, replica, over, measured))
+                problems.append("%s: %s: %s on %s: minus produced %s, raw minus rollup %s "
+                                "(flows, bytes, packets)" % (fault, what, table, replica, over, measured))
             else:
                 problems.append("%s: %s on %s differs from flows_local on %s (rollup %d flows, raw %d)"
                                 % (fault, table, replica, replica, row["rows"], raw["rows"]))

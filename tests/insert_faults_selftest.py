@@ -415,6 +415,11 @@ dup = [two[0], dict(part[1], extra_flows=-1, extra_bytes=-1, extra_packets=-1, o
 f.reconcile = lambda: reconciled(5, 4, 1, 1)
 got = f.reconcile_check("ch-kill", reconciled(0, 0, 0, 0), [dict(dup[0], rows=5), dict(dup[1], rows=4)])
 check(not any("SHORT" in g or "records raw" in g for g in got[2]) and got[1].get("divergence"), "several shards, raw extra: %r" % (got[1:],))
+# keeper-stall-nodedup on several shards: the same state passes; a rollup short of what was produced does not
+for over, want in (([0, 0, 0], True), ([-1, -1, -1], False)):
+    got = f.reconcile_check("keeper-stall-nodedup", reconciled(0, 0, 0, 0),
+                            [dict(dup[0], rows=5), dict(dup[1], rows=4, over_produced=over)])[2]
+    check((not any("flows_1m on r" in g for g in got)) is want, "nodedup, rollup minus produced %s: %r" % (over, got))
 f.SHARDS = 1
 
 # 5. the longest wait per partition, and its reason
