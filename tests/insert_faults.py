@@ -2113,6 +2113,10 @@ def fault_zombie_late(ds, info, meter):
     start_backlog(ds)
     info["stored_at_fault"] = wait_part_stored(ds)
     still_inserting(ds, info, "before_the_delay")
+    # add the delay while a burst of INSERTs is going out: a request sent later waits ZOMBIE_DELAY_MS, past the sink's 10 s
+    # lookup timeout, so the next batches' lookups fail and no INSERT follows them; on a quiet host the partitions move
+    # in step and a delay added between two bursts delays no INSERT (3 of 3 misses, 2026-12-20)
+    wait_insert_running()
     t.toxic("latency", "upstream", latency=ZOMBIE_DELAY_MS)
     since = time.time()
     time.sleep(2)
@@ -2461,6 +2465,8 @@ def fault_dlq_replay_twice(ds, info):
                       "replay_1": [l for l in out1.splitlines() if l.startswith("total=")],
                       "replay_2": [l for l in out2.splitlines() if l.startswith("total=")]}
     info["replay_stored"] = (after1, after2)
+    # the row this fault dead-letters is back in raw (with its own offset) once replay 1 stored it: not absent
+    info["dead_lettered_back_in_raw"] = max(0, after1 - (ds.n - 1))
     ds.set_bad(())  # the row is stored now: measure() expects every record, once
 
 
@@ -4087,7 +4093,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         bad += audit_bad
         if MODE == "exactly-once":
             note["committed_offsets"], offsets_bad = judge_committed(
-                fault, committed_before, sum(end_offsets("flows-dlq").values()) - dlq_before)
+                fault, committed_before,
+                sum(end_offsets("flows-dlq").values()) - dlq_before - info.get("dead_lettered_back_in_raw", 0))
             bad += offsets_bad
         checked = provenance_check() if ds.reconciles and reconciled and hour_checked() else None
         if checked is not None:
