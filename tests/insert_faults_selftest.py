@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
 """Selftest of insert_faults' generation handling (no Docker): raise_generation's exit codes, the order of
 delete_datasets, Connect never started while a raise is due, and how Connect's metrics and log are read."""
+import http.client
+import http.server
 import io
 import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import insert_faults as f  # noqa: E402
+import insert_delay_proxy  # noqa: E402
 
 f.log = lambda msg: None
 fails = []
@@ -469,6 +475,57 @@ check(f.wait_insert_running(0, ("clickhouse-01", "clickhouse-02")) == ("clickhou
 check(f.wait_insert_running(0) == ("clickhouse-01", []), "no INSERT running")
 f.run = lambda cmd, *a, **k: b"1970-01-01T00:00:01.500000123Z\n"
 check(f.died_at("c") == 1.5, "died_at: %r" % f.died_at("c"))
+
+# 11. the environment asked for must be the one Connect was created with
+f.container = lambda s: "cid"
+f.run = lambda cmd, *a, **k: (b'[{"Config": {"Env": ["CLICKHOUSE_URLS=http://a:8123,http://b:8123"], '
+                              b'"Cmd": ["input.kafka_franz.rebalance_timeout=5s"]}}]')
+check(failure(lambda: f.require_environment({"CLICKHOUSE_URLS": "http://a:8123,http://b:8123",
+                                             "EO_REBALANCE_TIMEOUT": "5s"})) is None, "environment as asked")
+for bad in ({"CLICKHOUSE_URLS": "http://a:8123"}, {"EO_REBALANCE_TIMEOUT": "45s"}):
+    check(failure(lambda: f.require_environment(bad)) is not None, "environment not as asked: %r" % bad)
+
+# 12. zombie-late's proxy: on one connection an INSERT is held, a lookup is not, and both reach the server whole
+got_up = []
+
+
+class Up(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        got_up.append(self.rfile.read(int(self.headers["Content-Length"])))
+        self.send_response(200)
+        self.send_header("X-ClickHouse-Exception-Code", "7")
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+
+up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Up)
+threading.Thread(target=up.serve_forever, daemon=True).start()
+with tempfile.TemporaryDirectory() as d:
+    flag = os.path.join(d, "hold")
+    open(flag, "w").write("600\n")
+    proxy = insert_delay_proxy.server(0, "127.0.0.1:%d" % up.server_address[1], flag)
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    conn = http.client.HTTPConnection("127.0.0.1", proxy.server_address[1], timeout=10)
+    for query, held in (("SELECT 1 FROM sanzu.flows", False), ("INSERT INTO sanzu.flows FORMAT JSONEachRow", True),
+                        ("SELECT 'INSERT INTO sanzu.flows '", False)):
+        t0 = time.time()
+        conn.request("POST", "/?" + urllib.parse.urlencode({"query": query}), body=query.encode())
+        reply = conn.getresponse()
+        data, took = reply.read(), time.time() - t0
+        check(data == b"ok" and reply.getheader("X-ClickHouse-Exception-Code") == "7" and got_up[-1] == query.encode(),
+              "proxy passes %r: %r" % (query, data))
+        check((took >= 0.6) == held, "proxy holds %r: %.2f s" % (query, took))
+    proxy.shutdown()
+up.shutdown()
+
+# 13. lost-reply: a deduplicated re-send counts on whichever replica took the write
+f.dedup_blocks = lambda: {"clickhouse-01": 5, "clickhouse-03": 18, "clickhouse-04": 2}
+got = f.deduplicated_since({"clickhouse-01": 5, "clickhouse-03": 0, "clickhouse-04": 9})
+check(got == 20, "deduplicated_since: %r" % got)
 
 for m in fails:
     print("insert_faults_selftest: FAIL: %s" % m, file=sys.stderr)
