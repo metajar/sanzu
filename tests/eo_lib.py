@@ -20,6 +20,7 @@ Findings that fix how the faults are built (ClickHouse 26.8.55.16, measured on t
     host). That pair is `keeper-unknown`; the regular one is disabled again by the caller.
 """
 import json
+import os
 import re
 import subprocess
 import sys
@@ -97,6 +98,52 @@ class Toxi:
                     err = e
         raise ToxicsStuck("toxics still active on %s after %d attempts (%.0f s): %s; last error: %s"
                           % (self.name, attempts, time.time() - t0, left, err))
+
+    def down(self):
+        subprocess.run(["docker", "rm", "-f", self.name], capture_output=True)
+        self.running = False
+
+
+class InsertDelay:
+    """insert_delay_proxy.py in front of one ClickHouse HTTP port: while a hold is on, each INSERT into the flow table
+    waits that long before it is sent on; every other request passes. Connect talks to http://<name>:18123."""
+
+    IMAGE = "python:3.13-alpine"
+    SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "insert_delay_proxy.py")
+    FLAG = "/tmp/hold_ms"
+
+    def __init__(self, run, network, project, upstream="clickhouse-01:8123"):
+        self.run, self.network, self.name = run, network, "%s-slowins" % project
+        self.upstream = upstream
+        self.url = "http://%s:18123" % self.name
+        self.running = False
+
+    def up(self):
+        self.down()
+        self.run(["docker", "run", "-d", "--name", self.name, "--network", self.network, "-v",
+                  "%s:/proxy.py:ro" % self.SCRIPT, self.IMAGE, "python3", "-u", "/proxy.py", "18123", self.upstream,
+                  self.FLAG])
+        self.running = True
+        end = time.time() + 30
+        while "listening" not in self.log():
+            if time.time() > end:
+                raise OSError("%s did not start: %s" % (self.name, self.log()[-500:]))
+            time.sleep(0.5)
+        return self
+
+    def log(self):
+        return self.run(["docker", "logs", self.name]).decode()
+
+    def hold(self, ms):
+        self.run(["docker", "exec", self.name, "sh", "-c", "echo %d > %s" % (ms, self.FLAG)])
+
+    def held(self):
+        """INSERTs held so far."""
+        return sum(line.startswith("held ") for line in self.log().splitlines())
+
+    def clear(self):
+        """No new INSERT is held (those already held are sent on when their time is over)."""
+        self.run(["docker", "exec", self.name, "rm", "-f", self.FLAG])
 
     def down(self):
         subprocess.run(["docker", "rm", "-f", self.name], capture_output=True)
