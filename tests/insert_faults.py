@@ -14,7 +14,7 @@ each record's partition and offset, and compared with the stored IDs, ID by ID. 
   retry-block   the same INSERT blocks sent again, concurrently, to both replicas, as
                 sanzu_ingest: every copy must be deduplicated, raw and rollups (no fault;
                 checks the pinned insert settings)
-  ch-kill       SIGKILL clickhouse-01, Connect's insert endpoint, part-way through a run
+  ch-kill       SIGKILL a replica of shard 1 that runs an INSERT of Connect, part-way through a run
   connect-kill  pause Kafka so offsets cannot be committed, let Connect insert what it has
                 fetched, SIGKILL Connect, unpause Kafka; the test checks that rows were
                 stored whose offsets were not committed
@@ -47,7 +47,7 @@ each record's partition and offset, and compared with the stored IDs, ID by ID. 
                 hour is replayed exactly and the lagging partition read on. Before it the control: the same with a
                 reset by hand (--to-datetime) must lose records, and the provenance audit must show it
   mv-fail-handover
-                a second Connect stores rows in raw while its push to flows_5m fails (Code 252) and is killed before a
+                a second Connect stores rows in raw while its push to flows_5m fails (Code 395) and is killed before a
                 retry succeeds; the first one takes its partitions over and must heal those rollups or count them
   keeper-outage `docker stop` clickhouse-keeper for KEEPER_OUTAGE_S (12 min: longer than the sink's 10-minute timers) while
                 INSERTs wait in their Keeper commit (failpoint rmt_delay_commit_part). Such an INSERT leaves an Active
@@ -107,6 +107,7 @@ which is the tolerated divergence.
 """
 import base64
 import collections
+import datetime
 import json
 import os
 import re
@@ -845,15 +846,26 @@ def wait_part_stored(ds):
     return n
 
 
-def wait_insert_running(timeout=30):
-    """Wait (a miss is not an error here) until an INSERT of Connect runs on clickhouse-01; returns their query ids."""
+def wait_insert_running(timeout=30, replicas=("clickhouse-01",)):
+    """Wait (a miss is not an error here) until an INSERT of Connect runs on one of `replicas`; returns that replica
+    and their query ids, or the first replica and none after `timeout`."""
     deadline = time.time() + timeout
     while True:
-        ids = [r[0] for r in rows("SELECT query_id FROM remote('clickhouse-01', system.processes) WHERE query LIKE "
-                                  "'INSERT INTO sanzu.flows%' AND elapsed > 0.05 AND is_initial_query")]
-        if ids or time.time() >= deadline:
-            return ids
+        for r in replicas:
+            ids = [x[0] for x in rows("SELECT query_id FROM remote('%s', system.processes) WHERE query LIKE "
+                                      "'INSERT INTO sanzu.flows%%' AND elapsed > 0.05 AND is_initial_query" % r)]
+            if ids:
+                return r, ids
+        if time.time() >= deadline:
+            return replicas[0], []
         time.sleep(0.05)
+
+
+def died_at(cid):
+    """When the stopped container's process ended (epoch seconds). What a server finished after that is not the killed
+    one's: `docker kill` can return after the sink has already sent the INSERT again and had it answered."""
+    at = run(["docker", "inspect", "-f", "{{.State.FinishedAt}}", cid]).decode().strip()
+    return datetime.datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()
 
 
 def finished_after(ids, t):
@@ -903,20 +915,22 @@ CH_CRASH_SHADOW_S = 720
 
 
 def fault_ch_kill(ds, info):
-    """SIGKILL of clickhouse-01 while an INSERT of Connect is on the server (up to KILL_ATTEMPTS kills; a kill
-    that lands between two INSERTs is a miss and is retried while the backlog lasts; the attempts are reported)."""
+    """SIGKILL of a replica of shard 1 while an INSERT of Connect is on it (up to KILL_ATTEMPTS kills; a kill
+    that lands between two INSERTs is a miss and is retried while the backlog lasts; the attempts are reported).
+    The replica is the one that runs an INSERT now: after a kill the sink stays on the other one."""
     start_backlog(ds)
     before = insert_errors()
     uuids = table_uuids()
-    cid = container("clickhouse-01")
     info["stored_at_fault"] = wait_part_stored(ds)
     attempts, unfinished, repeated = [], 0, 0
     for attempt in range(1, KILL_ATTEMPTS + 1):
         # kill while an INSERT of Connect is on the server, so the kill hits one (INSERTs are short: killing at an
         # arbitrary moment often lands between two of them)
-        running = wait_insert_running(20)
+        target, running = wait_insert_running(20, REPLICAS[:2])
+        cid = container(target)
         run(["docker", "kill", cid])
         killed = time.time()
+        died = died_at(cid)
         global CH_CRASHED_AT
         CH_CRASHED_AT = killed
         # proof, when present, that the kill landed in the middle of an INSERT
@@ -924,11 +938,11 @@ def fault_ch_kill(ds, info):
         unfinished += found
         time.sleep(max(0, 8 - (time.time() - killed)))
         run(["docker", "start", cid])
-        wait_healthy("clickhouse-01")
-        again = finished_after(running, killed)
+        wait_healthy(target)
+        again = finished_after(running, died)
         repeated += again
         hit = bool(found or again or insert_errors() - before)
-        attempts.append({"attempt": attempt, "unfinished_insert_parts": found, "running_at_kill": len(running),
+        attempts.append({"attempt": attempt, "server": target, "unfinished_insert_parts": found, "running_at_kill": len(running),
                          "sent_again": again, "hit": hit})
         if hit or ds.stored() >= ds.n * 0.9:  # hit, or not enough backlog left for another kill
             break
@@ -1893,8 +1907,16 @@ def fault_mv_fail(ds, info, kind):
                                 + exceptions_seen(code, since, "clickhouse-02")}
 
 
+# mv-fail-handover needs the push to fail after raw committed. parts_to_throw_insert (252) does not give that: the
+# view's sink checks it when it starts, mostly before raw's part is committed (gate row S3 on 20aee7a: in all 3
+# attempts none of the second Connect's failed INSERTs left a raw part). A CHECK is evaluated on the block that raw's
+# sink has passed on; throwIf raises 395, which the sink takes as transient like 252 (a plain CHECK: 469, data)
+MV_PUSH_CODE = 395
+MV_PUSH_FAILS = "ADD CONSTRAINT eo_mv_fail CHECK throwIf(flow_count > 0, 'eo_mv_fail') = 0"
+
+
 def unpushed_tokens(address, since):
-    """{token: raw part} of the INSERTs from `address` that failed with Code 252 since `since`, left a raw part and
+    """{token: raw part} of the INSERTs from `address` that failed with Code MV_PUSH_CODE since `since`, left a raw part and
     neither logged a flows_5m part nor succeeded in a retry: raw holds their rows, flows_5m does not."""
     for r in REPLICAS:
         system_on(r, "SYSTEM FLUSH LOGS")
@@ -1905,7 +1927,7 @@ def unpushed_tokens(address, since):
     return dict(rows(
         "SELECT token, any(part_name) FROM (%s) AS q INNER JOIN (%s) AS p USING (query_id) WHERE query_id NOT IN (%s) "
         "AND token != '' AND token NOT IN (%s) GROUP BY token" % (
-            ins % (", query_id", since, "exception_code = 252 AND endsWith(toString(address), ':%s')" % address),
+            ins % (", query_id", since, "exception_code = %d AND endsWith(toString(address), ':%s')" % (MV_PUSH_CODE, address)),
             new_part % (", part_name", "flows_local", since), new_part % ("", "flows_5m_local", since),
             ins % ("", since, "type = 'QueryFinish'"))))
 
@@ -1927,7 +1949,7 @@ def what_became_of(tokens, log_text, resent):
 
 def fault_mv_fail_handover(ds, info, meter):
     """A rollup push fails while the partition moves: the second Connect stores rows in raw, its push to flows_5m fails
-    (Code 252, parts_to_throw_insert = 1), and it is killed before a retry can succeed. The first Connect, alive all
+    (MV_PUSH_FAILS), and it is killed before a retry can succeed. The first Connect, alive all
     the time, takes its partitions over, finds rows stored that it did not send, and must heal their rollups or count
     them."""
     start_backlog(ds)
@@ -1937,7 +1959,7 @@ def fault_mv_fail_handover(ds, info, meter):
     still_inserting(ds, info, "before_the_failure")
     address, since = container_ip(name), server_time() - 2
     try:
-        ch("ALTER TABLE sanzu.flows_5m_local ON CLUSTER sanzu MODIFY SETTING parts_to_throw_insert = 1")
+        ch("ALTER TABLE sanzu.flows_5m_local ON CLUSTER sanzu " + MV_PUSH_FAILS)
         try:
             wait("no INSERT of the second Connect left raw rows without their rollup",
                  lambda: unpushed_tokens(address, since), 60, every=1)
@@ -1948,7 +1970,7 @@ def fault_mv_fail_handover(ds, info, meter):
         time.sleep(3)  # its INSERTs on the server end, while the push still fails
         left_behind = unpushed_tokens(address, since)
     finally:
-        ch("ALTER TABLE sanzu.flows_5m_local ON CLUSTER sanzu RESET SETTING parts_to_throw_insert")
+        ch("ALTER TABLE sanzu.flows_5m_local ON CLUSTER sanzu DROP CONSTRAINT IF EXISTS eo_mv_fail")
     info["window"]["raw_parts_without_rollup_at_the_handover"] = len(left_behind)
     log_since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(killed))
 
@@ -3381,7 +3403,9 @@ def reconcile_check(fault, before, part):
         for table in ROLLUPS:
             name = table[len("flows_"):]
             row = by[replica, table]
-            measured = [raw[k] - row[k] for k in ("extra_flows", "extra_bytes", "extra_packets")]
+            # raw minus rollup. One shard: both are against what was produced. Several: a rollup's extra is already
+            # against its own shard's raw, and raw's against what was produced over all shards (measure)
+            measured = [raw[k] - row[k] if SHARDS == 1 else -row[k] for k in ("extra_flows", "extra_bytes", "extra_packets")]
             check = after[replica][name]
             grew = check["rollup"][0] - before[replica][name]["rollup"][0]
             if grew != row["rows"]:
@@ -3407,9 +3431,13 @@ def reconcile_check(fault, before, part):
                 else:
                     divergence.append({"replica": replica, "table": table, "raw_minus_rollup": measured})
                 continue
-            if fault == "ch-kill" and reported and any(measured):
+            # keeper-stall-nodedup sets the dedup window to 0: raw may hold a record twice and the rollups once. The
+            # heal rebuilds that away only on shard 1 (rollup_diff reads clickhouse-01), so on shard 2 it is seen here
+            raw_extra_ok = fault == "ch-kill" or fault == "keeper-stall-nodedup" and SHARDS > 1 and not STRICT_EO
+            if raw_extra_ok and reported and any(measured):
                 # tolerated only when the rollup is right and raw holds the extra rows
-                over = [row[k] for k in ("extra_flows", "extra_bytes", "extra_packets")]
+                # rollup minus produced; on several shards, minus the records this shard holds
+                over = row.get("over_produced") or [row[k] for k in ("extra_flows", "extra_bytes", "extra_packets")]
                 what = ("ROLLUP SHORT" if min(over) < 0 else
                         "raw below rollup" if min(measured) < 0 else
                         "rollup above what was produced" if any(over) else
@@ -3417,8 +3445,8 @@ def reconcile_check(fault, before, part):
                 if what is None:
                     divergence.append({"replica": replica, "table": table, "raw_minus_rollup": measured})
                     continue
-                problems.append("ch-kill: %s: %s on %s: minus produced %s, raw minus rollup %s "
-                                "(flows, bytes, packets)" % (what, table, replica, over, measured))
+                problems.append("%s: %s: %s on %s: minus produced %s, raw minus rollup %s "
+                                "(flows, bytes, packets)" % (fault, what, table, replica, over, measured))
             else:
                 problems.append("%s: %s on %s differs from flows_local on %s (rollup %d flows, raw %d)"
                                 % (fault, table, replica, replica, row["rows"], raw["rows"]))
@@ -4891,6 +4919,9 @@ def measure(fault, ds):
             result.append(dict(fault=fault, table=t, replica=r, acked=len(acked), rows=total,
                                equals_raw=not differs,
                                **(extra(have) if SHARDS == 1 else extra(have, [sum(v[j] for v in raw.values()) for j in range(3)]))))
+            if SHARDS > 1:
+                produced = [len(got), sum(map(ds.bytes_of, got)), sum(map(ds.packets_of, got))]
+                result[-1]["over_produced"] = list(extra(have, produced).values())
     ds.shard_notes = notes
     return result, problems, stored
 
