@@ -20,13 +20,16 @@ func TestShortUnchecked(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name  string
-		token string // in the WARN
+		token string // in the WARN; "part=<name>": it names no token but that part
 		setup func(f *fakeCH, now time.Time)
 		class string
 		bad   string
 	}{
 		{"whole logs", tok, func(*fakeCH, time.Time) {}, "", "SHORT: only unchecked although the logs were whole"},
 		{"the WARN names another token", other, func(f *fakeCH, now time.Time) { f.originsErr = errConn }, "", "nobody counted it"},
+		{"the WARN names the part only", "part=p7", func(f *fakeCH, now time.Time) { f.originsErr = errConn }, "rollup_short_unchecked_denied", ""},
+		{"the WARN names another part only", "part=p8", func(f *fakeCH, now time.Time) { f.originsErr = errConn }, "", "nobody counted it"},
+		{"the WARN names the part only, whole logs", "part=p7", func(*fakeCH, time.Time) {}, "", "SHORT: only unchecked although the logs were whole"},
 		{"a replica is silent", tok, func(f *fakeCH, now time.Time) { f.down["ch-1-2"] = now.Add(time.Hour) }, "rollup_short_unchecked_silent", ""},
 		{"a replica restarted after the INSERT", tok, func(f *fakeCH, now time.Time) { f.down["ch-1-2"] = now.Add(-time.Minute) }, "rollup_short_unchecked_silent", ""},
 		{"a replica restarted before the INSERT", tok, func(f *fakeCH, now time.Time) { f.down["ch-1-2"] = now.Add(-30 * time.Minute) }, "", "SHORT: only unchecked"},
@@ -49,7 +52,8 @@ func TestShortUnchecked(t *testing.T) {
 			f.useStates(1, 1000, time.Hour, 0)
 			now := clock.Now()
 			id, own := identity{0, 5, 100}, bkey{0, day, tok}
-			p := &fpart{id: 9, shard: 0, day: day, token: tok, created: now.Add(-10 * time.Minute), inKeeper: true}
+			p := &fpart{id: 9, seq: 7, shard: 0, day: day, token: tok, created: now.Add(-10 * time.Minute), inKeeper: true}
+			f.parts = append(f.parts, p, &fpart{id: 10, seq: 8, shard: 0, day: day, token: other, created: p.created, inKeeper: true})
 			f.truth.raw[own] = []identity{id}
 			f.truth.failed[pushKey{1, own}] = true
 			f.truth.sends = map[bkey][]*sendRec{own: {{proc: 1, start: now.Add(-10 * time.Minute)}}}
@@ -61,7 +65,12 @@ func TestShortUnchecked(t *testing.T) {
 			s := &Sink{cfg: Config{Now: clock.Now, Metrics: m, Log: slog.New(&countLog{t: f.truth, f: f, proc: 2})}}
 			s.ctx = context.Background()
 			s.loc.Store(time.UTC)
-			s.countUnchecked(claimInfo{partition: 0, day: day, shard: 0}, c.token, "test", []string{"rollup1"}, nil)
+			token, part, named := strings.Cut(c.token, "part=")
+			var more []any
+			if named {
+				more = []any{"part", part}
+			}
+			s.countUnchecked(claimInfo{partition: 0, day: day, shard: 0}, token, "test", []string{"rollup1"}, nil, more...)
 			if m.unchecked != 1 {
 				t.Fatalf("unchecked %d, want 1", m.unchecked)
 			}

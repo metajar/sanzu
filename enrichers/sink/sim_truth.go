@@ -358,7 +358,7 @@ func (c *countLog) Handle(ctx context.Context, r slog.Record) error {
 		c.t.cmu.Unlock()
 	}
 	if c.f != nil && r.Level >= slog.LevelWarn {
-		var token string
+		var token, part string
 		var day, shard int
 		verify := false
 		r.Attrs(func(a slog.Attr) bool {
@@ -367,6 +367,8 @@ func (c *countLog) Handle(ctx context.Context, r slog.Record) error {
 				verify = true
 			case "token":
 				token = a.Value.String()
+			case "part":
+				part = a.Value.String()
 			case "day":
 				day = int(a.Value.Int64())
 			case "shard":
@@ -375,6 +377,9 @@ func (c *countLog) Handle(ctx context.Context, r slog.Record) error {
 			return true
 		})
 		if strings.HasPrefix(r.Message, "the server logs do not say whether") {
+			if token == "" { // no log has the part's creation: the line names the part itself
+				token = c.f.tokenOfPart(shard, day, part)
+			}
 			c.f.uncheckedLine(bkey{shard, day, token})
 		}
 		if verify { // every RollupsUnverified(1) has exactly one such line, with the token of the INSERT it belongs to
@@ -615,6 +620,18 @@ func (f *fakeCH) wasCounted(id identity, p *fpart, own bkey, _ map[int]int) bool
 		}
 	}
 	return false
+}
+
+// tokenOfPart: the token of the raw part that a line of the sink names ("": no such part).
+func (f *fakeCH) tokenOfPart(shard, day int, name string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.parts {
+		if name != "" && p.shard == shard && p.day == day && f.partName(p) == name {
+			return p.token
+		}
+	}
+	return ""
 }
 
 // uncheckedLine: the sink's WARN that the server logs do not say whether the rollups of the token k are right. One
