@@ -1563,6 +1563,7 @@ def fault_retry_block(ds, info):
 # ---------------------------------------------------------------- exactly-once faults (design 7)
 
 TOXI = None  # eo_lib.Toxi, started by the faults that need it
+SLOWINS = None  # eo_lib.InsertDelay, zombie-late's proxy
 CLONES = {}  # name -> published host port of an extra Connect container
 CONNECT_OVERRIDDEN = False  # Connect runs with env other than the stack's default
 TABLES = ("flows",) + ROLLUPS
@@ -1573,11 +1574,40 @@ def prefix():
     return ENV.get("COMPOSE_PROJECT_NAME", "docker")
 
 
+def set_connect(env=None):
+    """`up` of the stack's Connect with extra environment (and the run's delivery mode), then verified: compose drops
+    a variable its files do not pass on, without a word. compose.2shard.yaml sets CLICKHOUSE_URLS as a literal, so
+    that one goes into an override file of its own (never into the shipped files)."""
+    compose = COMPOSE
+    if env and "CLICKHOUSE_URLS" in env:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        path = os.path.join(LOG_DIR, "connect-env.override.yaml")
+        with open(path, "w") as f:
+            f.write("services:\n  connect:\n    environment:\n      CLICKHOUSE_URLS: %s\n"
+                    % json.dumps(env["CLICKHOUSE_URLS"]))
+        compose = COMPOSE + ["-f", path]
+    eo_lib.set_mode(run, compose, MODE, env)
+    require_environment(dict(env or {}, SANZU_DELIVERY=MODE))
+
+
+def require_environment(env):
+    """Fail if the stack's Connect was not created with what was asked."""
+    cfg = json.loads(run(["docker", "inspect", container("connect")]))[0]["Config"]
+    have, cmd = cfg["Env"] or [], cfg["Cmd"] or []
+    for k, v in env.items():
+        # the one variable compose puts into the command, not into the environment
+        ok = ("input.kafka_franz.rebalance_timeout=%s" % v in cmd) if k == "EO_REBALANCE_TIMEOUT" \
+            else "%s=%s" % (k, v) in have
+        if not ok:
+            raise Fail("Connect was not created with %s=%s: %s" % (k, v, sorted(
+                e for e in have if e.split("=")[0] == k) or cmd))
+
+
 def recreate_connect(env=None):
     """Recreate the stack's Connect with extra environment (and the run's delivery mode)."""
     global CONNECT_OVERRIDDEN
     CONNECT_OVERRIDDEN = bool(env)
-    eo_lib.set_mode(run, COMPOSE, MODE, env)
+    set_connect(env)
     wait_healthy("connect")
     wait("Connect /ready false", lambda: urllib.request.urlopen(CONNECT_URL + "/ready", timeout=5).status == 200,
          180, every=2)
@@ -1670,18 +1700,32 @@ def toxi():
     return TOXI.up()
 
 
+def slow_inserts():
+    global SLOWINS
+    if SLOWINS is None:
+        SLOWINS = eo_lib.InsertDelay(run, NETWORK, prefix())
+    return SLOWINS.up()
+
+
+def proxies_down():
+    for p in (TOXI, SLOWINS):
+        if p:
+            p.down()
+
+
 def clear_proxy():
-    """after_fault: the proxy's toxics removed, verified. If they cannot be, the proxy goes and Connect is put
-    back on its own URLs at once, so the heal never waits on a Connect whose replies are still cut."""
-    if TOXI is None or not TOXI.running:
-        return
-    try:
-        TOXI.clear()
-    except Exception:
-        TOXI.down()
-        if CONNECT_OVERRIDDEN:
-            ensure_connect_default()
-        raise
+    """after_fault: the proxies' toxics and holds removed, verified. If they cannot be, the proxy goes and Connect is
+    put back on its own URLs at once, so the heal never waits on a Connect whose replies are still cut."""
+    for p in (TOXI, SLOWINS):
+        if p is None or not p.running:
+            continue
+        try:
+            p.clear()
+        except Exception:
+            p.down()
+            if CONNECT_OVERRIDDEN:
+                ensure_connect_default()
+            raise
 
 
 def via_proxy(t):
@@ -2125,23 +2169,25 @@ def late_inserts(proxy_ip, clone_ip, since, joined, delay_s):
 
 
 def fault_zombie_late(ds, info, meter):
-    """The first Connect's INSERTs are delayed (toxiproxy latency) until the second one has taken its partitions and
-    written to them: they land late, from an owner that lost them. The delay cannot be raised much: ClickHouse drops a
-    connection that is silent for 30 s (http_receive_timeout). So the handover is shortened instead: the first Connect
-    does not rejoin while its INSERTs hang, and Kafka waits rebalance_timeout for it (the second Connect is a copy
-    with the same one, as the group uses its members' highest)."""
-    t = toxi()
+    """The first Connect's INSERTs, and nothing else it sends, are held (eo_lib.InsertDelay) until the second one has
+    taken its partitions and written to them: they land late, from an owner that lost them. The hold stays below the
+    sink's own limit for an INSERT (30 s, plus 5 s for the reply), so the handover is shortened instead of the hold made
+    long: the first Connect does not rejoin while its INSERTs hang, and Kafka waits rebalance_timeout for it (the second
+    Connect is a copy with the same one, as the group uses its members' highest)."""
+    t = slow_inserts()
     recreate_connect(dict(via_proxy(t), EO_REBALANCE_TIMEOUT=ZOMBIE_REBALANCE_TIMEOUT))
     start_backlog(ds)
     info["stored_at_fault"] = wait_part_stored(ds)
     still_inserting(ds, info, "before_the_delay")
-    # add the delay while a burst of INSERTs is going out: a request sent later waits ZOMBIE_DELAY_MS, past the sink's 10 s
-    # lookup timeout, so the next batches' lookups fail and no INSERT follows them; on a quiet host the partitions move
-    # in step and a delay added between two bursts delays no INSERT (3 of 3 misses, 2026-12-20)
-    wait_insert_running()
-    t.toxic("latency", "upstream", latency=ZOMBIE_DELAY_MS)
+    # only INSERTs are held: a delay of every request (toxiproxy latency) met the lookups first, which then timed out,
+    # and no INSERT followed them (not hit in 3 attempts, 2026-12-22)
+    t.hold(ZOMBIE_DELAY_MS)
     since = time.time()
-    time.sleep(2)
+    try:
+        wait("no INSERT was held", t.held, 60, every=0.2)
+    except Fail as e:
+        raise Miss(str(e))
+    time.sleep(2)  # more partitions send theirs
     # straight to ClickHouse: through the proxy its own INSERTs would be as late as the zombie's
     name, url = start_clone(meter, "late", env={"CLICKHOUSE_URLS": "http://clickhouse-01:8123"})
     wait_clone_consuming(url)
@@ -2149,6 +2195,7 @@ def fault_zombie_late(ds, info, meter):
     time.sleep(ZOMBIE_DELAY_MS / 1000.0 + 5)
     info["window"].update(late_inserts(container_ip(t.name), container_ip(name), since, joined,
                                        ZOMBIE_DELAY_MS / 1000.0))
+    info["window"]["inserts_held"] = t.held()
     t.clear()
     info["window"]["second_connect_fetched"] = clone_metric(url, "input_received", "flows_raw")
 
@@ -2167,7 +2214,8 @@ def fault_replica_down(ds, info, meter, timeout):
     that no answering replica covers has no timeout: never stored again). wait: the stack's Connect holds (the clone of timeout is not scraped by
     Prometheus), and SanzuSinkPartitionBlocked must fire before clickhouse-01 comes back."""
     server = container("clickhouse-01")
-    both = {"CLICKHOUSE_URLS": "http://clickhouse-01:8123,http://clickhouse-02:8123"}
+    # every replica, as the shipped setting of this layout names them
+    both = {"CLICKHOUSE_URLS": ",".join("http://%s:8123" % r for r in REPLICAS)}
     sync_stop_fetches(True)
     try:
         # The first Connect inserts into clickhouse-01 only, so every winner part is there alone (with both URLs
@@ -2194,7 +2242,7 @@ def fault_replica_down(ds, info, meter, timeout):
                           "committed_at_kill": committed}
         if not pending:
             # restart Connect (both replicas, clickhouse-01 up) so that this attempt's records drain and are judged
-            eo_lib.set_mode(run, COMPOSE, MODE, both)
+            set_connect(both)
             raise Miss("precondition not met: no row stored on clickhouse-01 alone is above its committed offset "
                        "(%d of %d records stored at the kill; committed %s), so the restarted Connect has nothing "
                        "to wait for" % (stored, ds.n, committed))
@@ -2203,7 +2251,7 @@ def fault_replica_down(ds, info, meter, timeout):
         if timeout:
             name, url = start_clone(meter, "vis", env=dict(both, CONNECT_SINK_VISIBILITY_TIMEOUT="20s"))
         else:
-            eo_lib.set_mode(run, COMPOSE, MODE, both)  # still overridden: ensure_connect_default restores it
+            set_connect(both)  # still overridden: ensure_connect_default restores it
             name, url = None, CONNECT_URL
         meter_wait = REPLICA_DOWN_HOLD_S
         last = {}
@@ -3598,7 +3646,7 @@ def delete_datasets():
 LOST_REPLY_S = int(os.environ.get("LOST_REPLY_S", "25"))  # replies cut for this long (> Connect's 30 s timeout is not needed)
 MV_FAIL_S = int(os.environ.get("MV_FAIL_S", "8"))
 REBALANCE_STALL_S = int(os.environ.get("REBALANCE_STALL_S", "20"))
-ZOMBIE_DELAY_MS = int(os.environ.get("ZOMBIE_DELAY_MS", "25000"))  # below ClickHouse's http_receive_timeout (30 s)
+ZOMBIE_DELAY_MS = int(os.environ.get("ZOMBIE_DELAY_MS", "25000"))  # below the sink's insert_timeout (30 s)
 ZOMBIE_REBALANCE_TIMEOUT = os.environ.get("ZOMBIE_REBALANCE_TIMEOUT", "5s")
 REPLICA_DOWN_HOLD_S = int(os.environ.get("REPLICA_DOWN_HOLD_S", "20"))
 REPLAY_LATE_S = int(os.environ.get("REPLAY_LATE_S", "30"))
@@ -4299,7 +4347,7 @@ def after_fault(fault, meter):
         ("toxics", clear_proxy),
         ("rollups", lambda: heal_rollups(fault, meter)),
         ("connect", ensure_connect_default),
-        ("proxy", lambda: TOXI.down() if TOXI else None),
+        ("proxy", proxies_down),
     ]
     for what, fn in steps:
         try:
