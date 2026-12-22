@@ -522,6 +522,11 @@ with tempfile.TemporaryDirectory() as d:
     proxy.shutdown()
 up.shutdown()
 
+# 13. lost-reply: a deduplicated re-send counts on whichever replica took the write
+f.dedup_blocks = lambda: {"clickhouse-01": 5, "clickhouse-03": 18, "clickhouse-04": 2}
+got = f.deduplicated_since({"clickhouse-01": 5, "clickhouse-03": 0, "clickhouse-04": 9})
+check(got == 20, "deduplicated_since: %r" % got)
+
 for m in fails:
     print("insert_faults_selftest: FAIL: %s" % m, file=sys.stderr)
 print("insert_faults_selftest: %s" % ("FAIL" if fails else "OK"))

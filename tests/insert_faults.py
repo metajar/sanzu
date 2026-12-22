@@ -1808,9 +1808,15 @@ def fault_lost_reply(ds, info):
     info["reply_cut_s"] = round(time.time() - cut_at)
     log("lost-reply: replies cut for %d s (clearing the toxics took %.1f s)" % (info["reply_cut_s"], clear_s))
     wait_healthy("connect")
-    # the replies were lost, the server finished fine: the proof is the resend that ClickHouse deduplicated
-    info["evidence"] = lambda: dict(server_inserts(since), deduplicated_resends=max(
-        0, dedup_blocks()["clickhouse-01"] - info["dedup_before"]["clickhouse-01"]))
+    # the replies were lost, the server finished fine: the proof is the resend that ClickHouse deduplicated. Counted on
+    # every replica: on two shards it shows on the replica of shard 2 that took the write, and the cut may meet only those
+    info["evidence"] = lambda: dict(server_inserts(since), deduplicated_resends=deduplicated_since(info["dedup_before"]))
+
+
+def deduplicated_since(before):
+    """Parts deduplicated on all replicas since `before` (dedup_blocks()); a restarted server counts from 0."""
+    now = dedup_blocks()
+    return sum(now[r] - before[r] if now[r] >= before[r] else now[r] for r in now)
 
 
 def fault_keeper_unknown(ds, info):
