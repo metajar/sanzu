@@ -487,7 +487,7 @@ type Backend interface {
 	// from that replica (merged, or an uncommitted part dropped).
 	PartStates(ctx context.Context, day int, shard int, parts []string) ([]PartState, []string, error)
 	// UnitRows returns the parts that hold rows of one unit, on every replica that answers, and those replicas. Before
-	// an INSERT is sent again (owner_check.go): small, it reads the unit's own entries of the lookup's projection.
+	// an INSERT is sent again (owner_check.go): small, it reads the cell's entries in the lookup's projection, no raw rows.
 	UnitRows(ctx context.Context, q UnitQuery) (holders []UnitHolder, answered []string, err error)
 	// InsertCreated reads the server logs (system.part_log) for the INSERT attempts with these query
 	// ids: created is true if one of them created a raw part on the shard; known is false when the logs

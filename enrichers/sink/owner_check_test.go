@@ -220,6 +220,12 @@ func TestRetryIsSentForItsOwnUnitOrAFreeOne(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newContest(t)
+			if name == "unit absent" { // and a claim whose INSERT does not fail asks nothing
+				if _, err := writeSpans(c.b, 1, span{100, 110}); err != nil || c.f.unitCalls != 0 {
+					t.Fatalf("%d questions without a failure (%v)", c.f.unitCalls, err)
+				}
+				c = newContest(t)
+			}
 			c.aFirst(first(c))
 			if _, err := writeSpans(c.a, 1, contestA); err != nil {
 				t.Fatal(err)
@@ -353,6 +359,10 @@ func TestOwnerCheckThatNeverAnswers(t *testing.T) {
 			}
 		}
 		c.checkExactlyOnce(t, []span{contestA})
+		c.rollupsAre(contestA, 1)
+		if n := c.contested(); owned && n != 0 {
+			t.Errorf("sent %d time(s) under the token of B's unit", n)
+		}
 	}
 }
 
@@ -382,7 +392,7 @@ func TestTwoLostUnitsInARowDoNotHoldTheClaim(t *testing.T) {
 	if _, err := writeSpans(c.a, 1, contestA); err != nil {
 		t.Fatal(err)
 	}
-	if took := c.clock.Now().Sub(start); took > 2*time.Minute {
+	if took := c.clock.Now().Sub(start); took > 5*time.Minute { // twice the time until the logs would have the attempts
 		t.Errorf("the claim took %s", took)
 	}
 	c.checkExactlyOnce(t, []span{contestA})
@@ -395,24 +405,50 @@ func TestTwoLostUnitsInARowDoNotHoldTheClaim(t *testing.T) {
 // Rows whose JSON names other offsets than their metadata look like another writer's. With every reply lost, each round
 // would store a copy more: the claim has to stop and say so, as it does when the INSERTs return OK.
 func TestMislabelledRowsWithLostRepliesHold(t *testing.T) {
-	g := newGenEnv(t)
-	g.f.mislabel = func(r *Row) (int32, int64, int64) { return r.Partition, r.Offset + 1000000, r.Time }
-	be := &insertHook{g.f, func(ctx context.Context, r InsertRequest) error {
-		if err := g.f.Insert(ctx, r); err != nil {
-			return err
+	for _, lag := range []time.Duration{0, 25 * time.Second} { // until the server logs have an INSERT
+		g := newGenEnv(t)
+		g.f.mislabel = func(r *Row) (int32, int64, int64) { return r.Partition, r.Offset + 1000000, r.Time }
+		be := &lateLogs{Backend: g.f, clock: g.clock, lag: lag}
+		s := New(Config{Topic: "flows-raw", Now: g.clock.Now, Sleep: g.clock.Sleep, ReportInterval: -1}, be)
+		if err := s.Start(context.Background()); err != nil {
+			t.Fatal(err)
 		}
-		return errConn
-	}}
-	s := New(Config{Topic: "flows-raw", Now: g.clock.Now, Sleep: g.clock.Sleep, ReportInterval: -1}, be)
-	if err := s.Start(context.Background()); err != nil {
-		t.Fatal(err)
+		g.start(s, 1, span{0, 9}).holds(time.Hour, ReasonIdentity)
+		g.f.mu.Lock()
+		if n := len(g.f.parts); n != 2 {
+			t.Errorf("logs after %s: %d copies stored, want 2", lag, n)
+		}
+		g.f.mu.Unlock()
 	}
-	g.start(s, 1, span{0, 9}).holds(time.Hour, ReasonIdentity)
-	g.f.mu.Lock()
-	defer g.f.mu.Unlock()
-	if n := len(g.f.parts); n != 2 {
-		t.Errorf("%d copies stored, want 2", n)
+}
+
+// lateLogs: every INSERT is stored and its reply lost; the logs do not know it until lag after the last one.
+type lateLogs struct {
+	Backend
+	clock *vclock
+	lag   time.Duration
+	mu    sync.Mutex
+	last  time.Time
+}
+
+func (b *lateLogs) Insert(ctx context.Context, r InsertRequest) error {
+	err := b.Backend.Insert(ctx, r)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.last = b.clock.Now(); err != nil {
+		return err
 	}
+	return errConn
+}
+
+func (b *lateLogs) InsertCreated(ctx context.Context, day, shard int, qids []string) (bool, bool, error) {
+	b.mu.Lock()
+	early := b.clock.Now().Before(b.last.Add(b.lag))
+	b.mu.Unlock()
+	if early {
+		return false, false, nil
+	}
+	return b.Backend.InsertCreated(ctx, day, shard, qids)
 }
 
 // The heal's retries: the rows of the part are the request's own, so they go on; if the unit holds other rows by then the

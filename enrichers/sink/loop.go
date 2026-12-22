@@ -676,10 +676,11 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			n   int // rows sent
 			gen uint32
 		}
-		noProg  int      // of those in a row, the ones that stored none of the claim's rows
-		anyOK   bool     // one of tried returned OK: the server logs have it
-		tried   []string // the query id of every INSERT attempt since the claim's last progress, failed ones too
-		askQIDs []string // tried, while the server logs have not said what they did
+		noProg  int       // of those in a row, the ones that stored none of the claim's rows
+		anyOK   bool      // one of tried returned OK: the server logs have it
+		triedAt time.Time // when the last of tried came back
+		tried   []string  // the query id of every INSERT attempt since the claim's last progress, failed ones too
+		askQIDs []string  // tried, while the server logs have not said what they did
 
 		holdSince time.Time // zero: not holding
 		holdB     = s.cfg.BackoffInitial
@@ -1010,7 +1011,9 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				return nil, err
 			}
 			switch {
-			case verdict == createdNo, verdict == createdUnknown && !anyOK: // attempts that all failed may be in no log, ever
+			// Attempts that all failed may have come to no server: then no log has them, ever. Unknown says that only once
+			// their entries would have been flushed; one that lost its connection may run on for a while before.
+			case verdict == createdNo, verdict == createdUnknown && !anyOK && s.cfg.Now().Sub(triedAt) >= 2*logFlushed:
 				tried, askQIDs, anyOK = nil, nil, false
 			case verdict == createdYes:
 				if err := hold(ReasonIdentity, "the claim's INSERT created a part and its rows do not show: check that the rows carry their own kafka_partition, kafka_offset and time_received", lk); err != nil {
@@ -1054,6 +1057,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		}
 		s.cfg.Log.Debug("send", "p", ci.partition, "token", req.Token, "n", len(rem), "first", rem[0].row.Offset, "last", rem[len(rem)-1].row.Offset)
 		out, err := s.sendIdentical(ctx, ci, req, lk.at, &tried, 0)
+		triedAt = s.cfg.Now()
 		if err != nil && out != sendDataErr && out != sendGaveUp {
 			return nil, err
 		}

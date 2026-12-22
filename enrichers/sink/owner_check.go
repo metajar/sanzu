@@ -10,8 +10,9 @@ import (
 // The owner check. Two writers can meet at one unit index with different rows. The INSERT of one creates raw's part;
 // the other one's fails. Sent again it would be dropped by raw, but every table that a view fills deduplicates for
 // itself: one that the first writer's push has not reached yet takes the second one's rows, and those are stored again
-// under the next unit. So before an INSERT is sent AGAIN the sink asks raw whose rows hold the unit. What is left is two
-// INSERTs in flight at the same moment, which no question before the send can exclude (docs/delivery.md, case 2).
+// under the next unit. So before an INSERT is sent AGAIN the sink asks raw whose rows hold the unit. What is left is an
+// attempt that was on its way, or sent on a lookup from before, when the other writer's part was committed: no question
+// before a retry can exclude it. The first attempt is one of these. other_insert counts it (docs/delivery.md, case 2).
 
 // unitLost: a committed part holds the unit of req with other rows than req's. An error: not known.
 //

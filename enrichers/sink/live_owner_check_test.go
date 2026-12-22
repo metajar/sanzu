@@ -13,7 +13,7 @@ import (
 
 // The owner check (owner_check.go) on a real server with Sanzu's schema, as the sink's own user:
 //
-//	SINK_CH_URL=http://127.0.0.1:8123 SINK_CH_USER=sanzu_ingest SINK_CH_ADMIN=default go test -count=1 -v -run '^TestLiveOwnerCheck' .
+//	SINK_CH_URL=http://127.0.0.1:8123 SINK_CH_USER=sanzu_ingest SINK_CH_ADMIN=default SINK_CH_ALTER=1 go test -count=1 -v -run '^TestLiveOwnerCheck' .
 //
 // TestLiveOwnerCheckHandover makes the pushes of its own rows to flows_5m_local fail for a moment (a CHECK constraint), and both leave
 // rows in sanzu.flows: for throwaway stacks only.
@@ -141,6 +141,9 @@ func (w *liveWriter) Insert(ctx context.Context, r InsertRequest) error {
 // The gate's case: B's 500 rows create raw's part and a push of theirs fails with Code 395; A's 2823 rows under the same
 // token were not stored. A's next attempt must not go out. Without the check it does, and the rollups count 2323 twice.
 func TestLiveOwnerCheckHandover(t *testing.T) {
+	if os.Getenv("SINK_CH_ALTER") != "1" {
+		t.Skip("needs SINK_CH_ALTER=1: it alters sanzu.flows_5m_local")
+	}
 	b, adm, topo, _ := liveOwner(t)
 	ctx := context.Background()
 	admin := func(sql string) {
