@@ -68,6 +68,7 @@ const (
 	sendGaveUp
 	sendDataErr
 	sendStale
+	sendLost // not sent again: another writer's rows hold the unit (owner_check.go)
 )
 
 // withRetry runs f until it succeeds, with backoff, forever (only shutdown ends it).
@@ -527,12 +528,14 @@ func (s *Sink) tokenFor(ci claimInfo, rem []*item, gen uint32, n int) string {
 // IdenticalRetryTimeout (ClickHouse must still hold the dedup block for the
 // identical retry to heal a rollup) and returns the data error for bad rows.
 // qids (may be nil) collects the query id of every attempt. age: how old the INSERT's deduplication record is at the
-// first attempt (0: it has none yet); every retry needs it to last until the retries end (spanShort).
+// first attempt (0: it has none yet); every retry needs it to last until the retries end (spanShort). Before every
+// retry of a unit claim it asks whether the unit is another writer's by now (sendLost, owner_check.go).
 func (s *Sink) sendIdentical(ctx context.Context, ci claimInfo, req InsertRequest, lookedUpAt time.Time, qids *[]string, age time.Duration) (sendOutcome, error) {
 	start := s.cfg.Now()
 	b := s.cfg.BackoffInitial
 	rows := rowSetOf(req.Rows)
 	first := true
+	var failed error // of the last attempt that was sent
 	for {
 		rel, err := s.slot(ctx)
 		if err != nil {
@@ -542,37 +545,59 @@ func (s *Sink) sendIdentical(ctx context.Context, ci claimInfo, req InsertReques
 			rel()
 			return sendStale, nil // the lookup is too old for a new INSERT (waited for a slot)
 		}
-		first = false
-		t0 := s.cfg.Now()
-		req.QueryID = s.newQueryID(rows)
-		if qids != nil {
-			*qids = append(*qids, req.QueryID)
-		}
-		err = s.be.Insert(ctx, req)
-		rel()
-		s.cfg.Metrics.Inserts(1)
-		s.cfg.Metrics.InsertSeconds(s.cfg.Now().Sub(t0).Seconds())
-		s.cfg.Metrics.InsertRows(len(req.Rows))
-		if err == nil {
-			s.noteOwn(ci, req, start)
-			if req.Unit > 0 {
-				s.unitOK(ci, req.Gen, int(req.Unit)-1) // R5: here, so that no send path, a heal's either, can forget it
+		asked := true
+		if !first && req.Unit > 0 && !s.cfg.Variant.NoOwnerCheck {
+			// with the slot in hand, so that nothing but this answer lies between the question and the INSERT
+			lost, err := s.unitLost(ctx, ci, req)
+			if lost {
+				rel()
+				s.noteLost(ci, req, start)
+				s.cfg.Log.Info("an INSERT is not sent again: raw holds its unit with another writer's rows", "partition", ci.partition, "day", ci.day,
+					"shard", ci.shard, "token", req.Token, "rows", len(req.Rows), "last_error", failed)
+				return sendLost, nil
 			}
-			return sendOK, nil // an OK is no progress either (it may have been deduplicated): see withRetry
+			if err != nil {
+				rel()
+				if ctx.Err() != nil {
+					return 0, ctx.Err()
+				}
+				s.noteErr(ci.partition, "unit_rows", err)
+				asked = false // not known: ask again after the pause (unitLost says why)
+			}
 		}
-		if ctx.Err() != nil {
-			return 0, ctx.Err()
-		}
-		if Classify(err) == ClassData {
+		first = false
+		if asked {
+			t0 := s.cfg.Now()
+			req.QueryID = s.newQueryID(rows)
+			if qids != nil {
+				*qids = append(*qids, req.QueryID)
+			}
+			err = s.be.Insert(ctx, req)
+			rel()
+			s.cfg.Metrics.Inserts(1)
+			s.cfg.Metrics.InsertSeconds(s.cfg.Now().Sub(t0).Seconds())
+			s.cfg.Metrics.InsertRows(len(req.Rows))
+			if err == nil {
+				s.noteOwn(ci, req, start)
+				if req.Unit > 0 {
+					s.unitOK(ci, req.Gen, int(req.Unit)-1) // R5: here, so that no send path, a heal's either, can forget it
+				}
+				return sendOK, nil // an OK is no progress either (it may have been deduplicated): see withRetry
+			}
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
 			s.noteErr(ci.partition, "insert", err)
-			return sendDataErr, err
-		}
-		s.noteErr(ci.partition, "insert", err)
-		if s.cfg.Variant.NoIdenticalRetry {
-			return sendGaveUp, err
+			if Classify(err) == ClassData {
+				return sendDataErr, err
+			}
+			if s.cfg.Variant.NoIdenticalRetry {
+				return sendGaveUp, err
+			}
+			failed = err
 		}
 		if s.cfg.Now().Sub(start) >= s.cfg.IdenticalRetryTimeout {
-			return sendGaveUp, err
+			return sendGaveUp, failed
 		}
 		if err := s.sleep(ctx, b); err != nil {
 			return 0, err
@@ -587,7 +612,7 @@ func (s *Sink) sendIdentical(ctx context.Context, ci claimInfo, req InsertReques
 			}
 			s.cfg.Log.Warn("sink: an identical retry is not sent: a deduplication window may no longer hold the first attempt's record; the claim's rows are looked up instead (its rollups are counted unverified if they are found stored)",
 				"partition", ci.partition, "day", ci.day, "shard", ci.shard, "token", req.Token, "why", why)
-			return sendGaveUp, err
+			return sendGaveUp, failed
 		}
 	}
 }
@@ -646,12 +671,13 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		wantKeeper  bool                   // read Keeper's committed parts before each lookup
 		needKeeper  bool                   // send only on Keeper's word (an identical retry was given up)
 
-		// the last INSERT that returned OK, until its effect was judged (ok.n 0: none)
+		// the last INSERT that returned OK, or was given up as sendLost, until its effect was judged (ok.n 0: none)
 		ok struct {
 			n   int // rows sent
 			gen uint32
 		}
-		noProg  int      // OKs in a row that stored none of the claim's rows
+		noProg  int      // of those in a row, the ones that stored none of the claim's rows
+		anyOK   bool     // one of tried returned OK: the server logs have it
 		tried   []string // the query id of every INSERT attempt since the claim's last progress, failed ones too
 		askQIDs []string // tried, while the server logs have not said what they did
 
@@ -891,7 +917,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				unverified, gaveUp = false, nil
 			}
 			rem = without(rem, hits)
-			noProg, tried, askQIDs = 0, nil, nil
+			noProg, tried, askQIDs, anyOK = 0, nil, nil, false
 			holdSince, missSince, holdB = time.Time{}, time.Time{}, s.cfg.BackoffInitial
 			s.clearBlocked(ci.partition) // progress: rows of the claim resolved
 			if len(rem) == 0 {
@@ -922,7 +948,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			continue
 		}
 		if ok.n > 0 && ok.gen != gen { // the operator raised the generation: what was used before says nothing now
-			ok.n, noProg, tried, askQIDs = 0, 0, nil, nil
+			ok.n, noProg, tried, askQIDs, anyOK = 0, 0, nil, nil, false
 		}
 		if unit := s.unitClaim(ci, rem); unit {
 			if err := s.ensureUnits(ctx, ci, &lk); err != nil {
@@ -983,10 +1009,10 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			if err != nil {
 				return nil, err
 			}
-			switch verdict {
-			case createdNo:
-				tried, askQIDs = nil, nil
-			case createdYes:
+			switch {
+			case verdict == createdNo, verdict == createdUnknown && !anyOK: // attempts that all failed may be in no log, ever
+				tried, askQIDs, anyOK = nil, nil, false
+			case verdict == createdYes:
 				if err := hold(ReasonIdentity, "the claim's INSERT created a part and its rows do not show: check that the rows carry their own kafka_partition, kafka_offset and time_received", lk); err != nil {
 					return nil, err
 				}
@@ -1033,13 +1059,20 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		}
 		switch out {
 		case sendOK:
-			ok.n, ok.gen = len(rem), gen
+			ok.n, ok.gen, anyOK = len(rem), gen, true
 			needKeeper = false
 			holdSince, holdB = time.Time{}, s.cfg.BackoffInitial
 			for _, it := range rem {
 				sent[sentRow{it.row.Offset, req.Gen, req.Unit}] = true
 			}
 		case sendStale:
+		case sendLost:
+			// The next lookup shows the unit, on the evidence that unitLost had. The rows of it that are in the claim are
+			// found stored and not ours, so healStored looks at their rollups; the rest goes under the next unit. Nothing is
+			// unverified: raw's record of that unit stops whatever of this INSERT may still be on its way. Judged like an OK
+			// that raw deduplicated: the index is lost, and twice without progress the logs are asked (rows whose JSON
+			// names other offsets look like another writer's).
+			ok.n, ok.gen = len(rem), gen
 		case sendGaveUp:
 			unverified = !s.cfg.Variant.NoIdenticalRetry // the broken variant does not even notice
 			if unverified && !slices.ContainsFunc(gaveUp, func(r InsertRequest) bool { return r.Token == req.Token }) {

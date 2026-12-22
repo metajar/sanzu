@@ -36,6 +36,7 @@ type truth struct {
 	rules            map[string]int                 // reused indexes the INSERT log did not show, by the rule that excuses it
 	example          map[string]string              // one token per rule
 	shown            []string                       // an index reused although the INSERT log showed it: an R4 (or R3) violation
+	resentLost       []string                       // an INSERT sent again although raw showed its unit with another writer's rows: a violation (checkOwner)
 	unnamed          []string                       // an index reused, not shown by the log, and no rule excuses it: a violation
 	diskRaws         map[identity]time.Time         // raw rows lost with their only copy (power loss), and when
 	confirmed        map[identity]map[int]time.Time // per process: the last time a detail query showed it a committed part of the row

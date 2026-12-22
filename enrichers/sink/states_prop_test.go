@@ -590,6 +590,14 @@ func (p *proc) FetchesPending(ctx context.Context, day, shard int) (bool, error)
 	return call(p, ctx, func() (bool, error) { return p.fakeCH.FetchesPending(ctx, day, shard) })
 }
 
+func (p *proc) UnitRows(ctx context.Context, q UnitQuery) (hs []UnitHolder, answered []string, err error) {
+	hs, err = call(p, ctx, func() (h []UnitHolder, e error) {
+		h, answered, e = p.fakeCH.unitRowsBy(p.w.id, ctx, q)
+		return h, e
+	})
+	return hs, answered, err
+}
+
 func (p *proc) DedupEdges(ctx context.Context, shard int) ([]DedupEdge, error) {
 	return call(p, ctx, func() ([]DedupEdge, error) { return p.fakeCH.DedupEdges(ctx, shard) })
 }
