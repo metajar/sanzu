@@ -527,6 +527,29 @@ f.dedup_blocks = lambda: {"clickhouse-01": 5, "clickhouse-03": 18, "clickhouse-0
 got = f.deduplicated_since({"clickhouse-01": 5, "clickhouse-03": 0, "clickhouse-04": 9})
 check(got == 20, "deduplicated_since: %r" % got)
 
+# 14. counted rollups: parts of an earlier fault, and an excess that is exactly what the sink counted (figures of gate row
+# S4 on 047decb); anything beside them still fails
+old = {"generation_at_start": 1797941705, "heal_tokens": [("old_generation", "flows-raw:13:d20261222:g1797941463:u%d:s1of2" % u) for u in (6, 7)]}
+check(f.counted_before_the_fault(old, 2), "two parts of the fault before are excused")
+for change, count, why in (({}, 3, "a count without a line"), ({"generation_at_start": 1797941463}, 2, "this fault's own generation"),
+                           ({"generation_at_start": None}, 2, "no known generation"), ({"heal_tokens": []}, 0, "no line"),
+                           ({"heal_tokens": [("old_generation", ""), old["heal_tokens"][0]]}, 2, "a line without a token"),
+                           ({"heal_tokens": [("no_log", old["heal_tokens"][0][1]), old["heal_tokens"][1]]}, 2, "another reason")):
+    check(not f.counted_before_the_fault({**old, **change}, count), "not excused: " + why)
+raced = "flows-raw:12:d20261222:g1797952374:u5:s1of2"
+split = {"split": 2, "not_decidable": 0, "split_flows": {"flows_1h_local": 2323, "flows_distinct_1h_local": 2323}, "split_tokens": [
+    {"token": raced, "rollups": {"flows_1h_local": {"flows_against_raw": 2323}}},
+    {"token": "flows-raw:13:d20261222:g1797952374:u9:s1of2", "rollups": {"flows_1h_local": {"flows_against_raw": 0}}}]}
+over = {"overlaps": split, "heal_tokens": [("not_in_claim", "x"), ("other_insert", raced)]}
+check(f.over_as_counted(over, "flows_1h", 2323) and f.over_as_counted(over, "flows_distinct_1h", None), "a counted excess is accepted")
+check(not f.over_as_counted(over, "flows_1h", 2324), "one flow more than counted fails")
+check(not f.over_as_counted(over, "flows_1m", 2323), "a table without a split INSERT fails")
+check(not f.over_as_counted({**over, "heal_tokens": [("not_in_claim", raced)]}, "flows_1h", 2323), "an uncounted token fails")
+for change in ({"split": 3}, {"not_decidable": 1}):
+    check(not f.over_as_counted({**over, "overlaps": {**split, **change}}, "flows_1h", 2323), "incomplete evidence fails: %r" % change)
+check(not f.over_as_counted({"overlaps": {"error": "x"}, "heal_tokens": over["heal_tokens"]}, "flows_1h", 2323), "no evidence fails")
+check([k for k, v in f.ALLOW.items() if "rollup_over:counted" in v] == ["mv-fail-handover"], "one fault may leave a counted excess")
+
 for m in fails:
     print("insert_faults_selftest: FAIL: %s" % m, file=sys.stderr)
 print("insert_faults_selftest: %s" % ("FAIL" if fails else "OK"))

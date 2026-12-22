@@ -2217,6 +2217,20 @@ def sync_stop_fetches(on):
         system_on("clickhouse-02", "SYSTEM %s FETCHES sanzu.%s" % ("STOP" if on else "START", t))
 
 
+REPLICA_DOWN_FREEZES = 12
+
+
+def uncommitted_only_on_01():
+    """(number of (part, partition) pairs in raw on clickhouse-01 that clickhouse-02 lacks and that hold rows at or above
+    the committed offset, the committed offsets). For a frozen Connect: neither figure moves."""
+    committed = wait("cannot read committed offsets", committed_offsets, 60)
+    on02 = {r[0] for r in rows("SELECT name FROM remote('clickhouse-02', system.parts) WHERE database = 'sanzu' "
+                               "AND table = 'flows_local'")}
+    return sum(part not in on02 and int(top) >= committed.get(int(p), 0) for part, p, top in rows(
+        "SELECT _part, kafka_partition, max(kafka_offset) FROM remote('clickhouse-01', sanzu.flows_local) "
+        "WHERE kafka_partition != 65535 GROUP BY _part, kafka_partition")), committed
+
+
 def fault_replica_down(ds, info, meter, timeout):
     """A claim's winner part exists only on clickhouse-01 (fetches stopped on clickhouse-02), then
     clickhouse-01 goes down and Connect restarts: it cannot see the rows, and Keeper drops its
@@ -2237,21 +2251,25 @@ def fault_replica_down(ds, info, meter, timeout):
         start_backlog(ds)
         info["stored_at_fault"] = wait_part_stored(ds)
         # A partition holds only for rows that are stored but not committed in Kafka (the restarted Connect
-        # replays them): freeze Connect mid-stream, then kill it (as connect-kill does).
-        freeze_kill_connect()
+        # replays them): freeze Connect mid-stream, then kill it (as connect-kill does). A freeze between two waves of
+        # INSERTs finds every stored row committed (gate row S3 on 047decb: three attempts of three): let Connect run
+        # on for a moment and freeze it again, while enough of the run is unstored.
+        connect, freezes = container("connect"), 0
+        while True:
+            run(["docker", "pause", connect])
+            freezes += 1
+            time.sleep(3)  # as in freeze_kill_connect: what Connect had sent before the freeze lands
+            pending, committed = uncommitted_only_on_01()
+            stored = ds.stored()
+            if pending or freezes >= REPLICA_DOWN_FREEZES or stored > ds.n * 0.7:
+                break
+            run(["docker", "unpause", connect])
+            time.sleep(0.3 + 0.17 * (freezes % 5))  # not in step with the waves
+        run(["docker", "kill", "--signal", "KILL", connect])
         # precondition: rows stored on clickhouse-01 alone (fetches on clickhouse-02 stopped) above the committed
         # offset of their partition; else nothing can hold, and the fault says so instead of waiting
-        committed = wait("cannot read committed offsets", committed_offsets, 60)
-        on02 = {r[0] for r in rows("SELECT name FROM remote('clickhouse-02', system.parts) WHERE database = 'sanzu' "
-                                   "AND table = 'flows_local'")}
-        pending = 0
-        for part, p, top in rows("SELECT _part, kafka_partition, max(kafka_offset) FROM remote('clickhouse-01', "
-                                 "sanzu.flows_local) WHERE kafka_partition != 65535 GROUP BY _part, kafka_partition"):
-            if part not in on02 and int(top) >= committed.get(int(p), 0):
-                pending += 1  # (part, partition) pairs
-        stored = ds.stored()
         info["window"] = {"uncommitted_parts_only_on_clickhouse_01": pending, "stored_at_kill": stored,
-                          "committed_at_kill": committed}
+                          "committed_at_kill": committed, "freezes": freezes}
         if not pending:
             # restart Connect (both replicas, clickhouse-01 up) so that this attempt's records drain and are judged
             set_connect(both)
@@ -3670,7 +3688,8 @@ WINDOW_FAULTS = ("keeper-stall-nodedup", "replay-late")  # lower the dedup windo
 ALLOW = {
     "ch-kill": {"rollups_unverified"},  # a crash between the raw and the MV commit (#104661)
     "mv-fail-data": {"rollups_unverified", "rollup_short:all"},
-    "mv-fail-handover": {"rollups_unverified", "rollup_short:all"},  # short only when counted, as below
+    # short only when counted, as below; over only by what the sink counted as other_insert (over_as_counted)
+    "mv-fail-handover": {"rollups_unverified", "rollup_short:all", "rollup_over:counted"},
     # the commit that Keeper missed can be a rollup's, with raw committed: after 12 minutes the sink may count instead
     # of heal (docs/delivery.md). Short only when counted
     "keeper-outage": {"rollups_unverified", "rollup_short:all"},
@@ -3860,6 +3879,28 @@ def new_duplicates(before):
     return max(0, duplicate_positions() - before)
 
 
+def counted_before_the_fault(note, count):
+    """True if every counted rollup (`count` of them) is reason=old_generation for a part of a generation older than the
+    one this fault started with: an earlier fault wrote it, and the sink counts such a part for 10 minutes after the
+    raise if its pushes failed (docs/delivery.md). Gate row S4 on 047decb: midnight met two parts of mv-fail-data."""
+    start, seen = note.get("generation_at_start"), note.get("heal_tokens") or []
+    gens = [re.search(r":g(\d+):", token) for _, token in seen]
+    return bool(start and seen and len(seen) == count and all(k == "old_generation" for k, _ in seen)
+                and all(g and int(g.group(1)) < start for g in gens))
+
+
+def over_as_counted(note, table, over):
+    """True if a rollup's or sketch's excess over raw (`over` flows in all hours; None: a sketch, whose excess is not in
+    flows) is exactly two writers' INSERTs with one token and different rows, a documented limit (docs/delivery.md, case
+    2 of the rollups), and the sink counted each such token as other_insert. The logs must name every token."""
+    o = note.get("overlaps") or {}
+    split, listed = o.get("split_flows", {}).get(table + "_local", 0), o.get("split_tokens", [])
+    if split <= 0 or o.get("not_decidable") or o.get("split") != len(listed) or over not in (None, split):
+        return False
+    wrong = {e["token"] for e in listed if any(r.get("flows_against_raw") or r.get("other_rows") for r in e["rollups"].values())}
+    return bool(wrong) and wrong <= {t for k, t in note.get("heal_tokens") or [] if k == "other_insert"}
+
+
 def judge_exactly_once(fault, ds, part, note, info):
     """Assertions that hold in exactly-once mode only. Returns problems."""
     bad = []
@@ -3903,13 +3944,23 @@ def judge_exactly_once(fault, ds, part, note, info):
             note["rollups_unverified_no_log_only"] = {"count": sk["rollups_unverified"], "reasons": reasons,
                                                       "details": note.get("heal_details")}
             NOTED.append((fault, note.get("attempt"), "no_log only", sk["rollups_unverified"], note.get("heal_details")))
+        elif not note.get("rollup_findings") and not short and not STRICT_EO and counted_before_the_fault(note, sk["rollups_unverified"]):
+            note["rollups_unverified_of_earlier_faults"] = sk["rollups_unverified"]
+            NOTED.append((fault, note.get("attempt"), "parts of an earlier fault", sk["rollups_unverified"], note.get("heal_details")))
         else:
             bad.append("%s: sanzu_sink_rollups_unverified_total = %d" % (fault, sk["rollups_unverified"]))
     # rollups against raw as heal_rollups found them, before its rebuild (all hours, live traffic included):
-    # more than raw is never right; short only where the fault may leave a counted shortfall and the sink counted
+    # more than raw only where a fault may leave it and the sink counted exactly that (over_as_counted); short only
+    # where the fault may leave a counted shortfall and the sink counted
+    over_ok = "rollup_over:counted" in allow
+    net = {}
+    for f in note.get("rollup_findings", ()):
+        net[f["table"]] = net.get(f["table"], 0) + f["rollup_flows"] - f["raw_flows"]
     for f in note.get("rollup_findings", ()):
         d = f["raw_flows"] - f["rollup_flows"]
-        if d < 0:
+        if d < 0 and over_ok and over_as_counted(note, f["table"], net[f["table"]]):
+            note.setdefault("rollup_over_counted", []).append({"table": f["table"], "hour": f["hour"], "over": -d})
+        elif d < 0:
             bad.append("%s: %s hour %d holds %d flows more than raw (before the heal's rebuild)"
                        % (fault, f["table"], f["hour"], -d))
         elif "dups" in allow and d <= note["new_duplicates_whole_table"]:
@@ -3931,7 +3982,9 @@ def judge_exactly_once(fault, ds, part, note, info):
         bad.append("%s: the sketches could not be compared with raw: %s" % (fault, e))
     note["sketch_findings"] = sketches
     for t, h, col, r, k in sketches:
-        if k > r:
+        if k > r and over_ok and over_as_counted(note, t, None):
+            note.setdefault("sketch_over_counted", []).append({"table": t, "hour": h, "column": col, "over": k - r})
+        elif k > r:
             bad.append("%s: %s hour %d estimates %d distinct %s, raw %d: rows not in raw reached the sketch"
                        % (fault, t, h, k, col, r))
         elif STRICT_EO or "rollups_unverified" not in allow or not sk.get("rollups_unverified"):
@@ -4061,7 +4114,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         return None, None
     ds = Dataset(nonce, fid, n, midnight=fault in ("midnight", "midnight-alt"), alternate=fault == "midnight-alt",
                  bad=(5000,) if fault in BAD_FAULTS else (), hour=hour, dated=fault == "delete-and-replay")
-    info = {"fault": fault}
+    info = {"fault": fault, "generation_at_start": RAISES[-1]["gen"] if RAISES else None}
     if MODE == "exactly-once":
         info["duplicates_before"] = duplicate_positions()
     info["load_before"], keeper_before = host_load(), keeper_reading()
@@ -4226,6 +4279,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         note["overlaps"] = info["overlaps"]
     note["heal_reasons"] = info.get("heal_reasons")
     note["heal_details"] = HEAL_DETAILS.get(log_since)
+    note["heal_tokens"] = HEAL_TOKENS.get(log_since, [])
+    note["generation_at_start"] = info["generation_at_start"]
     note["attempt"] = attempt
     note["connect_peak_rss_mib"] = info.get("connect_peak_mib")
     note["claim_waiting_warnings"] = info.get("claim_waiting", {}).get("count")
@@ -4304,6 +4359,7 @@ def restore_window_symmetric():
         set_window(ORIGINAL_WINDOW)
 
 
+HEAL_TOKENS = {}  # log_since -> [(reason, token)] of the same lines
 HEAL_DETAILS = {}  # log_since -> {"reason: detail": count}: the branch each counted heal names
 NOTED = []  # every counted rollups_unverified the judge noted instead of failing, for the run summary
 
@@ -4337,6 +4393,7 @@ def heal_reasons(since):
         for u in unverified_lines(p.stdout + p.stderr):
             k = u["reason"]
             out[k] = out.get(k, 0) + 1
+            HEAL_TOKENS.setdefault(since, []).append((k, u["token"]))
             key = "%s: %s" % (k, heal_branches(k, u["detail"]) if u["detail"] else "?")
             HEAL_DETAILS.setdefault(since, {})
             HEAL_DETAILS[since][key] = HEAL_DETAILS[since].get(key, 0) + 1
