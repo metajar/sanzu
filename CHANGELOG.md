@@ -85,6 +85,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
     from 0.1.1 needs no manual materialize. On a cluster that ran the pre-release exactly-once sink, alert routing or silences on the `reason` label of `SanzuSinkPartitionBlocked` must be changed: the label is gone from the alert.
 
   - **A cluster that ran the pre-release exactly-once sink:** right after its upgrade `sanzu_sink_rollups_unchecked_total` can rise once for INSERTs of the old version that are less than 10 minutes old: their query ids do not say which rows they carried, so the sink re-sends them where needed but cannot prove that the rollups are right; compare the hours that the WARN names.
+- Fixed, exactly-once mode (unreleased): a failed INSERT was sent again although another writer's rows held its unit by then. Raw dropped it, a rollup
+  could take it, and its rows were counted twice there (2,323 in one fault run; raw was exact). The sink now asks raw before every retry and, if the unit
+  is another writer's, looks up again instead. Two INSERTs in flight at the same moment can still do it, counted as `other_insert` ([docs/delivery.md](docs/delivery.md)).
 - Fixed: valid records with a protobuf tag padded to 10 bytes (a non-minimal encoding the spec allows) went to `flows-dlq` with
   `hyperpb: ... variable length integer overflow`. `sanzu_protobuf_check` now re-encodes, with the official runtime, every valid
   record that has a non-minimal tag or length anywhere Connect's decoder reads, whatever `drop_large_unknown_fields` says
