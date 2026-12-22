@@ -3966,7 +3966,7 @@ def judge_exactly_once(fault, ds, part, note, info):
         need.append((sk.get("already_stored", 0) >= ds.n and info["window"]["rows_identical_to_before_reset"],
                      "group-reset: already_stored %s < %d records or rows changed" % (sk.get("already_stored"), ds.n)))
     if fault == "lost-reply":
-        need.append((note["deduplicated_parts"]["clickhouse-01"] > 0, "lost-reply: no deduplicated resend"))
+        need.append((any(note["deduplicated_parts"].values()), "lost-reply: no deduplicated resend"))  # on any shard
     if fault == "keeper-unknown":
         # the part really committed: the sink's retry of the unknown-status block found it stored (already_stored)
         # or ClickHouse deduplicated the resend
