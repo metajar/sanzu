@@ -1708,6 +1708,12 @@ def slow_inserts():
 
 
 def proxies_down():
+    if SLOWINS and SLOWINS.running:
+        try:  # what it held and what it could not pass on: the only record once the container is gone
+            with open(os.path.join(LOG_DIR, "%s.insert-delay-proxy.log" % LOG_LABEL), "w") as f:
+                f.write(SLOWINS.log())
+        except Exception as e:
+            log("the proxy's log could not be saved: %s" % e)
     for p in (TOXI, SLOWINS):
         if p:
             p.down()
