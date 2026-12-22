@@ -405,6 +405,23 @@ for exporters, want in ((0, 0), (2, 1)):
     got = f.reconcile_check("x", reconciled(0, 0, 0, 0), part)[2]
     check(len(got) == want and all("exporters differ, sums agree (2" in g for g in got), "exporters %d: %r" % (exporters, got))
 
+# several shards: a rollup's extra is against its own raw, raw's against the sum over the shards (here 7 duplicates on
+# the other shard). The tables agree, so no problem; after ch-kill, raw holding extra rows is not a short rollup
+two = [dict(part[0], extra_flows=7, extra_bytes=7, extra_packets=7), dict(part[1])]
+f.SHARDS, f.reconcile = 2, lambda: reconciled(5, 5, 0, 0)
+got = f.reconcile_check("x", reconciled(0, 0, 0, 0), two)[2]
+check(got == [], "several shards, tables agree: %r" % got)
+dup = [two[0], dict(part[1], extra_flows=-1, extra_bytes=-1, extra_packets=-1, over_produced=[0, 0, 0], equals_raw=False)]
+f.reconcile = lambda: reconciled(5, 4, 1, 1)
+got = f.reconcile_check("ch-kill", reconciled(0, 0, 0, 0), [dict(dup[0], rows=5), dict(dup[1], rows=4)])
+check(not any("SHORT" in g or "records raw" in g for g in got[2]) and got[1].get("divergence"), "several shards, raw extra: %r" % (got[1:],))
+# keeper-stall-nodedup on several shards: the same state passes; a rollup short of what was produced does not
+for over, want in (([0, 0, 0], True), ([-1, -1, -1], False)):
+    got = f.reconcile_check("keeper-stall-nodedup", reconciled(0, 0, 0, 0),
+                            [dict(dup[0], rows=5), dict(dup[1], rows=4, over_produced=over)])[2]
+    check((not any("flows_1m on r" in g for g in got)) is want, "nodedup, rollup minus produced %s: %r" % (over, got))
+f.SHARDS = 1
+
 # 5. the longest wait per partition, and its reason
 text = ('sanzu_sink_partition_blocked_seconds{label="",partition="7",reason="unit_missing"} 41\n'
         'sanzu_sink_partition_blocked_seconds{partition="7",reason="visibility"} 0\n'
@@ -445,6 +462,13 @@ f.rows = lambda sql: asked.append(sql) or [["2"]]
 check(f.finished_after([], 5) == 0 and not asked, "finished_after: nothing running, nothing asked")
 check(f.finished_after(["q1", "q2"], 1.5) == 2 and "'q1','q2'" in asked[0] and "fromUnixTimestamp64Micro(1500000)" in asked[0]
       and "!= 'QueryStart'" in asked[0], "finished_after: %r" % asked)
+
+# 10. ch-kill: the replica that runs an INSERT now, and when the killed one died
+f.rows = lambda sql: [["q9"]] if "'clickhouse-02'" in sql else []
+check(f.wait_insert_running(0, ("clickhouse-01", "clickhouse-02")) == ("clickhouse-02", ["q9"]), "the replica that inserts")
+check(f.wait_insert_running(0) == ("clickhouse-01", []), "no INSERT running")
+f.run = lambda cmd, *a, **k: b"1970-01-01T00:00:01.500000123Z\n"
+check(f.died_at("c") == 1.5, "died_at: %r" % f.died_at("c"))
 
 for m in fails:
     print("insert_faults_selftest: FAIL: %s" % m, file=sys.stderr)
