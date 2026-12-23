@@ -36,6 +36,7 @@ type truth struct {
 	rules            map[string]int                 // reused indexes the INSERT log did not show, by the rule that excuses it
 	example          map[string]string              // one token per rule
 	shown            []string                       // an index reused although the INSERT log showed it: an R4 (or R3) violation
+	resentLost       []string                       // an INSERT sent again although raw showed its unit with another writer's rows: a violation (checkOwner)
 	unnamed          []string                       // an index reused, not shown by the log, and no rule excuses it: a violation
 	diskRaws         map[identity]time.Time         // raw rows lost with their only copy (power loss), and when
 	confirmed        map[identity]map[int]time.Time // per process: the last time a detail query showed it a committed part of the row
@@ -357,7 +358,7 @@ func (c *countLog) Handle(ctx context.Context, r slog.Record) error {
 		c.t.cmu.Unlock()
 	}
 	if c.f != nil && r.Level >= slog.LevelWarn {
-		var token string
+		var token, part string
 		var day, shard int
 		verify := false
 		r.Attrs(func(a slog.Attr) bool {
@@ -366,6 +367,8 @@ func (c *countLog) Handle(ctx context.Context, r slog.Record) error {
 				verify = true
 			case "token":
 				token = a.Value.String()
+			case "part":
+				part = a.Value.String()
 			case "day":
 				day = int(a.Value.Int64())
 			case "shard":
@@ -374,6 +377,9 @@ func (c *countLog) Handle(ctx context.Context, r slog.Record) error {
 			return true
 		})
 		if strings.HasPrefix(r.Message, "the server logs do not say whether") {
+			if token == "" { // no log has the part's creation: the line names the part itself
+				token = c.f.tokenOfPart(shard, day, part)
+			}
 			c.f.uncheckedLine(bkey{shard, day, token})
 		}
 		if verify { // every RollupsUnverified(1) has exactly one such line, with the token of the INSERT it belongs to
@@ -614,6 +620,18 @@ func (f *fakeCH) wasCounted(id identity, p *fpart, own bkey, _ map[int]int) bool
 		}
 	}
 	return false
+}
+
+// tokenOfPart: the token of the raw part that a line of the sink names ("": no such part).
+func (f *fakeCH) tokenOfPart(shard, day int, name string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.parts {
+		if name != "" && p.shard == shard && p.day == day && f.partName(p) == name {
+			return p.token
+		}
+	}
+	return ""
 }
 
 // uncheckedLine: the sink's WARN that the server logs do not say whether the rollups of the token k are right. One

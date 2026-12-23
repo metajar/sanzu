@@ -58,6 +58,7 @@ func testCustomerEnricher(t *testing.T, ins []rawIn) {
 	probe := rawIn{raw: goldenRaw(t)[2000].raw, part: 0, off: int64(1), key: "probe"} // src 10.1.2.3
 	var ref, got []out
 	var refM, gotM map[string]seriesRec
+	start := time.Now()
 	for _, mode := range modes {
 		var outs []out
 		send, stop, m := newPipelineAt(t, "1", mode, root, func(o out) { outs = append(outs, o) })
@@ -117,7 +118,9 @@ func testCustomerEnricher(t *testing.T, ins []rawIn) {
 	if filled < 100 {
 		t.Errorf("only %d rows got a customer: the enricher did not run", filled)
 	}
-	if d := diffMetrics(refM, gotM, 5); len(d) > 0 {
+	// Each run loads the source itself, one run after the other: the load times the age gauges imply differ by up to
+	// the time both runs took (more than 5 s on a loaded host).
+	if d := diffMetrics(refM, gotM, 5+time.Since(start).Seconds()); len(d) > 0 {
 		t.Errorf("enrich metrics differ:\n  %s", strings.Join(d, "\n  "))
 	}
 }

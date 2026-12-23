@@ -44,6 +44,9 @@ func (f *fakeCH) sendStarts(proc int, req InsertRequest) {
 	rec := &sendRec{proc: proc, start: f.clock.Now(), heal: heal, qid: req.QueryID}
 	if l := f.sendLines[sendLineKey{proc, req.Token}]; l != nil {
 		rec.from, rec.retry = l.from, l.last != nil && l.last.failed
+		if rec.retry {
+			f.checkOwner(proc, req, l.last)
+		}
 		l.last = rec
 	}
 	f.truth.sends[k] = append(f.truth.sends[k], rec)

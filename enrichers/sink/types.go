@@ -68,6 +68,7 @@ type Variant struct {
 	NoHeal           bool // never heal (or count) the rollups of stored parts this process did not send
 	AgeIsEvidence    bool // a part older than ConfirmAge counts as committed (before 5f59b28)
 	OpenIsAbsent     bool // a row that one answer shows only in a part without commit evidence counts as not stored
+	NoOwnerCheck     bool // send an INSERT again without asking whether another writer's rows hold its unit by now
 	SilentHold       bool // a hold in hold() does not mark its partition blocked (the unseen-hold watch must catch it)
 }
 
@@ -335,6 +336,21 @@ type UnitPart struct {
 	Replica string
 }
 
+// UnitQuery asks which rows raw holds under one unit of a cell (UnitRows).
+type UnitQuery struct {
+	Partition int32
+	Day       int
+	Shard     int // 0-based; every shard is read, the caller keeps this one's replicas
+	Gen, Unit uint32
+	Offsets   []int64 // the rows of the INSERT that wants to use the unit
+}
+
+// UnitHolder: an Active part on a replica holds Rows different offsets under the unit, Asked of them in q.Offsets.
+type UnitHolder struct {
+	Part, Replica string
+	Rows, Asked   int
+}
+
 // PartState is a part's commit evidence on one replica (as for PartHit).
 type PartState struct {
 	Part     string
@@ -470,6 +486,9 @@ type Backend interface {
 	// replicas of the shard, and the replicas that answered. A part missing from the answer is gone
 	// from that replica (merged, or an uncommitted part dropped).
 	PartStates(ctx context.Context, day int, shard int, parts []string) ([]PartState, []string, error)
+	// UnitRows returns the parts that hold rows of one unit, on every replica that answers, and those replicas. Before
+	// an INSERT is sent again (owner_check.go): small, it reads the cell's entries in the lookup's projection, no raw rows.
+	UnitRows(ctx context.Context, q UnitQuery) (holders []UnitHolder, answered []string, err error)
 	// InsertCreated reads the server logs (system.part_log) for the INSERT attempts with these query
 	// ids: created is true if one of them created a raw part on the shard; known is false when the logs
 	// have no entry for any of them (not flushed yet, disabled, expired).

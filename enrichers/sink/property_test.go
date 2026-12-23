@@ -43,6 +43,7 @@ func TestPropertyExactlyOnce(t *testing.T) {
 	t.Logf("INSERTs whose rollup pushes a Keeper outage cut off (must be above 0): %d", SimOutageCutPushes.Load())
 	t.Logf("holds of more than 2 min that were marked blocked all the way: %d", SimMarkedLong.Load())
 	t.Logf("rollup pushes whose part_log row was lost: %d", SimPartLogLost.Load())
+	t.Logf("owner checks before a retry that showed another writer's rows: %d", SimUnitLost.Load())
 	t.Logf("INSERTs under a used unit whose rows are gone: %d", SimUnitReuse.Load())
 	t.Logf("INSERTs under a token whose record was gone while a committed part holds it (a re-send the count window did not cover): %d", SimRecordGoneResend.Load())
 	t.Logf("record was gone or not: INSERTs for a part met young 30 minutes or more before: %d, of them with the raw record gone: %d", SimLongHeld.Load(), SimLongHeldGone.Load())
@@ -87,6 +88,8 @@ func TestBrokenVariantsFail(t *testing.T) {
 		// a part older than ConfirmAge counts as committed although Keeper does not list it: a Keeper outage cuts an INSERT off
 		{"age is evidence again (Keeper outage)", Variant{AgeIsEvidence: true}, 0, 3 * time.Second, 3},
 		{"a row in an uncommitted part only counts as not stored", Variant{OpenIsAbsent: true}, 0, 3 * time.Second, 3},
+		// an INSERT is sent again although another writer's rows hold its unit by then
+		{"no owner check before a retry", Variant{NoOwnerCheck: true}, 0, 3 * time.Second, 13},
 	}
 	for _, bv := range variants {
 		bv := bv
@@ -184,13 +187,15 @@ func TestRunSeedsBudgetHangAndFailures(t *testing.T) {
 	}
 }
 
-// oneSeedVariant: SANZU_ONE_VARIANT=openabsent|ageevidence runs the SANZU_ONE_SEED seed with that broken variant (a control).
+// oneSeedVariant: SANZU_ONE_VARIANT=openabsent|ageevidence|noownercheck runs the SANZU_ONE_SEED seed with that broken variant (a control).
 func oneSeedVariant() Variant {
 	switch os.Getenv("SANZU_ONE_VARIANT") {
 	case "openabsent":
 		return Variant{OpenIsAbsent: true}
 	case "ageevidence":
 		return Variant{AgeIsEvidence: true}
+	case "noownercheck":
+		return Variant{NoOwnerCheck: true}
 	}
 	return Variant{}
 }

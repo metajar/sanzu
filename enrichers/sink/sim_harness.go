@@ -406,6 +406,10 @@ func (b *stopBackend) FinishedUnits(ctx context.Context, q FinishedQuery) ([]Fin
 	return b.h.fake.FinishedUnitsBy(b.id, ctx, q)
 }
 
+func (b *stopBackend) UnitRows(ctx context.Context, q UnitQuery) ([]UnitHolder, []string, error) {
+	return b.h.fake.unitRowsBy(b.id, ctx, q)
+}
+
 func (b *stopBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string, error) {
 	hits, answered, err := b.Backend.Detail(ctx, q)
 	b.h.fake.met(b.id, q.Day, q.Partition, hits, b.h.clock.Now())
@@ -608,7 +612,7 @@ var amplify = os.Getenv("SANZU_AMPLIFY") != ""
 var failOnShownReuse = os.Getenv("SANZU_FAIL_SHOWN") != "0"
 
 func (h *harness) check() []string {
-	v := slices.Clone(h.fake.truth.unnamed)
+	v := append(slices.Clone(h.fake.truth.unnamed), h.fake.truth.resentLost...)
 	if failOnShownReuse {
 		v = append(v, h.fake.truth.shown...)
 	}

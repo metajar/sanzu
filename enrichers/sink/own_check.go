@@ -27,6 +27,7 @@ type ownToken struct {
 	sent, ok time.Time // the first attempt, the OK
 	from, to int64     // time_received of its rows
 	asked    bool      // a read did not settle it
+	lost     bool      // no OK: given up because another writer's rows hold the unit (owner_check.go)
 }
 
 type ownChecks struct {
@@ -40,6 +41,16 @@ type ownChecks struct {
 
 // noteOwn: an INSERT of this process returned OK.
 func (s *Sink) noteOwn(ci claimInfo, req InsertRequest, sent time.Time) {
+	s.noteToken(ci, req, sent, false)
+}
+
+// noteLost: it was given up because another writer's rows hold its unit. A failed attempt of it may have reached a
+// rollup before that writer's push did.
+func (s *Sink) noteLost(ci claimInfo, req InsertRequest, sent time.Time) {
+	s.noteToken(ci, req, sent, true)
+}
+
+func (s *Sink) noteToken(ci claimInfo, req InsertRequest, sent time.Time, lost bool) {
 	if s.cfg.NoHeal || s.cfg.Mode != "claims" || ci.plain || req.Unit == 0 {
 		return
 	}
@@ -50,7 +61,7 @@ func (s *Sink) noteOwn(ci claimInfo, req InsertRequest, sent time.Time) {
 		o.pending = slices.Delete(o.pending, 0, 1+len(o.pending)-ownCheckMax)
 		o.dropped++
 	}
-	t := ownToken{ci: ci, token: req.Token, sent: sent, ok: s.cfg.Now()}
+	t := ownToken{ci: ci, token: req.Token, sent: sent, ok: s.cfg.Now(), lost: lost}
 	if times := rowTimes(req.Rows); len(times) > 0 {
 		t.from, t.to = slices.Min(times), slices.Max(times)
 	}
@@ -145,6 +156,9 @@ func (s *Sink) ownRead(ctx context.Context, ask []ownToken, margin time.Duration
 		l := logs.Tokens[t.token]
 		v := l.judge(logs, wide && s.allAnswered(t.ci, logs.Whole))
 		mine := slices.ContainsFunc(l.Inserts, func(q string) bool { return processOf(q) == s.qidPrefix })
+		// The attempts of a lost INSERT may never have come to a server, then no log has them. The wide read is a minute
+		// after the last one: they would be flushed.
+		mine = mine || t.lost && wide
 		switch {
 		case len(v.other) > 0:
 			s.countOther(t.ci, t.token, v)
