@@ -33,7 +33,7 @@ helm install sanzu deploy/helm/sanzu -n sanzu --create-namespace -f my-values.ya
 
 `my-values.yaml` must choose the enrichment data, or the chart refuses to render ("connect: no enrichment data"): see [Enrichment data](#enrichment-data). For a throwaway demo, `--set connect.sampleData=true` is enough.
 
-Use `--timeout 20m` on install and upgrade. Do not upgrade with `--reuse-values`: it leaves out the defaults of new values and the chart fails to render; pass your values file (or `--reset-then-reuse-values`). Schema migrations run in a Helm hook Job, which applies only new migration files.
+Use `--timeout 20m` on install and upgrade. Do not use `--wait` on the first install: Helm would wait for Connect before it runs the migrations Job that Connect needs. Do not upgrade with `--reuse-values`: it leaves out the defaults of new values and the chart fails to render; pass your values file (or `--reset-then-reuse-values`). Schema migrations run in a Helm hook Job, which applies only new migration files.
 
 ### Migrations and upgrades
 
@@ -456,13 +456,14 @@ A worked example: [`deploy/helm/examples/k3s-values.yaml`](examples/k3s-values.y
    ```sh
    kubectl create namespace sanzu
    kubectl label namespace sanzu pod-security.kubernetes.io/enforce=restricted
-   helm install sanzu deploy/helm/sanzu -n sanzu -f deploy/helm/examples/k3s-values.yaml --wait --timeout 20m
+   helm install sanzu deploy/helm/sanzu -n sanzu -f deploy/helm/examples/k3s-values.yaml --timeout 20m
+   kubectl -n sanzu rollout status deployment/sanzu-connect --timeout=10m
    ```
 
-   Keep `--wait --timeout 20m`: the migration hook Job may need most of that time (its own `migrations.activeDeadlineSeconds` is 1200), and a shorter Helm client timeout leaves the release `failed` while the Job is still running. Nothing is wrong in that case: run `helm upgrade` with the same flags and it finishes:
+   The command returns when the migration Job has created the tables; the second one waits until Connect is ready. **Do not add `--wait` to a first install:** Helm would wait for Connect before it starts the Job, and Connect is ready only once the tables exist, so the install fails after about 10 minutes. Keep `--timeout 20m`: the Job may need most of that time (its own `migrations.activeDeadlineSeconds` is 1200), and a shorter Helm client timeout leaves the release `failed` while the Job is still running. After a failed first install, wait until `kubectl -n sanzu get chi` shows `Completed`, then run `helm upgrade` with the same flags and it finishes:
 
    ```sh
-   helm upgrade sanzu deploy/helm/sanzu -n sanzu -f deploy/helm/examples/k3s-values.yaml --wait --timeout 20m
+   helm upgrade sanzu deploy/helm/sanzu -n sanzu -f deploy/helm/examples/k3s-values.yaml --timeout 20m
    ```
 
 4. Send flows. The goflow2 Service is type LoadBalancer with `externalTrafficPolicy: Local` (not a values knob, every type but ClusterIP gets it), so the exporter's source address survives to `sampler_address` (ClientIP session affinity keeps one exporter on one pod). The cost: **only nodes that run a goflow2 pod answer**; a node IP without a goflow2 pod is not a safe target (lost flows, or on ServiceLB possibly delivered with a wrong exporter address: see [Collector placement](#collector-placement)). Point exporters at the LoadBalancer VIP, not at a node IP (see [Collector placement](#collector-placement)). On k3s, ServiceLB exposes the Service on every node IP, so for a lab with generators aimed at node IPs run goflow2 as a DaemonSet on those nodes. Traffic without real exporters comes from the repo's demo generator, `TARGET=<address> python3 generator/flowgen.py` (sFlow carries its agent address inside the datagram; NetFlow v9 and IPFIX without `CAP_NET_RAW` use the sending host's address as the exporter, which the sample data does not describe).
