@@ -233,6 +233,10 @@ make helm-kind   # full install on a throwaway kind cluster with single-pod kill
 - **ClickHouse migration:** add `clickhouse/migrations/NNNN_<name>.sql` with the next number. Use `IF NOT EXISTS` and `ON CLUSTER '{cluster}'` on every DDL, and keep changes additive (PRD S9). The runner applies new files on the next `make up` and records them in `sanzu.schema_migrations`; it never re-runs a recorded file. Document new columns in `docs/schema.md`.
 - **Connect processor:** processors are resources in `connect/processors/*.yaml` that `pipeline.yaml` calls by name. A processor receives the row (all `flows` columns) and may only overwrite its own columns and append its name to `enrich_missing`. Add a unit test under `connect/tests/` and run `make test`.
 
+## License
+
+Sanzu is licensed under the [Apache License, Version 2.0](LICENSE). The software it is built from (goflow2, Kafka, Redpanda Connect, ClickHouse, Grafana and others) keeps its own licences; the two published images carry the texts in `/licenses` ([docs/versions.md](docs/versions.md#licence-texts-in-the-published-images)).
+
 ## Known limits
 
 - The NetFlow v5 `generator` sends `sampling_rate` 0 and interface indexes 0, and the occasional record has 0 bytes or packets. `flowgen` covers sFlow, NetFlow v9 and IPFIX with real rates and interfaces, but with one fixed template each; real exporters' template variety is still untested (PRD T2). `flowgen` runs as root with only `CAP_NET_RAW`, to send v9/IPFIX from the inventory source addresses (see `generator/README.md`).

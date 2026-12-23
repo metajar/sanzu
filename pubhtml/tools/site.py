@@ -269,7 +269,7 @@ def gen_footer(path, src):
     return f"""<footer class="site-footer">
   <div class="footer-row">
     <img class="footer-mark" src="{r}assets/sanzu-mark.svg" alt="" width="28" height="28">
-    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana. Licensed under the Apache License 2.0.</p>
     <ul class="footer-links">
       <li><a href="{GH}">Source on GitHub</a></li>
       <li><a href="{GH}/blob/{BRANCH}/CHANGELOG.md">CHANGELOG.md</a></li>

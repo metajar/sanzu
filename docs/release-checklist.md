@@ -83,4 +83,4 @@ Versions follow semantic versioning: a schema change that needs a migration, a c
     a column and start writing it; `make helm-kind` checks that order in its upgrade phase.
 12. Record the release, its commit, the image digests and the load-test numbers used for sizing in the release notes.
 
-Not part of a release (owner decisions): no LICENSE file yet; no chart registry chosen.
+Not part of a release (owner decision): no chart registry chosen.
