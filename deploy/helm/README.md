@@ -49,7 +49,7 @@ Use `--timeout 20m` on install and upgrade. Do not use `--wait` on the first ins
 - **Failed first install**: before retrying with `helm upgrade`, wait until `kubectl -n sanzu get chi` shows `Completed`: the upgrade does not wait for replicas the cluster does not list yet.
 - **Rollback**: `helm rollback` runs no migrations; the schema stays at the newer version. Never roll back to a chart revision without [tiered raw storage](#tiered-raw-storage) once migration `0213` has run: ClickHouse cannot load `sanzu.flows_local` without the storage policy.
 - **Upgrading from a chart without tiered raw storage** needs manual steps before `helm upgrade`: see [Upgrading an existing release](#upgrading-an-existing-release).
-- **Uninstall**: hook resources stay. Remove them with `kubectl -n sanzu delete job/sanzu-clickhouse-migrate configmap/sanzu-clickhouse-migrations-hook`.
+- **Uninstall** (this deletes the Kafka topics and what they hold): first `kubectl -n sanzu delete kafkatopic flows-raw flows-dlq` while Strimzi's topic operator still runs, then `helm uninstall sanzu -n sanzu`. Without the first command the two topics, and a deletion of the namespace, stay in `Terminating`; `kubectl -n sanzu patch kafkatopic flows-raw --type merge -p '{"metadata":{"finalizers":null}}'` (and the same for `flows-dlq`) frees them. Hook resources stay. Remove them with `kubectl -n sanzu delete job/sanzu-clickhouse-migrate configmap/sanzu-clickhouse-migrations-hook`.
 - **GitOps** (tools that render with `helm template`): `.Release.IsUpgrade` is never set there, so the Job always uses the install wait (full shard x replica count), which can hold a scale-out until the new replicas exist. Untested.
 
 ### Names

@@ -353,6 +353,9 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
   <li>The goflow2 pod gains the <code>udp-metrics</code> container. Set <code>goflow2.udpMetrics.enabled: false</code> to keep the 0.1.0 pod shape.</li>
   <li>The migrations ConfigMap is now a hook too, named <code>&lt;fullname&gt;-clickhouse-migrations-hook</code>.</li>
 </ul>
+<p>Delete the two topics first, while Strimzi's topic operator still runs. Otherwise they, and a deletion of the namespace, stay in <code>Terminating</code>. This deletes the records they hold.</p>
+<pre><code>kubectl -n sanzu delete kafkatopic flows-raw flows-dlq
+helm uninstall sanzu -n sanzu</code></pre>
 <p><code>helm uninstall</code> leaves hook resources behind. Remove them by hand (names for a release called <code>sanzu</code>):</p>
 <pre><code>kubectl -n sanzu delete job/sanzu-clickhouse-migrate configmap/sanzu-clickhouse-migrations-hook</code></pre>
 <p>Switching an existing release to autoscaling removes <code>spec.replicas</code> from the Connect Deployment, so the upgrade briefly drops Connect to 1 pod until the autoscaler restores its minimum. Do it at a quiet time.</p>
