@@ -48,6 +48,7 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 		// of 250, so a minimum of 3 failed by chance on the intact sweep. TestBrokenVariantsFail (property_test.go)
 		// requires this safeguard's catches with its own seeds (6 and 7 of 250 in the gate runs).
 		{"a row in an uncommitted part only counts as not stored", Variant{OpenIsAbsent: true}, false, false, 0},
+		{"no owner check before a retry", Variant{NoOwnerCheck: true}, false, false, 3},
 		{"a hold that does not mark its partition blocked (the unseen-hold watch)", Variant{SilentHold: true}, false, false, 3},
 		{"R4 without the QueryFinish filter", Variant{}, true, false, 3},
 		// The hour rebuild without the 60 minutes of quiet is not in this list: random events do not put a late push behind

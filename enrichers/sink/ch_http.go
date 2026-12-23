@@ -1088,6 +1088,41 @@ func (b *HTTPBackend) PartStates(ctx context.Context, day int, shard int, names 
 	return out, ans, nil
 }
 
+// UnitRows reads the projection prov_units, like Lookup: the entries of one sanzu_unit in the cell (one per part and 1024
+// offsets), as the number of offsets per part and how many of them are in q.Offsets. Plus one row without a part per
+// replica: it answered.
+func (b *HTTPBackend) UnitRows(ctx context.Context, q UnitQuery) ([]UnitHolder, []string, error) {
+	cluster, err := b.clusterName(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	sql := fmt.Sprintf(`SELECT h, part, bitmapCardinality(groupBitmapMergeState(s)) AS n, `+
+		`bitmapAndCardinality(groupBitmapMergeState(s), bitmapBuild(CAST([%s] AS Array(UInt64)))) AS a `+
+		`FROM clusterAllReplicas(%s, view(`+
+		`SELECT hostName() AS h, _part AS part, groupBitmapState(kafka_offset) AS s FROM %s `+
+		`WHERE toYYYYMMDD(time_received) = %d AND kafka_partition = %d AND sanzu_unit = %d `+
+		`GROUP BY toYYYYMMDD(time_received), kafka_partition, intDiv(kafka_offset, 1024), sanzu_unit, _part `+
+		`UNION ALL SELECT hostName() AS h, '' AS part, groupBitmapStateIf(toUInt64(0), 0) AS s)) GROUP BY h, part`,
+		offsetsList(q.Offsets), sqlStr(cluster), b.tbl(b.cfg.LocalTable), q.Day, q.Partition, sanzuUnit(q.Gen, q.Unit))
+	rows, _, err := b.selectJSON(ctx, sql, b.lookupParams(sql), b.cfg.LookupTimeout+2*time.Second)
+	if err != nil {
+		return nil, nil, err
+	}
+	var out []UnitHolder
+	answered := map[string]bool{}
+	for _, r := range rows {
+		rep, err := b.replica(ctx, jstr(r, "h"))
+		if err != nil {
+			return nil, nil, err
+		}
+		answered[rep.host] = true
+		if part := jstr(r, "part"); part != "" {
+			out = append(out, UnitHolder{Part: part, Replica: rep.host, Rows: int(jint(r, "n")), Asked: int(jint(r, "a"))})
+		}
+	}
+	return out, slices.Sorted(maps.Keys(answered)), nil
+}
+
 // InsertCreated reads system.part_log on every replica for the raw NewPart events of the INSERT attempts
 // (the query ids the sink set, or a query a Distributed INSERT forwarded under that initial query id):
 // error 0 is a created part, 389 (INSERT_WAS_DEDUPLICATED) a deduplicated one. Needs async_insert = 0

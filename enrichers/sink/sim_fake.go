@@ -243,6 +243,11 @@ type fakeCH struct {
 	// without INSERTs keeps its records), not to now
 	evictByNewest bool
 	otherSeq      int // otherWriters calls
+	// the owner check (sim_owner.go)
+	unitRNG   *rand.Rand              // its errors and partial answers (its own source: no other draw moves)
+	unitAsked map[unitAsk]unitAnswer  // the last answer to each process about a unit
+	unitCalls int                     // UnitRows queries
+	unitHook  func(q UnitQuery) error // test hook, before the answer
 	// states (sim_states.go; nil: off): each table evicts on its own cleanup schedule, whole shards go
 	// down, a query loses a replica part way
 	states *simStates
@@ -278,6 +283,7 @@ func newFakeR(clock *vclock, seed int64, S, R int, cfg faultCfg) *fakeCH {
 		f.ovRNG = rand.New(rand.NewSource(seed*104723 + 9)) // its own source
 		f.pushRows = map[pushKey]string{}
 	}
+	f.unitRNG = rand.New(rand.NewSource(seed*15731 + 13))
 	if cfg.pLogLost > 0 {
 		f.logRNG = rand.New(rand.NewSource(seed*6151 + 11))
 	}
