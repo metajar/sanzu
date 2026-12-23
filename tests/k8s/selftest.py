@@ -1200,6 +1200,24 @@ def r_raise_then_connect_starts(env):
 
 
 @test
+def r_a_small_lag_during_the_hold_is_not_caught_up(env):
+    rdl, d, calls = restore_drill_obj(env)
+    clock = [1000.0]
+    rdl.now = lambda: clock[0]
+    rdl.log = lambda *a: None
+    rdl.time = types.SimpleNamespace(sleep=lambda s: clock.__setitem__(0, clock[0] + s))
+    lag = lambda: 2048 if clock[0] < 1100 else 9000 if clock[0] < 2100 else 0      # small at first, grows in the hold, then gone
+    d.lab.kafka = types.SimpleNamespace(read=lambda: {"pending": {0: lag()}})
+    d.info["raise_time"], d.a.lag_ok = 990.0, 3000
+    d.wait_backlog()
+    ok(2100 <= clock[0] < 2200, f"returned at {clock[0]}: only after the hold and the backlog")
+    d.info.pop("raise_time")
+    clock[0] = 1000.0
+    d.wait_backlog()
+    eq(clock[0], 1000.0, "without a raise the lag alone decides")
+
+
+@test
 def r_failure_after_truncate_keeps_connect_at_0(env):
     rdl, d, calls = restore_drill_obj(env)
     # what drill() does just before the TRUNCATE: the hold; then the RESTORE fails and main()'s finally runs
@@ -2077,6 +2095,8 @@ mutant("the replay drill waits twice", "replay_drill",
        [("            due = max(due, keeper_hit.stop_due(self.stop_ts))", "            pass")], ["d_stop_hours_share_the_wait_with_to"])
 mutant("restore_drill starts without the scripts of the last step", "restore_drill",
        [('    if not a.dry_run and not getattr(a, "no_stop_hours", False):', "    if False:")], ["r_real_drill_needs_the_scripts_of_the_last_step"])
+mutant("a small lag during the hold counts as caught up", "restore_drill",
+       [(" and now() >= held:", ":")], ["r_a_small_lag_during_the_hold_is_not_caught_up"])
 mutant("a rebuild needed is not remembered by restore_drill", "restore_drill",
        [('        self.rebuild_needed = status == "rebuild"', "        self.rebuild_needed = False")], ["r_stop_hours_step_in_the_restore_drill"])
 
