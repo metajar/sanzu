@@ -54,7 +54,7 @@ back to the source file for every claim a reader may want to verify.
 ## Capabilities and Constraints
 
 - Three releases: 0.1.0 (2026-12-05), 0.1.1 (2026-12-08) and 0.2.0 (2026-12-12), the current one; 0.1.0 and 0.1.1 were for an internal pilot. The site documents the current release (`documents_version` in `tools/site.json`).
-- No LICENSE file yet (owner decision pending): the site must not state a license.
+- License: Apache License 2.0 (`LICENSE`), stated in the footer and on the project page.
 - Measured numbers come only from `docs/benchmarks/` and `CHANGELOG.md`, with their conditions; anything
   above the measured range is labeled extrapolated.
 - Pages must be readable with JavaScript off; search, theme toggle and copy buttons enhance.

@@ -110,6 +110,7 @@ Kubernetes and images
 - Backup, restore, monitoring and loss of a node, a broker and a Keeper were tested on a 3-node k3s cluster
   ([backup](docs/benchmarks/k8s-backup.md), [restore](docs/benchmarks/k8s-restore-drill.md), [monitoring](docs/benchmarks/k8s-monitoring.md),
   [faults](docs/benchmarks/k8s-chaos.md)).
+- Sanzu is licensed under the [Apache License 2.0](LICENSE). The software it is built from keeps its own licences.
 - The `sanzu-connect` and `sanzu-goflow2` images carry `/licenses`: the licence texts of everything linked, an index with the sources, and a README.
   Redpanda Connect's service accounts are not part of the build.
 - Site: a guide for people [coming from Apache Druid](pubhtml/druid/index.html).
