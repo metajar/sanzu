@@ -791,11 +791,12 @@ def evaluate(lab, base, end, mon, started, ended, logs, fault_info, prov, glogs,
 
 
 def log_line_time(line):
-    """Epoch seconds of a `kubectl logs --timestamps` line (RFC 3339, nanoseconds), or None."""
-    m = re.match(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z", line)
+    """Epoch seconds of a `kubectl logs --timestamps` line (RFC 3339, nanoseconds), or None. The kubelet writes its
+    node's local time: "Z" on a node in UTC, else an offset such as -07:00."""
+    m = re.match(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)", line)
     if not m:
         return None
-    t = datetime.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc).timestamp()
+    t = datetime.datetime.fromisoformat(m.group(1) + m.group(3).replace("Z", "+00:00")).timestamp()
     return t + (float(m.group(2)) if m.group(2) else 0.0)
 
 
