@@ -449,13 +449,7 @@ A worked example: [`deploy/helm/examples/k3s-values.yaml`](examples/k3s-values.y
      -n kube-system
    ```
 
-2. Build and push the [Connect image](#connect-image), then set `images.connect` in the values file to `<registry>/sanzu-connect:<tag>` (it ships as a `REPLACE_ME` placeholder). Make the package public, or create a `docker-registry` Secret in the namespace and name it in the top-level `imagePullSecrets` (not under `images:`): Connect, goflow2, Grafana, ClickHouse, Keeper and the migration Job get it; the Kafka pods run Strimzi's public images:
-
-   ```sh
-   make connect-image
-   docker tag sanzu-connect:$(cat VERSION) <registry>/sanzu-connect:$(cat VERSION)
-   docker push <registry>/sanzu-connect:$(cat VERSION)
-   ```
+2. Nothing to build: the chart pulls the two Sanzu images from their public packages on ghcr.io, without a login. For images of your own see [Connect image](#connect-image); a private registry needs a `docker-registry` Secret in the namespace, named in the top-level `imagePullSecrets` (not under `images:`).
 
 3. Create the namespace and label it (every pod meets PSS `restricted`; `helm install` below does not create the namespace), then install:
 

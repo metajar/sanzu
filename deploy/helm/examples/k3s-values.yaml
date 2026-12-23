@@ -2,17 +2,13 @@
 # cluster". Sized for the lab it was run on: k3s v1.37.3, 3 nodes (control plane 4 CPU / 8 GB,
 # two workers 16 CPU / 16 GB), the default local-path StorageClass, k3s's built-in ServiceLB.
 # It is NOT production sizing, and it runs on the sample enrichment data (connect.sampleData:
-# synthetic GeoIP, made-up exporter, interface and prefix names). Set images.connect before
-# installing.
+# synthetic GeoIP, made-up exporter, interface and prefix names).
 
-# The Sanzu build of Connect. Replace with the image you built and pushed:
-#   make connect-image
-#   docker tag sanzu-connect:$(cat VERSION) <registry>/sanzu-connect:$(cat VERSION)
-#   docker push <registry>/sanzu-connect:$(cat VERSION)
-# The placeholder is on purpose: left as is, the pods fail image pull instead of running some
-# other image.
-images:
-  connect: REPLACE_ME/sanzu-connect:REPLACE_ME
+# The two Sanzu images (images.connect, images.goflow2) are the chart's defaults: the public packages on
+# ghcr.io with the chart's version as tag. Nothing to build and no login. Images of your own instead:
+# images:
+#   connect: registry.example.com/sanzu-connect:<tag>
+#   goflow2: registry.example.com/sanzu-goflow2:<tag>
 
 # A private registry: create the Secret in the namespace and name it here (top-level key, not
 # under images:); Connect, goflow2, Grafana, ClickHouse, Keeper and the migration Job get it (Kafka
