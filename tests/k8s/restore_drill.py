@@ -511,12 +511,14 @@ class Drill:
     def wait_backlog(self):
         t = now()
         self.cl.k("-n", self.cl.ns, "rollout", "status", f"deploy/{self.a.connect_deploy}", "--timeout=600s", timeout=630)
-        # Connect holds until the raised generation is usable (RAISE_WAIT_MIN), then catches up
+        # Connect holds until the raised generation is usable (RAISE_WAIT_MIN), then catches up. A small lag before that
+        # end is only a hold that has just begun: the audit would then ask a sink that still holds to be advancing.
+        held = self.info["raise_time"] + RAISE_WAIT_MIN * 60 + 60 if "raise_time" in self.info else t
         while now() - t < self.a.settle_timeout + RAISE_WAIT_MIN * 60 + 300:
             k = self.lab.kafka.read()
             lag = sum(max(0, v) for v in k["pending"].values())
             log(f"   backlog: lag {lag} records")
-            if lag <= self.a.lag_ok:
+            if lag <= self.a.lag_ok and now() >= held:
                 return
             time.sleep(10)
         raise RunError(f"Connect did not catch up in {self.a.settle_timeout + RAISE_WAIT_MIN * 60 + 300}s")

@@ -170,7 +170,7 @@
 <ul>
   <li>Kubernetes 1.32 or later (a Strimzi 1.3.1 requirement). The chart is tested with kind and Kubernetes 1.35.</li>
   <li>The Strimzi operator 1.3.1 and the Altinity clickhouse-operator 0.27.4, installed once per cluster.</li>
-  <li>The two Sanzu images, <code>images.connect</code> and <code>images.goflow2</code>, in a registry your cluster can pull from. Until they are published, build them with <code>make connect-image goflow2-image</code> and push them. The chart refuses the stock <code>redpandadata/connect</code> and <code>netsampler/goflow2</code> images.</li>
+  <li>The two Sanzu images, <code>images.connect</code> and <code>images.goflow2</code>, are pulled from their public packages on <code>ghcr.io</code>, without a login. Nothing to build. The chart refuses the stock <code>redpandadata/connect</code> and <code>netsampler/goflow2</code> images.</li>
   <li>A LoadBalancer that can carry UDP for the collectors: MetalLB, or Cilium in BGP mode. Only MetalLB in layer 2 mode has been tested.</li>
   <li>A checkout of the repository (the chart is installed from it).</li>
   <li>Optional: prometheus-operator CRDs for <code>monitoring.*</code>, cert-manager for <code>clickhouse.tls.certManager</code>, metrics-server for Connect autoscaling.</li>
@@ -189,8 +189,8 @@
 helm install clickhouse-operator https://github.com/Altinity/clickhouse-operator/releases/download/release-0.27.4/altinity-clickhouse-operator-0.27.4.tgz \
   -n kube-system</code></pre>
     <p>If the Altinity operator runs in a namespace other than <code>kube-system</code>, set <code>clickhouse.networkPolicy.operatorNamespace</code> to match.</p></li>
-  <li><span class="step-title">Build and push the two images</span>
-    <p>Skip this if you have published images.</p>
+  <li><span class="step-title">Optional: use images of your own</span>
+    <p>Skip this step unless your cluster cannot pull from <code>ghcr.io</code>.</p>
     <pre><code>make connect-image goflow2-image
 R=registry.example.com
 for i in sanzu-connect sanzu-goflow2; do docker tag $i:0.2.0 $R/$i:0.2.0 &amp;&amp; docker push $R/$i:0.2.0; done</code></pre>
@@ -199,7 +199,7 @@ for i in sanzu-connect sanzu-goflow2; do docker tag $i:0.2.0 $R/$i:0.2.0 &amp;&a
     <p>You must pick one, or the chart refuses to render with “connect: no enrichment data”. See <a href="#enrichment-data">Enrichment data</a> below.</p></li>
   <li><span class="step-title">Install the chart</span>
     <pre><code>helm install sanzu deploy/helm/sanzu -n sanzu --create-namespace -f my-values.yaml --timeout 20m</code></pre>
-    <p>Use <code>--timeout 20m</code> on install and on every upgrade. The tables are created by a migrations Job, which on a first install waits until the operator has created every ClickHouse replica; that can take several minutes. Connect may start before the tables exist: its inserts then fail and are retried, not sent to the dead-letter topic. For a throwaway demo, replace <code>-f my-values.yaml</code> with <code>--set connect.sampleData=true</code>.</p>
+    <p>Use <code>--timeout 20m</code> on install and on every upgrade. Do not add <code>--wait</code> to the first install: Helm would wait for Connect before it starts the Job that creates Connect's tables, and the install would fail. The tables are created by a migrations Job, which on a first install waits until the operator has created every ClickHouse replica; that can take several minutes. Connect may start before the tables exist: its inserts then fail and are retried, not sent to the dead-letter topic. For a throwaway demo, replace <code>-f my-values.yaml</code> with <code>--set connect.sampleData=true</code>, or on a small three-node cluster with <code>-f deploy/helm/examples/k3s-values.yaml</code>, which has small sizes and the sample data.</p>
     <p>The install notes list the Kafka and ClickHouse addresses, and print warnings if you use sample data or have not configured single sign-on.</p></li>
   <li><span class="step-title">Watch it come up</span>
     <pre><code>kubectl -n sanzu get kafka,kafkanodepool,kafkatopic,kafkauser,chi,chk,pods</code></pre></li>
@@ -353,6 +353,9 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
   <li>The goflow2 pod gains the <code>udp-metrics</code> container. Set <code>goflow2.udpMetrics.enabled: false</code> to keep the 0.1.0 pod shape.</li>
   <li>The migrations ConfigMap is now a hook too, named <code>&lt;fullname&gt;-clickhouse-migrations-hook</code>.</li>
 </ul>
+<p>Delete the two topics first, while Strimzi's topic operator still runs. Otherwise they, and a deletion of the namespace, stay in <code>Terminating</code>. This deletes the records they hold.</p>
+<pre><code>kubectl -n sanzu delete kafkatopic flows-raw flows-dlq
+helm uninstall sanzu -n sanzu</code></pre>
 <p><code>helm uninstall</code> leaves hook resources behind. Remove them by hand (names for a release called <code>sanzu</code>):</p>
 <pre><code>kubectl -n sanzu delete job/sanzu-clickhouse-migrate configmap/sanzu-clickhouse-migrations-hook</code></pre>
 <p>Switching an existing release to autoscaling removes <code>spec.replicas</code> from the Connect Deployment, so the upgrade briefly drops Connect to 1 pod until the autoscaler restores its minimum. Do it at a quiet time.</p>
@@ -505,7 +508,7 @@ helm upgrade &lt;release&gt; &lt;chart&gt; -n &lt;namespace&gt; -f &lt;your valu
 <footer class="site-footer">
   <div class="footer-row">
     <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
-    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana. Licensed under the Apache License 2.0.</p>
     <ul class="footer-links">
       <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
       <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>

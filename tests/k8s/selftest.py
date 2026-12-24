@@ -435,11 +435,57 @@ def chaos_log_time_and_parser(env):
     ch = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ch)
     eq(ch.log_line_time("2026-12-16T00:00:01.5Z claim is waiting"), 1797379201.5, "RFC 3339 prefix of kubectl logs")
+    eq(ch.log_line_time("2026-12-15T17:00:01.5-07:00 claim is waiting"), 1797379201.5, "a node that is not in UTC")
+    eq(ch.log_line_time("2026-12-16T05:30:01.5+05:30 claim is waiting"), 1797379201.5, "a node east of UTC")
+    eq(ch.log_line_time("2026-12-16T00:00:01.5 claim is waiting"), None, "no zone: no time")
     eq(ch.log_line_time("no time here"), None)
     a = ch.build_parser().parse_args(["keeper-insert"])
     eq((a.quorum_down, a.rounds, a.backlog_cmd, a.keeper_max_mib), (45, 1, "", 400))
     ok("keeper-insert" in ch.FAULTS and "keeper-insert" not in ["drain", "kafka-broker", "keeper"],
        "keeper-insert is a fault but not part of `all`")
+
+
+@test
+def drain_alert_is_excused_only_when_everything_else_is_right(env):
+    ch = env.mod("chaos")
+    U = ["SanzuSinkUnverified"]
+    eq(ch.drain_alert_expected(U, True, ["no_log", "no_log"])[0], True)
+    eq(ch.drain_alert_expected(U, True, ["not_in_claim"])[0], True)
+    eq(ch.drain_alert_expected(U, False, ["no_log"])[0], False, "another check failed")
+    eq(ch.drain_alert_expected(U, True, [])[0], False, "no line explains the alert")
+    for r in ("gave_up", "data_error", "other_insert", "?"):
+        eq(ch.drain_alert_expected(U, True, ["no_log", r])[0], False, r)
+    eq(ch.drain_alert_expected(["SanzuRollupMismatch"], True, ["no_log"])[0], False)
+    eq(ch.drain_alert_expected(["SanzuRollupMismatch"] + U, True, ["no_log"])[0], False, "a second alert")
+    ok('if integrity and "drain_started" in fault_info:' in ch.__source__, "for the experiment drain alone")
+    with tempfile.NamedTemporaryFile("w", suffix=".log") as f:
+        f.write('t level=warning msg="rows found stored; x reason=no_log detail=no_log: a verify_rollups=--from 1"\n'
+                't level=warning msg="rows are stored reason=gave_up detail=b verify_rollups=--from 1"\n'
+                't level=warning msg="unknown verify_rollups=--from 1"\n'
+                't level=warning msg="the server logs do not say reason=x compare=--from 1"\n')
+        f.flush()
+        eq(ch.unverified_reasons([f.name]), ["no_log", "gave_up", "?"])
+
+
+@test
+def an_older_integrity_alert_must_clear_first(env):
+    ch = env.mod("chaos")
+    clock, answers = [0.0], [["SanzuSinkUnverified"], ["SanzuSinkUnverified", "SanzuUnknownExporter"], ["SanzuUnknownExporter"]]
+    ch.now, ch.log = lambda: clock[0], lambda *_: None
+    old, ch.time = ch.time, types.SimpleNamespace(sleep=lambda n: clock.__setitem__(0, clock[0] + n))
+    try:
+        lab = types.SimpleNamespace(cl=types.SimpleNamespace(prom=lambda q: [{"metric": {"alertname": x}} for x in answers.pop(0)]))
+        ch.wait_no_integrity_alert(lab)
+        eq((clock[0], answers), (120.0, []))
+        lab.cl.prom = lambda q: [{"metric": {"alertname": "SanzuSinkUnverified"}}]
+        try:
+            ch.wait_no_integrity_alert(lab)
+        except ch.RunError as e:
+            ok("SanzuSinkUnverified" in str(e))
+        else:
+            raise AssertionError("started although the alert never cleared")
+    finally:
+        ch.time = old
 
 
 # ---- the lock ---------------------------------------------------------------------------------------------
@@ -1194,6 +1240,24 @@ def r_raise_then_connect_starts(env):
     ok("--check" in argv[1])
     d.resume_connect()
     ok(any("scale" in c for c in calls) and not d.scaled_down, calls)
+
+
+@test
+def r_a_small_lag_during_the_hold_is_not_caught_up(env):
+    rdl, d, calls = restore_drill_obj(env)
+    clock = [1000.0]
+    rdl.now = lambda: clock[0]
+    rdl.log = lambda *a: None
+    rdl.time = types.SimpleNamespace(sleep=lambda s: clock.__setitem__(0, clock[0] + s))
+    lag = lambda: 2048 if clock[0] < 1100 else 9000 if clock[0] < 2100 else 0      # small at first, grows in the hold, then gone
+    d.lab.kafka = types.SimpleNamespace(read=lambda: {"pending": {0: lag()}})
+    d.info["raise_time"], d.a.lag_ok = 990.0, 3000
+    d.wait_backlog()
+    ok(2100 <= clock[0] < 2200, f"returned at {clock[0]}: only after the hold and the backlog")
+    d.info.pop("raise_time")
+    clock[0] = 1000.0
+    d.wait_backlog()
+    eq(clock[0], 1000.0, "without a raise the lag alone decides")
 
 
 @test
@@ -2044,6 +2108,18 @@ mutant("the sanzu_unit check is not called", "chaos",
        [("            require_sanzu_unit(lab)\n            lab.kmem", "            lab.kmem")], ["keeper_insert_refuses_without_sanzu_unit"])
 
 
+mutant("drain: the alert is excused although another check failed", "chaos",
+       [("    if not others_ok:", "    if False:")], ["drain_alert_is_excused_only_when_everything_else_is_right"])
+mutant("drain: the alert is excused for any reason", "chaos",
+       [("    if other:", "    if False:")], ["drain_alert_is_excused_only_when_everything_else_is_right"])
+mutant("drain: the alert is excused without a line in the log", "chaos",
+       [("    if not reasons:", "    if False:")], ["drain_alert_is_excused_only_when_everything_else_is_right"])
+mutant("drain: every integrity alert is excused", "chaos",
+       [('    if integrity != ["SanzuSinkUnverified"]:', "    if False:")], ["drain_alert_is_excused_only_when_everything_else_is_right"])
+mutant("an experiment starts under an older integrity alert", "chaos",
+       [("        if not up:\n", "        if True:\n")], ["an_older_integrity_alert_must_clear_first"])
+
+
 mutant("a different --context is accepted", "keeper_hit",
        [("    if wanted and wanted != current:", "    if False:")], ["context_must_be_the_current_one"])
 mutant("any waiting claim in the window is excused", "restore_drill",
@@ -2074,6 +2150,8 @@ mutant("the replay drill waits twice", "replay_drill",
        [("            due = max(due, keeper_hit.stop_due(self.stop_ts))", "            pass")], ["d_stop_hours_share_the_wait_with_to"])
 mutant("restore_drill starts without the scripts of the last step", "restore_drill",
        [('    if not a.dry_run and not getattr(a, "no_stop_hours", False):', "    if False:")], ["r_real_drill_needs_the_scripts_of_the_last_step"])
+mutant("a small lag during the hold counts as caught up", "restore_drill",
+       [(" and now() >= held:", ":")], ["r_a_small_lag_during_the_hold_is_not_caught_up"])
 mutant("a rebuild needed is not remembered by restore_drill", "restore_drill",
        [('        self.rebuild_needed = status == "rebuild"', "        self.rebuild_needed = False")], ["r_stop_hours_step_in_the_restore_drill"])
 

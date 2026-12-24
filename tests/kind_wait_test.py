@@ -94,7 +94,7 @@ MUTANTS = {  # check -> (text in wait.sh, replacement)
 }
 
 
-def run_wait(src, pods, workloads, env, later=None, call="wait_tiers"):
+def run_wait(src, pods, workloads, env, later=None, call="wait_tiers", limit=1):
     with tempfile.TemporaryDirectory() as d:
         for n, t in (("kubectl", KUBECTL), ("helm", HELM)):
             with open(os.path.join(d, n), "w") as f:
@@ -109,14 +109,14 @@ declare -a SUMMARY=(); work=$1; REL=sanzu NS=sanzu KAFKA=sanzu-kafka CHI=sanzu
 k() { kubectl -n "$NS" "$@"; }
 kafka_ready() { true; }; chi_completed() { true; }; admin_pw() { echo pw; }; chq() { true; }
 . "$1/wait.sh"
-# the real tier_wait, with 1 s instead of the 600 and 900 s of wait_tiers
+# the real tier_wait, with $LIMIT s (1) instead of the 600 and 900 s of wait_tiers
 eval "$(declare -f tier_wait | sed '1s/tier_wait/real_tier_wait/')"
-tier_wait() { local d=$1; shift 2; real_tier_wait "$d" 1 "$@"; }
+tier_wait() { local d=$1; shift 2; real_tier_wait "$d" "$LIMIT" "$@"; }
 $2
 printf '%s\\n' "${SUMMARY[@]}"
 '''
         e = dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"], FAKE_STATE=os.path.join(d, "state.json"),
-                 FAKE_MANIFEST=os.path.join(d, "manifest"), WAIT_POLL="0.1", **env)
+                 FAKE_MANIFEST=os.path.join(d, "manifest"), WAIT_POLL="0.1", LIMIT=str(limit), **env)
         p = subprocess.run(["bash", "-c", script, "x", d, call], env=e, capture_output=True, text=True, timeout=60)
         return p.returncode, p.stdout + p.stderr
 
@@ -163,7 +163,8 @@ def main():
         check(caught, "mutant %s survived" % m)
 
     # a timeout names what is not ready THEN, not at the start of the wait
-    rc, out = run_wait(WAIT, RUNNING, GOOD + [dep("sanzu-early", 2, 1)], {}, later=GOOD + [dep("sanzu-late", 2, 1)])
+    rc, out = run_wait(WAIT, RUNNING, GOOD + [dep("sanzu-early", 2, 1)], {}, later=GOOD + [dep("sanzu-late", 2, 1)],
+                       limit=5)   # it needs four reads: 1 s was too short on a busy host
     check(rc == 1 and "sanzu-late 1/2" in out and "sanzu-early" not in out, "timeout names the state at its end: %s" % out[-300:])
     # after a failed helm command: named at once, whatever the limits; silent when nothing is stuck
     bad_pod = [pod("sanzu-migrate-x", waiting("ErrImagePull"))]

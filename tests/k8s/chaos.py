@@ -775,8 +775,11 @@ def evaluate(lab, base, end, mon, started, ended, logs, fault_info, prov, glogs,
     # not seen on a server). If it fires in this test, that is a finding.
     firing = {n: e for n, e in mon.alerts.items() if e["firing"]}
     integrity = sorted(n for n in firing if n in INTEGRITY_ALERTS)
-    add("no integrity alert fired", not integrity,
-        f"integrity alerts that fired: {integrity or 'none'}")
+    excused, why = False, ""
+    if integrity and "drain_started" in fault_info:
+        excused, why = drain_alert_expected(integrity, all(ok for _, ok, _ in checks), unverified_reasons(logs))
+    add("no integrity alert fired" + (" -- except the documented one of a drained ClickHouse server" if excused else ""),
+        not integrity or excused, f"integrity alerts that fired: {integrity or 'none'}" + (f"; {why}" if why else ""))
 
     info = {
         "alerts": {n: {"first": ts(e["first"]), "last": ts(e["last"]), "states": sorted(e["states"]),
@@ -790,12 +793,57 @@ def evaluate(lab, base, end, mon, started, ended, logs, fault_info, prov, glogs,
     return checks, info
 
 
+def unverified_reasons(logs):
+    """The reason of every count of sanzu_sink_rollups_unverified_total in the Connect logs: the sink writes one WARN
+    with the attribute verify_rollups for each (docs/operations-runbook.md). "?" = such a line without a reason."""
+    out = []
+    for f in logs:
+        with open(f, errors="replace") as fh:
+            for l in fh:
+                if "verify_rollups=" in l:
+                    m = re.search(r"\breason=(\w+)", l)
+                    out.append(m.group(1) if m else "?")
+    return out
+
+
+def drain_alert_expected(integrity, others_ok, reasons):
+    """-> (expected, why). Experiment drain only. The drain can evict a ClickHouse replica together with the Connect that
+    wrote to it; the log that proves the last INSERTs' rollups is then away with the replica, and the new Connect counts
+    them as no_log (docs/operations-runbook.md, "After a ClickHouse crash or a node drain"). Expected only if this is the
+    one integrity alert, every count is of that kind, and every other check passed (raw = Kafka, rollups = raw)."""
+    if integrity != ["SanzuSinkUnverified"]:
+        return False, "another integrity alert than SanzuSinkUnverified"
+    if not reasons:
+        return False, "no WARN with verify_rollups in the Connect logs explains it"
+    other = sorted(set(reasons) - {"no_log", "not_in_claim"})
+    if other:
+        return False, f"counted for another reason than a missing server log: {other}"
+    if not others_ok:
+        return False, "another check failed"
+    return True, f"expected: {len(reasons)} count(s), reasons {sorted(set(reasons))}, and every other check passed"
+
+
+def wait_no_integrity_alert(lab, timeout=2400):
+    """An alert of the experiment before stays up for 30 minutes; it must not count for this one."""
+    t0 = now()
+    while True:
+        r = lab.cl.prom('ALERTS{alertstate="firing"}')
+        up = sorted({x["metric"].get("alertname") for x in r} & INTEGRITY_ALERTS)
+        if not up:
+            return
+        if now() - t0 > timeout:
+            raise RunError(f"integrity alerts still firing before the experiment: {up}")
+        log(f"waiting for alerts from before this experiment to clear: {up}")
+        time.sleep(60)
+
+
 def log_line_time(line):
-    """Epoch seconds of a `kubectl logs --timestamps` line (RFC 3339, nanoseconds), or None."""
-    m = re.match(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z", line)
+    """Epoch seconds of a `kubectl logs --timestamps` line (RFC 3339, nanoseconds), or None. The kubelet writes its
+    node's local time: "Z" on a node in UTC, else an offset such as -07:00."""
+    m = re.match(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)", line)
     if not m:
         return None
-    t = datetime.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc).timestamp()
+    t = datetime.datetime.fromisoformat(m.group(1) + m.group(3).replace("Z", "+00:00")).timestamp()
     return t + (float(m.group(2)) if m.group(2) else 0.0)
 
 
@@ -1317,6 +1365,7 @@ def experiment(lab, name):
                          "jsonpath={.spec.template.spec.containers[0].image}"))
     log("nodes: " + cl.k("get", "nodes", "--no-headers").replace("\n", " | "))
     lab.preflight()
+    wait_no_integrity_alert(lab)
     try:
         if lab.gen:
             lab.gen.pause()

@@ -87,7 +87,8 @@ chq() {                      # chq POD QUERY (port 9000: the image's client conf
 
 0.2.0 needs the Sanzu builds of Connect (`images.connect`; 0.1.1 ran the stock image, which this chart refuses) and of
 goflow2 (`images.goflow2`; the chart passes producer flags that the stock `netsampler/goflow2` image does not have, and
-refuses it). Use published images if you were given them. Otherwise build and push your own:
+refuses it). Both are public on ghcr.io (`ghcr.io/metajar/sanzu-connect:0.2.0`, `ghcr.io/metajar/sanzu-goflow2:0.2.0`) and are the
+chart's defaults: nothing to build. Only to use a registry of your own, build and push them:
 
 ```sh
 make connect-image goflow2-image
@@ -106,7 +107,8 @@ cp -n values.yaml values-before-0.2.0.yaml
 
 Edit `values.yaml`:
 
-- Set `images.connect` and `images.goflow2` to the images of step 2 (add `imagePullSecrets` for a private registry).
+- Remove `images.connect` and `images.goflow2` if they are set, so that the chart's own images are used, or set them to
+  your images of step 2 (add `imagePullSecrets` for a private registry).
 - Delete `connect.pipeline.inputBatchCount` and `inputBatchPeriod` if present: they fail the render.
 - If it sets `connect.resources.limits.memory` (the 0.1.1 default was `3Gi`): exactly-once, the new default, runs in
   `1Gi`. A value you set is kept.
