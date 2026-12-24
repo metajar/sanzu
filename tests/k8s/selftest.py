@@ -445,6 +445,49 @@ def chaos_log_time_and_parser(env):
        "keeper-insert is a fault but not part of `all`")
 
 
+@test
+def drain_alert_is_excused_only_when_everything_else_is_right(env):
+    ch = env.mod("chaos")
+    U = ["SanzuSinkUnverified"]
+    eq(ch.drain_alert_expected(U, True, ["no_log", "no_log"])[0], True)
+    eq(ch.drain_alert_expected(U, True, ["not_in_claim"])[0], True)
+    eq(ch.drain_alert_expected(U, False, ["no_log"])[0], False, "another check failed")
+    eq(ch.drain_alert_expected(U, True, [])[0], False, "no line explains the alert")
+    for r in ("gave_up", "data_error", "other_insert", "?"):
+        eq(ch.drain_alert_expected(U, True, ["no_log", r])[0], False, r)
+    eq(ch.drain_alert_expected(["SanzuRollupMismatch"], True, ["no_log"])[0], False)
+    eq(ch.drain_alert_expected(["SanzuRollupMismatch"] + U, True, ["no_log"])[0], False, "a second alert")
+    ok('if integrity and "drain_started" in fault_info:' in ch.__source__, "for the experiment drain alone")
+    with tempfile.NamedTemporaryFile("w", suffix=".log") as f:
+        f.write('t level=warning msg="rows found stored; x reason=no_log detail=no_log: a verify_rollups=--from 1"\n'
+                't level=warning msg="rows are stored reason=gave_up detail=b verify_rollups=--from 1"\n'
+                't level=warning msg="unknown verify_rollups=--from 1"\n'
+                't level=warning msg="the server logs do not say reason=x compare=--from 1"\n')
+        f.flush()
+        eq(ch.unverified_reasons([f.name]), ["no_log", "gave_up", "?"])
+
+
+@test
+def an_older_integrity_alert_must_clear_first(env):
+    ch = env.mod("chaos")
+    clock, answers = [0.0], [["SanzuSinkUnverified"], ["SanzuSinkUnverified", "SanzuUnknownExporter"], ["SanzuUnknownExporter"]]
+    ch.now, ch.log = lambda: clock[0], lambda *_: None
+    old, ch.time = ch.time, types.SimpleNamespace(sleep=lambda n: clock.__setitem__(0, clock[0] + n))
+    try:
+        lab = types.SimpleNamespace(cl=types.SimpleNamespace(prom=lambda q: [{"metric": {"alertname": x}} for x in answers.pop(0)]))
+        ch.wait_no_integrity_alert(lab)
+        eq((clock[0], answers), (120.0, []))
+        lab.cl.prom = lambda q: [{"metric": {"alertname": "SanzuSinkUnverified"}}]
+        try:
+            ch.wait_no_integrity_alert(lab)
+        except ch.RunError as e:
+            ok("SanzuSinkUnverified" in str(e))
+        else:
+            raise AssertionError("started although the alert never cleared")
+    finally:
+        ch.time = old
+
+
 # ---- the lock ---------------------------------------------------------------------------------------------
 class FakeKube:
     """kubectl for the lock only: one namespace, ConfigMaps in a dict."""
@@ -2063,6 +2106,18 @@ mutant("keeper-insert starts without sanzu_unit", "chaos",
        ["keeper_insert_refuses_without_sanzu_unit"])
 mutant("the sanzu_unit check is not called", "chaos",
        [("            require_sanzu_unit(lab)\n            lab.kmem", "            lab.kmem")], ["keeper_insert_refuses_without_sanzu_unit"])
+
+
+mutant("drain: the alert is excused although another check failed", "chaos",
+       [("    if not others_ok:", "    if False:")], ["drain_alert_is_excused_only_when_everything_else_is_right"])
+mutant("drain: the alert is excused for any reason", "chaos",
+       [("    if other:", "    if False:")], ["drain_alert_is_excused_only_when_everything_else_is_right"])
+mutant("drain: the alert is excused without a line in the log", "chaos",
+       [("    if not reasons:", "    if False:")], ["drain_alert_is_excused_only_when_everything_else_is_right"])
+mutant("drain: every integrity alert is excused", "chaos",
+       [('    if integrity != ["SanzuSinkUnverified"]:', "    if False:")], ["drain_alert_is_excused_only_when_everything_else_is_right"])
+mutant("an experiment starts under an older integrity alert", "chaos",
+       [("        if not up:\n", "        if True:\n")], ["an_older_integrity_alert_must_clear_first"])
 
 
 mutant("a different --context is accepted", "keeper_hit",

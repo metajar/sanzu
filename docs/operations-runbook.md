@@ -557,7 +557,10 @@ It also counts the first counts of a fresh process (the counter exists at 0 from
 
 **Check.** Every unverified count has one WARN with the attribute `verify_rollups`, ready to paste: `--from '...' --to '...'`. For `other_insert` it names the whole day, because the other INSERT's rows are not known. `verify_rollups.sh` refuses a `--to` that has not ended, so for the current day set `--to` to the last full hour. A token that could not be checked at all is counted apart: [SanzuSinkRollupsUnchecked](#sanzusinkrollupsunchecked). `rate(sanzu_sink_rollup_heals_total[1h])` by `result`; `mv_ok` and `healed` are fine. For any other result, `SanzuRollupMismatch` reports the affected hours about 30 minutes after the hour ends. For `no_log`: `SELECT count() FROM system.query_log` and `system.part_log` as `sanzu_ingest` (both tables must exist, be enabled, and be granted to it by column, `event_date` of `part_log` included: `users.xml`, or `chi.yaml` in the chart).
 
-**After a ClickHouse crash: counted, often not short.** A crashed replica loses the part_log and query_log rows it had not flushed.
+**After a ClickHouse crash or a node drain: counted, often not short.** A crashed replica loses the part_log and query_log rows it had not flushed.
+A drained node takes its replica's logs away until the replica is back. If the Connect that wrote to this replica was on the same node, its successor
+cannot read the proof and counts the last INSERTs before the drain (measured on Kubernetes, 0.2.0: 2 counted `no_log`, 8 unchecked, so
+`SanzuSinkUnverified` and `SanzuSinkRollupsUnchecked` both fired; 0 rows short). Run `clickhouse/verify_rollups.sh` for the hours once they have ended: exit 0 means nothing to do.
 For about 12 minutes afterwards (`identical_retry_timeout` + 2 min; the alert then stays up to 30 minutes) a heal that meets parts committed shortly before the crash cannot prove their rollup pushes and counts them
 (`no_log`, `not_in_claim`), and `SanzuSinkUnverified` (`kind="rollups"`) fires, even when the rollups are right (measured in the fault
 tests on d278311: 1 and 0 counted, 0 rows short, by `connect-kill` 80 and 53 s after a SIGKILL of a replica; 11 and 19 under the
