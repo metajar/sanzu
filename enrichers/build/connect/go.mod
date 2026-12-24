@@ -11,8 +11,8 @@ require (
 	github.com/metajar/sanzu/enrichers v0.0.0
 	github.com/metajar/sanzu/enrichers/sink v0.0.0
 	github.com/oschwald/geoip2-golang v1.13.0
-	github.com/redpanda-data/benthos/v4 v4.85.0
-	github.com/redpanda-data/connect/v4 v4.121.0
+	github.com/redpanda-data/benthos/v4 v4.86.0
+	github.com/redpanda-data/connect/v4 v4.124.0
 	github.com/twmb/franz-go v1.22.2
 	github.com/twmb/franz-go/pkg/kadm v1.19.0
 	github.com/twmb/franz-go/pkg/kfake v0.0.0-20261013022759-7b6cac30a57a
@@ -27,7 +27,7 @@ require (
 	connectrpc.com/connect v1.21.0 // indirect
 	cuelang.org/go v0.17.1 // indirect
 	github.com/IBM/sarama v1.61.1 // indirect
-	github.com/Jeffail/checkpoint v1.1.0 // indirect
+	github.com/Jeffail/checkpoint v1.1.1 // indirect
 	github.com/Jeffail/gabs/v2 v2.7.0 // indirect
 	github.com/Jeffail/grok v1.1.0 // indirect
 	github.com/Jeffail/shutdown v1.1.0 // indirect

@@ -100,7 +100,7 @@ The chart refuses to render when the Connect ConfigMap files exceed 900 KiB. Con
 
 ## Connect image
 
-Connect runs the Sanzu build of Redpanda Connect 4.121.0 (`enrichers/build/`: Apache-2.0 components plus the enrichers), `images.connect`, default `ghcr.io/metajar/sanzu-connect` with the chart's `appVersion` as tag. The licence texts of what the image holds, and where the sources are, are in its `/licenses` directory (also in `sanzu-goflow2`). To use an image of your own instead, build it with `make connect-image`, push it to your registry and point `images.connect` at it:
+Connect runs the Sanzu build of Redpanda Connect 4.124.0 (`enrichers/build/`: Apache-2.0 components plus the enrichers), `images.connect`, default `ghcr.io/metajar/sanzu-connect` with the chart's `appVersion` as tag. The licence texts of what the image holds, and where the sources are, are in its `/licenses` directory (also in `sanzu-goflow2`). To use an image of your own instead, build it with `make connect-image`, push it to your registry and point `images.connect` at it:
 
 ```sh
 make connect-image

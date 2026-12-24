@@ -77,7 +77,7 @@ generator x2 --udp 2055--> goflow2 --protobuf--> Kafka flows-raw --> Connect --H
 | `goflow2-netstat` | node-exporter 1.13.1 | `goflow2:9100/metrics` (not published) | Kernel UDP counters of goflow2's network namespace (UDP loss ahead of goflow2). |
 | `generator` (x2) | nflow-generator | n/a | NetFlow v5 mock exporters, about 40 flows/s total. |
 | `flowgen` | python 3.13 (`generator/flowgen.py`) | n/a | Demo exporters edge-2 to edge-5: sFlow, NetFlow v9, IPFIX with sampling rates and inventory interfaces. |
-| `connect` | Sanzu build of Redpanda Connect 4.121.0 | `connect:4195` (`/ready`, `/metrics`) | Consumer group `sanzu-connect`. |
+| `connect` | Sanzu build of Redpanda Connect 4.124.0 | `connect:4195` (`/ready`, `/metrics`) | Consumer group `sanzu-connect`. |
 | `grafana` | Grafana 13.3.2 + ClickHouse plugin 4.25.0 | `grafana:3000` | Datasources uid `clickhouse` (read-only user `grafana`) and `prometheus`. |
 | `prometheus` | Prometheus 3.16.0 | `prometheus:9090` | Scrapes every tier; rules from `prometheus/rules/`. |
 | `kafka-exporter` | kafka-exporter 1.11.0 | `kafka-exporter:9308/metrics` | Kafka brokers, topic offsets, consumer-group lag (Kafka has no native Prometheus endpoint). |

@@ -15,7 +15,7 @@ images:
   # your own, build it (`make goflow2-image`), push it to your registry and set this. The stock
   # netsampler/goflow2 image is refused (it has no -transport.kafka.acks/retry flags).
   goflow2: ghcr.io/metajar/sanzu-goflow2
-  # The Sanzu build of Redpanda Connect 4.121.0 (enrichers/build/). Without a tag the chart's
+  # The Sanzu build of Redpanda Connect 4.124.0 (enrichers/build/). Without a tag the chart's
   # appVersion is used. To use your own, build it (`make connect-image`), push it to your
   # registry and set this. The stock redpandadata/connect image is refused.
   connect: ghcr.io/metajar/sanzu-connect

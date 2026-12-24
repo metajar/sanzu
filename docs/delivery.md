@@ -156,16 +156,14 @@ some and not others can leave the rollups double-counted or short.
 A delete of single addresses ([schema.md](schema.md#deleting-raw-rows-gdpr-style)) normally removes only part of an INSERT's rows, so the unit
 stays visible, so no unit goes missing (an INSERT whose rows all matched would remove its unit: raise the generation first, as above).
 
-### Redpanda Connect patch
+### Redpanda Connect version
 
-Redpanda Connect v4.121.0's `kafka_franz` input can rebuild the tracker of a partition it has just lost, from a fetch it had already received,
+Redpanda Connect v4.121.0's `kafka_franz` input could rebuild the tracker of a partition it had just lost, from a fetch it had already received,
 and then commit an offset for that partition over the new owner's commit. In a fault run this left a committed offset stuck behind (permanent lag
-on an idle partition); it is also where the holes in an old owner's stream came from. The Sanzu Connect image is built with a patch
-(`enrichers/build/connect/patches/`), pinned to Connect v4.121.0 and to the sha256 of the two source files it changes, so a Connect upgrade
-fails the build until the patch is redone or dropped. An upstream issue is written
-([UPSTREAM-ISSUE.md](../enrichers/build/connect/patches/UPSTREAM-ISSUE.md)) and not filed. Residual: a revoke between `PollFetches` returning and
-the poll loop reading the revocation count is still missed. The patch narrows the zombie window; it does not replace the unit index, since
-zombies remain (blocks already in flight, a paused process, identical retries).
+on an idle partition). Sanzu 0.2.0 patched it; v4.124.0, which Sanzu builds from now, fixes it upstream, so the patch is gone. The regression test
+stays (`enrichers/build/connect/kafkapatch/`). Residual, by the upstream source: a whole rebalance that completes between a poll returning and
+the reader taking its epoch is not covered. The fix narrows the zombie window; it does not replace the unit index, since zombies remain (blocks
+already in flight, a paused process, identical retries).
 
 **Bento** v1.23.0's `kafka_franz` creates trackers the same way and has no revoked flag at all (source reading; not reproduced). It is not
 patched: an open item for Bento users. The unit index protects raw against its zombies; its offset commits are not protected.
@@ -393,7 +391,7 @@ lightweight `DELETE` on raw (see [schema](schema.md)).
 
 The sink changes (unit tokens, generations, holds) do not affect at-least-once mode: `pipeline-at-least-once.yaml` inserts through Connect's
 `http_client` output, not the sink. It only gets the column `sanzu_unit` (0 in its rows) and the projection `prov_units` from the migrations,
-and the [`kafka_franz` patch](#redpanda-connect-patch) in the Sanzu Connect image.
+and the [`kafka_franz` fix](#redpanda-connect-version) in the Sanzu Connect image.
 
 ### Upgrading a cluster that ran the pre-release exactly-once sink
 

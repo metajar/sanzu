@@ -12,7 +12,7 @@
 # or through deploy/docker/compose.yaml (include list).
 services:
   connect:
-    # The Sanzu build of Redpanda Connect 4.121.0 (enrichers/build/Dockerfile):
+    # The Sanzu build of Redpanda Connect 4.124.0 (enrichers/build/Dockerfile):
     # connect/processors/enrich_plugins.yaml needs it. `make up` builds it.
     image: sanzu-connect:${SANZU_VERSION:-dev}
     build:

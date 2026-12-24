@@ -1,5 +1,6 @@
-// Package kafkapatch tests the patches to Redpanda Connect's kafka_franz input
-// (../patches). It needs the patched module: without it the test fails.
+// Package kafkapatch tests the Redpanda Connect module we build from: its
+// kafka_franz input, and our replacement for its service accounts (../patches,
+// needs the patched module).
 //
 //	go test -modfile="$(sh patches/apply.sh /tmp/sanzu-mod)" ./kafkapatch/
 package kafkapatch
@@ -21,12 +22,9 @@ import (
 )
 
 // A member that loses a partition while its poll loop still holds records of it
-// must not commit over the new owner.
+// must not commit over the new owner. Connect v4.121.0 did (we patched it);
+// fixed upstream by v4.124.0.
 func TestStaleCommitAfterRevoke(t *testing.T) {
-	if raceEnabled {
-		// upstream's flush timer reads the batcher unlocked (patches/UPSTREAM-ISSUE.md)
-		t.Skip("upstream data race in kafka_franz: run without -race (tests/connect_patches.sh)")
-	}
 	const topic, group = "flows-raw", "g"
 	c, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(2, topic))
 	if err != nil {

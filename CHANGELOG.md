@@ -7,6 +7,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 
 ## [Unreleased]
 
+### Changed
+
+- The Sanzu Connect image is built from Redpanda Connect 4.124.0 (was 4.121.0). It has its own fix for offsets committed over the new owner of a
+  partition, so our patch of the Kafka input is gone.
+
 ## [0.2.0] - 2026-12-24
 
 Each Kafka record is now stored once in raw flows, the new native pipeline needs about a seventh of the CPU of the old one, old raw flows

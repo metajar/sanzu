@@ -1,4 +1,4 @@
-// Command sanzu-connect is Redpanda Connect v4.121.0 with only the Apache-2.0
+// Command sanzu-connect is Redpanda Connect v4.124.0 with only the Apache-2.0
 // components the Sanzu configs use, plus the `sanzu_enrichers` processor and the
 // enrichers listed in imports.go. Build it with enrichers/build/Dockerfile.
 // Licence exception: upstream's Apache-2.0 Kafka package imports one Redpanda
@@ -37,7 +37,7 @@ import (
 
 // Set by the linker (enrichers/build/Dockerfile).
 var (
-	version   = "4.121.0-sanzu"
+	version   = "4.124.0-sanzu"
 	dateBuilt = ""
 )
 
