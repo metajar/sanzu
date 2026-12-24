@@ -119,7 +119,7 @@ Edit `values.yaml`:
 - If `connect.dataVolume` names a PVC or ConfigMap, make sure it exists. Do not use `connect.sampleData` for real traffic.
 - If you have Connect changes to hold back, set them here: `connect.delivery`, `connect.pipeline.mode`
   ([below](#the-native-pipeline-and-the-fallback)). Every other new value has a default
-  ([list](../CHANGELOG.md#020---2026-12-12)).
+  ([list](../CHANGELOG.md#020---2026-12-24)).
 
 Do **not** swap in [`production-values.yaml`](../deploy/helm/examples/production-values.yaml) as part of an upgrade: it is a
 starting point for a new install, and its shard count and volume sizes differ from the defaults (changing them on a

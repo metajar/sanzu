@@ -150,7 +150,7 @@
 
 <p>What each version of Sanzu contains. Newest first. The full record is <a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md"><code>CHANGELOG.md</code></a>. Terms such as Kafka, ClickHouse and DLQ are in the <a href="../learn/glossary.html">glossary</a>; the dead-letter queue (DLQ) is the Kafka topic that holds records Sanzu could not store.</p>
 
-<h2 id="v0.2.0">0.2.0 · 2026-12-12</h2>
+<h2 id="v0.2.0">0.2.0 · 2026-12-24</h2>
 <p>Adds operations monitoring (Kafka lag in records and time, retention headroom, 23 operations alerts and a Sanzu operations dashboard) and accuracy guards. Delivery into ClickHouse is exactly-once for raw flows by default; the 0.1.x at-least-once pipeline stays as a selectable mode. Raw flows move to a cold disk after 3 days, and heavy searches get their own query lane. This release has migrations and needs Connect stopped during the upgrade: from 0.1.1, follow the <a href="https://github.com/metajar/sanzu/blob/main/docs/upgrade-0.2.0.md">upgrade guide</a>.</p>
 <h3 id="v020-added">Added</h3>
 <ul>
@@ -337,7 +337,7 @@
 <aside class="toc" aria-labelledby="toc-heading">
   <p class="toc-heading" id="toc-heading">On this sheet</p>
   <ol>
-    <li><a href="#v0.2.0">0.2.0 · 2026-12-12</a>
+    <li><a href="#v0.2.0">0.2.0 · 2026-12-24</a>
       <ol>
         <li><a href="#v020-added">Added</a></li>
         <li><a href="#v020-changed">Changed and removed</a></li>

@@ -7,7 +7,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-12-12
+## [0.2.0] - 2026-12-24
 
 Each Kafka record is now stored once in raw flows, the new native pipeline needs about a seventh of the CPU of the old one, old raw flows
 move to a second disk, and there are alerts for lag, loss and wrong rollups. The upgrade needs a window with Connect stopped; Kafka keeps the flows
