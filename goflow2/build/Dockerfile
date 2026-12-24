@@ -7,7 +7,7 @@
 ARG IMAGE_LICENSES="Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT AND MPL-2.0"
 # The final stage's base image, and the Sanzu release tag (= VERSION): /licenses/README.txt names both.
 ARG BASE_IMAGE=alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
-ARG SANZU_RELEASE=v0.2.0
+ARG SANZU_RELEASE=v0.2.1
 
 FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS build
 ARG GOFLOW2_TAG=v2.2.7

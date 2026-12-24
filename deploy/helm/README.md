@@ -255,6 +255,15 @@ Moving a release that has parts there is not supported and not tested.
 
 ### Upgrading an existing release
 
+From 0.2.0 to 0.2.1 there is no migration and no changed setting. Check out the new version and pass your own values file:
+
+```sh
+git fetch --tags && git checkout v0.2.1
+helm upgrade <release> deploy/helm/sanzu -n <namespace> -f values.yaml --wait --timeout 20m
+```
+
+If you set `images.connect` or `images.goflow2` yourself, put the new images there first. Connect and goflow2 roll, one pod after the other; Connect does not have to be stopped. With Docker, `git checkout v0.2.1 && make up`.
+
 From 0.1.1, follow [docs/upgrade-0.2.0.md](../../docs/upgrade-0.2.0.md#helm): the new ClickHouseInstallation has to be applied and Connect stopped around `helm upgrade`, so a plain `helm upgrade` is not enough. Without the ClickHouseInstallation applied first, the migration Job waits, says that the policy is missing, and fails the upgrade after `migrations.waitTimeoutSeconds` with nothing applied. Parts stored before the upgrade stay on the data disk until they expire.
 
 **Upgrade tested on k3s:** on 2026-12-12 the guide's Helm steps were followed end to end on the 3-node k3s lab (k3s v1.37.3, 2 shards x 2 replicas, Helm 4), from 0.1.1 (Helm rev 28) to the 0.2.0 release candidate images `rc-704beae`; the run produced 6 corrections to the guide. Untested: the corrected guide in one full run (the corrections came after it: step 6's `set-last-applied` was checked piece by piece, the new waits and checks of steps 8 and 9 by `bash -n` and the rendered resource names), Helm 3, GitOps tools.
@@ -824,6 +833,7 @@ make test-helm   # no cluster, ~10 s: helm lint --strict, render every tests/hel
                  # kubeconform -strict (k8s 1.35 + Strimzi/Altinity/prometheus-operator/cert-manager CRDs),
                  # tests/helm/assert_*.py contract checks; part of the default suite
 SANZU_KIND_FROM=v0.1.1 tests/helm_kind.sh   # slow: the upgrade from 0.1.1 by docs/upgrade-0.2.0.md
+SANZU_KIND_FROM=v0.2.0 tests/helm_kind.sh   # slow: the upgrade from 0.2.0, a plain helm upgrade
 SANZU_KIND_COLD=1 tests/helm_kind.sh        # slow: fresh install with coldStorage.enabled
 make helm-kind   # slow, needs Docker: kind cluster, operators, chart, generator, single-pod kills,
                  # acked-data and backup checks, cluster deleted afterwards; not in the default suite

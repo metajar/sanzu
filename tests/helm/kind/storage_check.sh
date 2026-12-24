@@ -267,7 +267,10 @@ upgrade_from() {
     mkdir -p "$old" "$run"
     git archive "$SANZU_KIND_FROM" | tar -x -C "$old"
     phase "install $SANZU_KIND_FROM"
-    helm install "$REL" "$old/deploy/helm/sanzu" -n "$NS" -f "$old/tests/helm/kind-values.yaml" --timeout 20m \
+    # 0.1.1 has no cold storage; its guide turns it on. From 0.2.0 on it is on from the start.
+    : >"$work/from.yaml"
+    [ "$SANZU_KIND_FROM" = v0.1.1 ] || printf 'clickhouse:\n  coldStorage:\n    enabled: true\n    size: 1Gi\n' >"$work/from.yaml"
+    helm install "$REL" "$old/deploy/helm/sanzu" -n "$NS" -f "$old/tests/helm/kind-values.yaml" -f "$work/from.yaml" --timeout 20m \
         >"$work/helm-install.log" 2>&1 || { cat "$work/helm-install.log" >&2; stuck_now; die "helm install of $SANZU_KIND_FROM failed"; }
     wait_tiers
     note "installed $SANZU_KIND_FROM ($(git rev-parse --short "$SANZU_KIND_FROM^{commit}")); migrations: $(chq "SELECT uniqExact(version) FROM sanzu.schema_migrations WHERE version NOT LIKE 'started:%'") applied"
@@ -295,7 +298,12 @@ upgrade_from() {
     producer e2e-during wAACTg==   # keeps writing to Kafka through the whole upgrade
 
     phase "upgrade by the upgrade guide"
-    block=$(upgrade_block) || die "docs/upgrade-0.2.0.md: a Helm step's shell block is missing"
+    if [ "$SANZU_KIND_FROM" = v0.1.1 ]; then
+        block=$(upgrade_block) || die "docs/upgrade-0.2.0.md: a Helm step's shell block is missing"
+    else   # deploy/helm/README.md, "Upgrading an existing release": the same command, and nothing else
+        cat "$old/tests/helm/kind-values.yaml" >"$run/values.yaml"
+        block='helm upgrade "$REL" deploy/helm/sanzu -n "$NS" -f values.yaml -f "$work/from.yaml" -f "$work/images.yaml" --wait --timeout 20m'
+    fi
     ln -s "$root/deploy" "$run/deploy"
     # The block runs as written. One addition an operator makes by hand: their own images.connect in
     # values.yaml (the guide says so); here the image built from this tree.

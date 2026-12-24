@@ -82,7 +82,7 @@ generator x2 --udp 2055--> goflow2 --protobuf--> Kafka flows-raw --> Connect --H
 | `prometheus` | Prometheus 3.16.0 | `prometheus:9090` | Scrapes every tier; rules from `prometheus/rules/`. |
 | `kafka-exporter` | kafka-exporter 1.11.0 | `kafka-exporter:9308/metrics` | Kafka brokers, topic offsets, consumer-group lag (Kafka has no native Prometheus endpoint). |
 
-Both Sanzu builds are built locally by the Docker stack; on Kubernetes the chart takes them from `images.connect` (`ghcr.io/metajar/sanzu-connect`) and `images.goflow2` (`ghcr.io/metajar/sanzu-goflow2`). Upgrading a 0.1.1 install, Docker or Helm: [docs/upgrade-0.2.0.md](docs/upgrade-0.2.0.md).
+Both Sanzu builds are built locally by the Docker stack; on Kubernetes the chart takes them from `images.connect` (`ghcr.io/metajar/sanzu-connect`) and `images.goflow2` (`ghcr.io/metajar/sanzu-goflow2`). Upgrading from 0.2.0: [deploy/helm/README.md](deploy/helm/README.md#upgrading-an-existing-release); from 0.1.1, Docker or Helm: [docs/upgrade-0.2.0.md](docs/upgrade-0.2.0.md).
 
 The `flows` columns are listed in [docs/schema.md](docs/schema.md). Enrichment (processors, data, metrics, GeoIP options) is described in [docs/enrichment.md](docs/enrichment.md). [Enrichers](docs/enrichers.md) add columns from NetBox, a customer table or your own source (off by default; `make up-enrichers` shows them).
 

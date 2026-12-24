@@ -12,7 +12,7 @@
 ARG IMAGE_LICENSES="Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND LicenseRef-Creative-Commons AND MIT AND MPL-2.0"
 # The runtime base image, and the Sanzu release tag (= VERSION): /licenses/README.txt names both.
 ARG BASE_IMAGE=busybox:1.38.0-glibc@sha256:99813cb178ace2cd9c6c53ee3bddef5d2f5708aa438335111d7a9e3c5e1aaebe
-ARG SANZU_RELEASE=v0.2.0
+ARG SANZU_RELEASE=v0.2.1
 
 FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS gotools
 ENV GOTOOLCHAIN=local GOFLAGS=-buildvcs=false

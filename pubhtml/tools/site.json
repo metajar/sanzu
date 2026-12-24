@@ -2,7 +2,7 @@
   "base_url": "https://sanzu.henrynetworks.com",
   "repo": "https://github.com/metajar/sanzu",
   "branch": "main",
-  "documents_version": "0.2.0",
+  "documents_version": "0.2.1",
   "sections": [
     {"title": "Overview", "pages": [
       ["index.html", "Sanzu at a glance"]

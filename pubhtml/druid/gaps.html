@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.2.0">rev 0.2.0</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.2.1">rev 0.2.1</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -142,7 +142,7 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Coming from Apache Druid</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>3 of 3</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.2.0</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.2.1</dd></div>
   <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/research/druid-v2/migration-guide.md">docs/<wbr>research/<wbr>druid-v2/<wbr>migration-guide.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/research/druid-v2/recommendations.md">docs/<wbr>research/<wbr>druid-v2/<wbr>recommendations.md</a><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md">docs/<wbr>benchmarks/<wbr>insert-faults.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/<wbr>rollups.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/<wbr>schema.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
@@ -232,7 +232,7 @@
 <ul>
   <li><strong>There is no tested procedure to remove duplicate raw rows.</strong> In at-least-once mode raw can hold a block twice. In 7 of 20 repeated <code>ch-kill</code> runs raw was above some rollups (not a stable rate); reconciliation reports the difference and the audit counts duplicates.</li>
   <li><strong>Less Connect headroom at 16,000 flows/s.</strong> Load test B run on the accuracy-guard branch failed once (14,844 rows/s) and passed once by 12 rows/s, with consumer lag far above 0.1.1's run. An earlier note here said roughly 9% more Connect CPU per row; that figure came from starved runs and is withdrawn: at 8,000 flows/s under shared load, two valid pairs gave -2.3% and +4.7% Connect CPU per row, so no 9% gap is visible, and two pairs are too few to bound it (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">load-test-b.md</a>). The provenance fields measured +1.7% in an isolated micro-benchmark. The load-test sizing figures on this site are still 0.1.1's (<a href="../operate/sizing.html">Sizing and scaling</a>).</li>
-  <li><strong>Connect and goflow2 are Sanzu builds.</strong> <code>sanzu-connect</code> is the same upstream Redpanda Connect 4.121.0 plus the enrichers; <code>sanzu-goflow2</code> is goflow2 v2.2.7 with producer flags. The chart render fails with either stock image. Publish or mirror the Sanzu images first.</li>
+  <li><strong>Connect and goflow2 are Sanzu builds.</strong> <code>sanzu-connect</code> is upstream Redpanda Connect 4.124.0 plus the enrichers; <code>sanzu-goflow2</code> is goflow2 v2.2.7 with producer flags. The chart render fails with either stock image. Publish or mirror the Sanzu images first.</li>
   <li><strong>A new column ahead of its migration holds the rows.</strong> A row with a field the table has no column for is held and retried until the migration is applied. Lag rises meanwhile, and <code>flows-raw</code> retention (48 hours) is the deadline.</li>
 </ul>
 
@@ -245,7 +245,7 @@
   <a class="pager-prev" href="../druid/migration.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Move a Druid NetFlow setup</span></a>
   <a class="pager-next" href="../operate/helm-install.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Install on Kubernetes</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/druid/gaps.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/druid/gaps.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.2.0</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/druid/gaps.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/druid/gaps.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.2.1</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->
