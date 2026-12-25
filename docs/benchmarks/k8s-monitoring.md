@@ -37,7 +37,7 @@ Every Prometheus expression of **Pipeline health** (21 panels) and **Sanzu opera
 | CPU vs limit per pod (limit series) | `connect.resources.limits.cpu` unset in the lab values (only memory is limited), so kube-state-metrics has no CPU limit series | no |
 | Kafka / ClickHouse disk: predicted time until full | the rules need 1 h of history and a shrinking filesystem; empty until 18:52 (Prometheus started 17:51), then Kafka 36 / 73 / 164 h and ClickHouse 36 / 73 / 74 / 159 h | no |
 
-Not checked through Grafana: the two ClickHouse-datasource panels ("Duplicate rows by Kafka offset", "Kafka offsets without a stored row") and the Grafana UI itself, because the Grafana admin secret was not read for this check. What was shown instead: the Grafana pod reaches `http://kube-prometheus-stack-prometheus.monitoring.svc:9090` (the provisioned datasource URL, from `grafana.prometheusUrl`) and gets `up` results. The underlying metrics, `sanzu_provenance_duplicate_rows` = 0 on all 4 replicas, `sanzu_rollup_mismatch_hours` = 0.
+Not checked through Grafana: the two ClickHouse-datasource panels ("Duplicate rows by Kafka offset", "Kafka offsets without a stored row") and the Grafana UI itself, because access to the Grafana admin secret was not granted for this check. What was shown instead: the Grafana pod reaches `http://kube-prometheus-stack-prometheus.monitoring.svc:9090` (the provisioned datasource URL, from `grafana.prometheusUrl`) and gets `up` results. The underlying metrics, `sanzu_provenance_duplicate_rows` = 0 on all 4 replicas, `sanzu_rollup_mismatch_hours` = 0.
 
 ## Controlled alert tests
 

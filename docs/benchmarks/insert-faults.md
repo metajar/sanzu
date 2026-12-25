@@ -188,7 +188,7 @@ both. The hole came from Redpanda Connect's `kafka_franz` rebuilding the tracker
 >
 > The verdicts rest on `already_stored`, not on the unstored share at the moment of the join. What the other cited faults showed (`connect-kill`, `lost-reply`, `retry-block`, `group-reset`, `replica-down-*`, the rebalance join and stall) met live work. Final runs now print a per-fault `hit:` line.
 
-**The harness clears all deduplication records between faults, symmetrically (exactly-once).** (Today the harness instead raises the generation after each fault, with Connect stopped; this paragraph describes the harness of the runs on this page.) This is test hygiene, not an operator procedure
+**The harness clears all deduplication records between faults, symmetrically (exactly-once).** (Today the harness instead raises the generation after each fault, with Connect stopped; this paragraph describes the earlier harness.) This is test hygiene, not an operator procedure
 ([runbook](../operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)). Between faults, with Connect stopped, the harness sets `replicated_deduplication_window` to 0 on
 `flows_local`, the three rollup locals and the two sketch locals, waits until all six tables hold no record, restores the window, and starts Connect (at window 0 the cleanup thread removes every record within one cleanup period, 46 s measured, and an INSERT at window 0 writes none; if no record is held, nothing is cleared). Empty
 everywhere is the same everywhere, which is what the sink assumes. An operator must not do any of this ([runbook](../operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)).

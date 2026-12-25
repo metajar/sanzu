@@ -30,7 +30,7 @@ text, array or high-churn: see above.
 
 ## Numbers (counts, not load sensitive)
 
-Data: `data/wave-b/flows_A.native.zst` (U1's `LOADTEST_ENRICHERS=1` zipf run,
+Data: `data/wave-b/flows_A.native.zst` (not in the repository; U1's `LOADTEST_ENRICHERS=1` zipf run,
 3,000,000 rows, 11:48:18-11:55:59), loaded into a scratch table of a stack with migrations 0001-0302.
 
 ```

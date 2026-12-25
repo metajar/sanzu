@@ -40,7 +40,7 @@ python3 loadtest/study/prefix_rollup.py bytes --one-hour      # real SummingMerg
 python3 loadtest/study/prefix_rollup.py verdict --rows-per-raw 0.6901 --rollup-bytes-per-row 11.91 --raw-bytes-per-row 39.22
 ```
 
-Data: `data/wave-b/flows_A.native.zst`, 3,000,000 rows, zipf defaults (100k
+Data: `data/wave-b/flows_A.native.zst` (not in the repository), 3,000,000 rows, zipf defaults (100k
 src/dst addresses, 20k AS pairs, skew 1.0), enrichers on. The prefix expression is total (no throwing case, so
 an MV built on it cannot fail on rows raw accepts, exactly-once condition 2):
 `IPv6CIDRToRange(addr, if(addr BETWEEN ::ffff:0.0.0.0 AND ::ffff:255.255.255.255, 120, 48)).1`; the family is

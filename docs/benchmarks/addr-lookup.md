@@ -53,7 +53,7 @@ subcommand). The study runs on scratch tables in database `sanzu_study`, never o
 
 ### Dataset
 
-`data/wave-b/flows_A.native.zst` (3,000,000 rows, zipf defaults, enrichers on;
+`data/wave-b/flows_A.native.zst` (not in the repository; 3,000,000 rows, zipf defaults, enrichers on;
 see its README) loaded into `sanzu_study.src`, then scaled to **102,000,000 rows** inside ClickHouse:
 
 ```

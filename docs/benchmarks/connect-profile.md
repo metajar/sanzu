@@ -23,7 +23,7 @@ shared physical host is the likely cause; it was not measured. Consequences for 
 
 ## Method
 
-Per (mode, rate): fresh stack (`down -v`), image `sanzu-connect:pp1-<sha>` 2 Connect replicas x 5 CPUs, 1G memory, ClickHouse 2 x 3 CPUs,
+Per (mode, rate): fresh stack (`down -v`), image `sanzu-connect:pp1-<sha>`, 2 Connect replicas x 5 CPUs, 1G memory, ClickHouse 2 x 3 CPUs,
 Kafka 2, loader 1 (`loadtest/compose.override.yaml`), bench fleet data, pool mode, `http.debug_endpoints=true`. Loader started; 90 s after its first record:
 CPU profile of **both** replicas at the same time for 30 s, `/metrics` and cgroup counters before and after, then heap (after a GC), allocs and goroutine
 profiles, and ClickHouse `system.query_log`, `query_views_log`, `part_log` of both replicas over the same window. A `window` is therefore 33-35 s.

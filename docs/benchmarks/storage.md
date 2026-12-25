@@ -29,7 +29,7 @@ the codecs below are the starting point; this repository keeps the defaults.
 - **Bytes per flow** = `sum(data_compressed_bytes) / rows` over the active parts of a table after
   `OPTIMIZE TABLE ... FINAL`, per column from `system.parts_columns` (`column_data_compressed_bytes`,
   `column_data_uncompressed_bytes`), per rollup row and per raw row covered (rollup bytes / raw rows).
-- **Data**: the shared dataset `data/wave-b/flows_A.native.zst` (3,000,000
+- **Data**: the shared dataset `data/wave-b/flows_A.native.zst` (not in the repository; 3,000,000
   zipf rows, defaults, with the netbox and customer enrichers on, so the enricher columns are included;
   [rollup-ratio.md](rollup-ratio.md) has the exact command), loaded into `sanzu.flows_local` with
   `loadtest/study/dataset.sh` so the MVs fill the three rollups. The data of one replica is measured.

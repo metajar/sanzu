@@ -104,7 +104,7 @@ containers memory-limited to 1.8 GB. Study queries run on `clickhouse-01` over H
 All runs: `LOADTEST_KEEP=1 LOADTEST_CARDINALITY=zipf make bench-loadtest` (skew 1.0, 100,000 src/dst
 addresses, 20,000 src ports, 500 dst ports unless stated), then `loadtest/study/dataset.sh --export`
 of `sanzu.flows_local` of `clickhouse-01` (Native, zstd) to
-`data/wave-b-u1/<name>.native.zst`.
+`data/wave-b-u1/<name>.native.zst` (not in the repository).
 
 | Run | Command settings | Rows used | Enrichers |
 |---|---|---|---|
