@@ -87,7 +87,7 @@ The builders are byte-deterministic for a given epoch: `SOURCE_DATE_EPOCH=N conn
 | DB-IP Lite (free, CC BY 4.0, no account) | Real country + ASN data, refreshed monthly. | Run `connect/data/geoip/fetch-dbip.sh`, which downloads into the gitignored `connect/data/geoip/dbip/`, compiles `geoip.mmdb` and prints the two env lines. Attribution "IP Geolocation by DB-IP" is required wherever the data is shown. |
 | MaxMind GeoLite2 / GeoIP2 | Needs a MaxMind account and licence key. | Download Country (or City) and ASN (or ISP) `.mmdb` files, then run `python3 connect/data/tools/geoip_compile.py COUNTRY.mmdb ASN.mmdb connect/data/geoip/dbip/geoip.mmdb`. It prints the epoch. |
 
-To switch to a real DB, set these variables in the Connect environment and restart Connect. `deploy/docker/connect.yaml` passes both through from `.env` or the shell.
+To switch to a real DB, set these variables in `./.env` and run `make up`, which recreates Connect (a plain restart keeps the old environment). `deploy/docker/connect.yaml` passes both through.
 
 | Variable | Default (empty) | Meaning |
 |---|---|---|

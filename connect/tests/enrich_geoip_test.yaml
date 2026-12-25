@@ -6,7 +6,7 @@
 #   redpanda-connect test -r "/connect/processors/*.yaml" /connect/tests/enrich_geoip_test.yaml
 #
 # Every input is a full 43-column row (YAML merge of &row plus overrides) and
-# every output is compared on all 43 columns; the `bloblang` check also proves
+# every output is compared on all columns; the `bloblang` check also proves
 # the message is not errored, has exactly 43 keys and carries no leftover
 # metadata. Only src_country, dst_country, src_as, dst_as and enrich_missing
 # may differ from the input.

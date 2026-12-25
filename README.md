@@ -9,7 +9,7 @@
 
 *Named for the Sanzu River (三途の川), the river of three crossings: every flow crosses it on its way from the network to the dashboards.*
 
-Sanzu is a self-hosted NetFlow/IPFIX/sFlow pipeline. **goflow2** collects flows and publishes them to **Kafka**. **Redpanda Connect** decodes, normalizes and enriches them and writes them to a replicated **ClickHouse** cluster, which **Grafana** queries. Requirements and design are in the PRD: [docs/prd-netflow-pipeline.md](docs/prd-netflow-pipeline.md). This repo currently holds PRD milestones 1-3 and 5 - the full Docker stack with demo flow sources and monitoring, the schema with rollups and dashboards, the enrichment processors, and the Helm chart - plus the milestone 4 load-test harness and its measured verdict ([docs/benchmarks/load-test-b.md](docs/benchmarks/load-test-b.md)). The production pilot (milestone 6) and rollout are not part of it.
+Sanzu is a self-hosted NetFlow/IPFIX/sFlow pipeline. **goflow2** collects flows and publishes them to **Kafka**. **Redpanda Connect** decodes, normalizes and enriches them and writes them to a replicated **ClickHouse** cluster, which **Grafana** queries. Requirements and design are in the PRD: [docs/prd-netflow-pipeline.md](docs/prd-netflow-pipeline.md). This repository holds the full Docker stack with demo flow sources and monitoring, the schema with rollups and dashboards, the enrichment processors, the Helm chart, and the load-test harness and its measured verdict ([docs/benchmarks/load-test-b.md](docs/benchmarks/load-test-b.md)).
 
 ## Quick start
 

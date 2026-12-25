@@ -347,7 +347,7 @@ tests:
               consumergroup: 'sanzu-connect'
             exp_annotations:
               summary: 'Consumer group sanzu-connect membership changed 7 times in 30 minutes'
-              description: 'Members keep joining and leaving. Consumption pauses during rebalances and uncommitted batches are read again (duplicates).'
+              description: 'Members keep joining and leaving. Consumption pauses during rebalances and uncommitted batches are read again (duplicates in at-least-once mode).'
               runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkarebalancestorm'
 
   - name: 'rebalance near miss: 6 changes (three restarts)'
@@ -424,7 +424,7 @@ tests:
               instance: 'broker-0:9404'
             exp_annotations:
               summary: 'Broker broker-0:9404 leads 3 partitions below min.insync.replicas'
-              description: 'Writes with acks=all are refused for these partitions. goflow2 (acks=1) keeps writing to the leader alone, so records can be lost if that broker fails.'
+              description: 'Writes with acks=all are refused for these partitions. goflow2 uses acks=all: it retries for about 3 minutes, then drops the flows and counts them (goflow2_kafka_dropped_flows_total).'
               runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaunderminisr'
 
   - name: 'under min ISR near miss: 45 s, and a healthy broker'

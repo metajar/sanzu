@@ -274,7 +274,7 @@ kubectl -n <namespace> wait chi/<release> --for=jsonpath='{.status.status}'=Comp
 
 Connect does not have to be stopped for this one: the exactly-once output, the pipeline and the schema are the same in both versions. With Docker, `git checkout v0.2.1 && make up`.
 
-@@LAB@@
+**Tested** on 2026-12-25 on the k3s lab (2 shards x 2 replicas, Helm 4.3.2, about 50 flows/s, Connect running): 0 flows missing and 0 doubled over the upgrade, `flows_1m` and `flows_5m` equal to raw. The first try without `--force-conflicts` failed as described above.
 
 From 0.1.1, follow [docs/upgrade-0.2.0.md](../../docs/upgrade-0.2.0.md#helm): the new ClickHouseInstallation has to be applied and Connect stopped around `helm upgrade`, so a plain `helm upgrade` is not enough. Without the ClickHouseInstallation applied first, the migration Job waits, says that the policy is missing, and fails the upgrade after `migrations.waitTimeoutSeconds` with nothing applied. Parts stored before the upgrade stay on the data disk until they expire.
 

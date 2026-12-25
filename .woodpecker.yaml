@@ -37,7 +37,7 @@ when:
 variables:
   - &ci_image python:3.13.18-alpine3.24
   - &ci_setup >-
-      apk add --no-cache make curl coreutils docker-cli docker-cli-compose >/dev/null &&
+      apk add --no-cache make curl coreutils go docker-cli docker-cli-compose >/dev/null &&
       mkdir -p /srv/sanzu-ci/cache/tools &&
       rm -rf /srv/sanzu-ci/work && mkdir -p /srv/sanzu-ci/work/tmp &&
       cp -a . /srv/sanzu-ci/work/src &&
@@ -52,6 +52,7 @@ steps:
     volumes: *ci_volumes
     environment:
       TMPDIR: /srv/sanzu-ci/work/tmp
+      GOTOOLCHAIN: auto   # Alpine has an older Go; it downloads the version go.mod names
       SANZU_TOOLS_DIR: /srv/sanzu-ci/cache/tools
     commands:
       - *ci_setup
@@ -63,6 +64,7 @@ steps:
     network_mode: host
     environment:
       TMPDIR: /srv/sanzu-ci/work/tmp
+      GOTOOLCHAIN: auto   # Alpine has an older Go; it downloads the version go.mod names
       SANZU_TOOLS_DIR: /srv/sanzu-ci/cache/tools
     commands:
       - *ci_setup

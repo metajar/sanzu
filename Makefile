@@ -127,7 +127,7 @@ dlq-replay: ## Inspect/re-send flows-dlq on the running stack, e.g. ARGS="--dry-
 test-insert-faults: up ## Start the stack, then the at-least-once control of the fault matrix: nothing missing, rollups = raw, duplicates reported (~6 min; docs/benchmarks/insert-faults.md)
 	SANZU_DELIVERY=at-least-once python3 tests/insert_faults.py
 
-test-eo-faults: up ## Start the stack, then the exactly-once fault matrix: nothing missing, no duplicate in raw or the rollups, provenance 0/0 (~1.5 h; docs/benchmarks/insert-faults.md)
+test-eo-faults: up ## Start the stack, then the exactly-once fault matrix: nothing missing, no duplicate in raw or the rollups, provenance 0/0 (~1.5 to 2.5 h; docs/benchmarks/insert-faults.md)
 	SANZU_DELIVERY=exactly-once python3 tests/insert_faults.py
 
 test-eo-2shard: ## Recreate the stack as 2 shards x 2 replicas, run retry-block, connect-kill, rebalance-stall, group-reset and the shard balance, then remove it (~25 min)

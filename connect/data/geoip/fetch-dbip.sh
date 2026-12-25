@@ -73,6 +73,6 @@ epoch=$(python3 -I "$root/connect/data/tools/geoip_compile.py" \
   die "geoip_compile failed"
 
 echo "fetch-dbip: OK: $dest/geoip.mmdb" >&2
-echo "# enrich_geoip env (path as seen inside the Connect container; restart Connect after setting):"
+echo "# enrich_geoip env (path as seen inside the Connect container; put these in ./.env and run make up):"
 echo "GEOIP_DB=/connect/data/geoip/dbip/geoip.mmdb"
 echo "GEOIP_DB_EPOCH=$epoch"

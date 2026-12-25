@@ -1,7 +1,7 @@
 #!/bin/sh
 # CI entry point (.woodpecker.yaml). Usage: ci/run.sh check | suite
 #   check  stack-free tests: make test test-enrichment-degraded test-helm test-monitoring-rules test-release test-enrichers
-#          (needs Docker for the pinned tool images, python3, curl; no stack, no cluster)
+#          (needs Docker for the pinned tool images, python3, Go, curl; no stack, no cluster)
 #   suite  the full suite: make down, make smoke, every `test*` make target, make down
 #          (needs Docker and Compose; brings the whole stack up on this host; duration of
 #          the current target list not re-measured)

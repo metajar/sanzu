@@ -7,6 +7,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 
 ## [Unreleased]
 
+### Fixed
+
+- `make smoke` failed on a fresh clone, because it wanted a `.env` file. It uses the default ports now.
+- The text of `SanzuKafkaUnderMinIsr` said that goflow2 writes with acks=1. It uses acks=all: it retries, then drops and counts the flows.
+- Documentation: every page was checked against 0.2.1. The upgrade from 0.2.0 needs `--force-conflicts` with Helm 4 if the release came from 0.1.1,
+  and it restarts every pod.
+
 ## [0.2.1] - 2026-12-25
 
 Redpanda Connect 4.124.0 instead of 4.121.0. No migration, no new or changed setting, no change to the stored rows. goflow2 is unchanged; its image

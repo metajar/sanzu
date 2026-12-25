@@ -169,7 +169,7 @@ groups:
           severity: warning
         annotations:
           summary: 'Consumer group {{ $labels.consumergroup }} membership changed {{ $value }} times in 30 minutes'
-          description: 'Members keep joining and leaving. Consumption pauses during rebalances and uncommitted batches are read again (duplicates).'
+          description: 'Members keep joining and leaving. Consumption pauses during rebalances and uncommitted batches are read again (duplicates in at-least-once mode).'
           runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkarebalancestorm
 
   - name: sanzu-ops-kafka-brokers
@@ -187,7 +187,7 @@ groups:
           runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaunderreplicated
 
       # Fewer in-sync replicas than min.insync.replicas (broker JMX). acks=all writes fail then.
-      # goflow2 produces with acks=1, which Kafka still accepts, with fewer copies.
+      # goflow2 produces with acks=all: it retries for about 3 minutes, then drops and counts the flows.
       - alert: SanzuKafkaUnderMinIsr
         expr: |
           sum by (instance) (kafka_server_replicamanager_underminisrpartitioncount) > 0
@@ -196,7 +196,7 @@ groups:
           severity: critical
         annotations:
           summary: 'Broker {{ $labels.instance }} leads {{ $value }} partitions below min.insync.replicas'
-          description: 'Writes with acks=all are refused for these partitions. goflow2 (acks=1) keeps writing to the leader alone, so records can be lost if that broker fails.'
+          description: 'Writes with acks=all are refused for these partitions. goflow2 uses acks=all: it retries for about 3 minutes, then drops the flows and counts them (goflow2_kafka_dropped_flows_total).'
           runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaunderminisr
 
       # Partitions without a leader. Controller JMX is the main signal. kafka-exporter drops the
@@ -391,8 +391,8 @@ groups:
           description: 'sanzu.flows_local has no rows while goflow2 is decoding flows. Check Connect errors, flows-dlq and Kafka lag.'
           runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzudatastale
 
-      # goflow2 decoded flows that did not appear in flows-raw (goflow2 exposes no metric for
-      # failed produce requests). 2% is above the error from scraping the two counters at different
+      # goflow2 decoded flows that did not appear in flows-raw (what the
+      # producer gave up on itself is SanzuCollectorKafkaDrops). 2% is above the error from scraping the two counters at different
       # moments over 5 minutes; ignored below 1 flow/s.
       - alert: SanzuCollectorKafkaShortfall
         expr: |
