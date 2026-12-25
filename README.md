@@ -126,7 +126,7 @@ Connect also exports its process CPU, memory and Go runtime metrics (`connect/pi
 
 `prometheus/rules/sanzu-recording.yaml` turns these into one flows/s series per tier (`sanzu:collector_flows:rate1m`, `sanzu:kafka_in_flows:rate1m`, `sanzu:connect_in_flows:rate1m`, `sanzu:connect_out_flows:rate1m`, `sanzu:clickhouse_inserted_flows:rate1m`), plus `sanzu:dlq_flows:rate1m` and `sanzu:kafka_consumer_lag:sum`. UDP loss ahead of goflow2 is recorded as `sanzu:collector_udp_rcvbuf_drops:rate1m` and `sanzu:collector_udp_loss:ratio_rate5m`. Connect out reads `sanzu_sink_rows_total` in exactly-once mode. In at-least-once mode `output_sent` counts archived batches, not flows, so it reads the batch processor's input by its path in `connect/pipeline-at-least-once.yaml`; update the rule if the output layout changes.
 
-There are two sets of alerts, and thresholds in both are starting points. The [operations alerts](#operations-dashboard-and-alerts) cover lag, data loss risk and capacity. The alerts of the optional [enrichers](docs/enrichers.md) are in `prometheus/rules/sanzu-enrichers.yaml`. The basic ones are in `prometheus/rules/sanzu-alerts.yaml`:
+There are three sets of alerts, and their thresholds are starting points. The [operations alerts](#operations-dashboard-and-alerts) cover lag, data loss risk and capacity. The alerts of the optional [enrichers](docs/enrichers.md) are in `prometheus/rules/sanzu-enrichers.yaml`. The basic ones are in `prometheus/rules/sanzu-alerts.yaml`:
 
 | Alert | Fires when |
 |---|---|

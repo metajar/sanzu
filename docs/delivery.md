@@ -395,7 +395,7 @@ and the [`kafka_franz` fix](#redpanda-connect-version) in the Sanzu Connect imag
 
 ### Upgrading a cluster that ran the pre-release exactly-once sink
 
-These steps are for the upgrade to 0.2.0 or later from a version before 0.2.0; from 0.2.0 to 0.2.1 none is needed. Step 1 applies to every such upgrade, also from 0.1.1. Steps 2 to 5 are for a cluster that already ran a pre-release 0203 that built the projection
+Step 1 applies to every upgrade from a version before 0.2.0, also from 0.1.1. Steps 2 to 5 are for a cluster that already ran a pre-release 0203 that built the projection
 `prov_bm` (since replaced by `prov_units`). A fresh install needs none of them: 0203 creates the column and `prov_units`, 0215 does nothing, and 0216 sets the
 windows. An upgrade from 0.1.1 needs no manual `MATERIALIZE` (0203 does it), but still does steps 1 and 2 (stop any DLQ replay, scale Connect to 0).
 
