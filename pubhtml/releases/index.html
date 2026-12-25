@@ -150,7 +150,7 @@
 
 <p>What each version of Sanzu contains. Newest first. The full record is <a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md"><code>CHANGELOG.md</code></a>. Terms such as Kafka, ClickHouse and DLQ are in the <a href="../learn/glossary.html">glossary</a>; the dead-letter queue (DLQ) is the Kafka topic that holds records Sanzu could not store.</p>
 
-<h2 id="v0.2.1">0.2.1 · 2026-12-24</h2>
+<h2 id="v0.2.1">0.2.1 · 2026-12-25</h2>
 <p>Updates Redpanda Connect to 4.124.0 (was 4.121.0). No migration, no new or changed setting, no change to the stored rows; goflow2 is unchanged. From 0.2.0, a plain <code>helm upgrade</code> with your values file, or <code>make up</code>, is enough (<a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md#upgrading-an-existing-release">commands</a>). From 0.1.1, follow the <a href="https://github.com/metajar/sanzu/blob/main/docs/upgrade-0.2.0.md">upgrade guide</a>.</p>
 <ul>
   <li>Connect now has its own fix for offsets committed over the new owner of a partition, so Sanzu no longer patches its Kafka input. It also fixes a data race and the commit order of batches in that input.</li>
@@ -343,7 +343,7 @@
 <aside class="toc" aria-labelledby="toc-heading">
   <p class="toc-heading" id="toc-heading">On this sheet</p>
   <ol>
-    <li><a href="#v0.2.1">0.2.1 · 2026-12-24</a></li>
+    <li><a href="#v0.2.1">0.2.1 · 2026-12-25</a></li>
     <li><a href="#v0.2.0">0.2.0 · 2026-12-24</a>
       <ol>
         <li><a href="#v020-added">Added</a></li>

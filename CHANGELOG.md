@@ -7,7 +7,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 
 ## [Unreleased]
 
-## [0.2.1] - 2026-12-24
+## [0.2.1] - 2026-12-25
 
 Redpanda Connect 4.124.0 instead of 4.121.0. No migration, no new or changed setting, no change to the stored rows. goflow2 is unchanged; its image
 gets the new tag. From 0.2.0, upgrade with a plain `helm upgrade` or `make up`
