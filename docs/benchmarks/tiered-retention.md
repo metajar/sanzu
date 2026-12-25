@@ -33,8 +33,7 @@ number. [What the ALTERs do](#what-the-alters-do) says which claims were observe
   `prov_units` projection, which works on either volume). With `flows-raw` kept 48 h (the default) replayed
   rows are younger than the 3 hot days. If you keep `flows-raw` longer than 3 days, or replay older rows
   from the DLQ (kept 168 h), those lookups read parts on `cold` and catch-up is slower. Moves keep part
-  names, so the rollup heal (which follows `system.part_log`) is not affected (by its design; not
-  measured).
+  names, so the rollup heal (which follows `system.part_log`) is not affected (not measured).
 
 ## Sizing
 

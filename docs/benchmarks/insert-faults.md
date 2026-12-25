@@ -1009,7 +1009,7 @@ host.
 ## Reproduce
 
 ```sh
-make test-eo-faults                              # exactly-once, every fault, on a FRESH stack (~2.5 h; one process)
+make test-eo-faults                              # exactly-once, every fault, on a FRESH stack (~1.5 to 2.5 h; one process)
 make test-eo-2shard                              # 2 shards x 2 replicas: retry-block connect-kill rebalance-stall group-reset (~25 min)
 FAULTS="sigterm-during-unknown-insert" SIGTERM_FAULT_KILL=1 SANZU_DELIVERY=exactly-once python3 tests/insert_faults.py  # SIGKILL variant
 FAULTS=catch-up SANZU_DELIVERY=exactly-once python3 tests/insert_faults.py   # 900,000-record backlog at the shipped 1G

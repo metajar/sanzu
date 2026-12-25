@@ -266,7 +266,7 @@ Tested without a cluster by `tests/migrate_runner.py` (a fake `clickhouse-client
 
 `0215_sanzu_unit.sql` is for clusters that ran the pre-release 0203: it adds `sanzu_unit` to `flows_local` and `flows`, adds `prov_units` and drops `prov_bm`; after a current 0203 it does nothing. It does not materialize the projection. Those clusters scale Connect to 0 first and run `MATERIALIZE PROJECTION prov_units` by hand: [upgrade steps](delivery.md#upgrading-a-cluster-that-ran-the-pre-release-exactly-once-sink).
 
-Migrations of 0.2.0, besides `0200`-`0202` (provenance, rollup reconciliation) and `0300`-`0302` (enrichers):
+Migrations of 0.2.0, besides `0200`-`0202` (provenance, rollup reconciliation), `0203`-`0205`, `0215`-`0217` and `0220` (exactly-once), `0218` and `0219` (reconciliation of the sketches and per exporter) and `0300`-`0302` (enrichers):
 
 | File | What it does |
 |---|---|
