@@ -9,7 +9,7 @@
 
 ## 1. Summary
 
-Sanzu is an internal flow telemetry pipeline. Network devices export NetFlow v9, IPFIX and sFlow to a pool of goflow2 collectors, which publish protobuf to Kafka. A Redpanda Connect pipeline decodes each flow, runs it through a chain of enrichment processors, and inserts it into ClickHouse, where rollup tables keep long history cheap. Grafana is the only UI in v1.
+Sanzu is a self-hosted flow telemetry pipeline. Network devices export NetFlow v9, IPFIX and sFlow to a pool of goflow2 collectors, which publish protobuf to Kafka. A Redpanda Connect pipeline decodes each flow, runs it through a chain of enrichment processors, and inserts it into ClickHouse, where rollup tables keep long history cheap. Grafana is the only UI in v1.
 
 The system is assembled from existing open-source projects. v1 contains no custom services: the `sanzu` repo holds configuration, SQL, pipelines, dashboards and deployment manifests. (Since 0.2.0 it also holds Go code: Sanzu's own builds of goflow2 and Redpanda Connect, see [versions.md](versions.md).)
 
@@ -28,7 +28,7 @@ Every tier scales by adding units (collector replicas, Kafka partitions, ETL rep
 
 - Alerting on traffic, DDoS detection, or any real-time detection.
 - Usage billing or any use requiring exact accounting.
-- Multi-tenancy, external distribution, or offering this as a service.
+- Multi-tenancy, or offering this as a service.
 - A custom web console. Grafana only.
 - BGP enrichment via BMP (AS path, communities). Deferred to v2.
 - Hot/cold storage tiering to object storage. Documented later option.
@@ -36,7 +36,7 @@ Every tier scales by adding units (collector replicas, Kafka partitions, ETL rep
 
 ## 4. Users
 
-Internal network engineers, single tenant. Access is through Grafana behind existing SSO.
+Network engineers of one organization, single tenant. Access is through Grafana behind existing SSO.
 
 ## 5. Architecture
 
@@ -273,7 +273,7 @@ No dates. Each milestone has an exit criterion.
 4. **Partition skew.** Keying by exporter can overload a partition if a few exporters dominate. Checked at the load test (K5).
 5. **Collector restarts.** A restarted goflow2 pod drops NetFlow v9 and IPFIX data until templates are re-sent. Short template refresh (C6) limits the gap.
 6. **Uneven rollups after adding shards.** `flows_1h` stays lopsided for up to a year after a shard is added. Expected to be harmless given its size; confirm at the 500,000 flows/s test.
-7. **Licensing.** Akvorado is AGPL-3.0. This project reuses its design ideas only and is internal. Any plan to distribute or offer it externally needs legal review first.
+7. **Licensing.** Akvorado is AGPL-3.0. This project uses design ideas from it and copies no code. A line-by-line comparison with the Akvorado source (commit `eada76f`, 2026-12-25) found only import lists, common one-line statements, shared library versions and standard Grafana dashboard JSON in common. Sanzu is released under Apache 2.0. Keep it so: do not copy Akvorado code into this repository.
 8. **Duplicates.** In 0.1.x (and the `at-least-once` mode) a crash can double-count a batch. Acceptable under the non-goals; would not be for billing. The exactly-once mode (the default since 0.2.0) removes the duplicate in raw and keeps rollups exact except after an in-ClickHouse write failure ([delivery.md](delivery.md)).
 
 ## 14. Credits
