@@ -71,7 +71,7 @@ replicas x 5 CPUs. The runs are listed here because both arms hit the same ceili
 | at-least-once | 2 (the window's deadline stopped the third) | 17,964 and 17,233 | 7.75-7.90 | 2.77-2.97 |
 | exactly-once | 4 | 17,928, 18,299, 18,070, 18,043 | 7.79-8.09 | 4.84-5.28 |
 
-**Corrected 2026-12-12 (task prod-perf, [connect-profile.md](connect-profile.md)):** these runs do NOT show that both arms
+**Corrected 2026-12-12 ([connect-profile.md](connect-profile.md)):** these runs do NOT show that both arms
 are limited by Connect CPU.
 - **At-least-once was Connect-bound.**
 - **Exactly-once was most likely ClickHouse-bound.** All its INSERTs go to clickhouse-01 (3 CPU). In the later profile runs

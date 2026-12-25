@@ -13,7 +13,7 @@ make bench-loadtest LOADTEST_RATE=5000 LOADTEST_DURATION=60 # quick check (~3 mi
 make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=1
 ```
 
-One stack at a time: run it on a machine (or worktree slot, `.env`) with no other
+One stack at a time: run it on a machine with no other
 Sanzu stack. The run always starts from a fresh stack (`down -v` first) and tears it
 down with volumes at the end unless `LOADTEST_KEEP=1`. Exit status 1 when the
 sustained rate is below 98 % of the target or more than 0.1 % of flows are lost;
@@ -195,7 +195,7 @@ shows it when it does not keep up. 1 CPU sustains the ~20k flows/s the
 generate-side drawing design needs (uniforms drawn single-threaded, ranks mapped
 in the pipeline threads).
 
-**How waves B and C use it.** Run with the distinct counts and skews under study
+**How the studies use it.** Run with the distinct counts and skews under study
 (e.g. an hour at 5k-50k flows/s), read `uniqExact` per hour and per run from
 `flows`, and let storage and rollup-ratio numbers reflect the configured
 cardinality: `loadtest/cardinality_check.py` proves the generator delivered the

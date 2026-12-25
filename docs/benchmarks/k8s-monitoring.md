@@ -37,7 +37,7 @@ Every Prometheus expression of **Pipeline health** (21 panels) and **Sanzu opera
 | CPU vs limit per pod (limit series) | `connect.resources.limits.cpu` unset in the lab values (only memory is limited), so kube-state-metrics has no CPU limit series | no |
 | Kafka / ClickHouse disk: predicted time until full | the rules need 1 h of history and a shrinking filesystem; empty until 18:52 (Prometheus started 17:51), then Kafka 36 / 73 / 164 h and ClickHouse 36 / 73 / 74 / 159 h | no |
 
-Not checked through Grafana: the two ClickHouse-datasource panels ("Duplicate rows by Kafka offset", "Kafka offsets without a stored row") and the Grafana UI itself, because reading the Grafana admin secret was denied in this session. What was shown instead: the Grafana pod reaches `http://kube-prometheus-stack-prometheus.monitoring.svc:9090` (the provisioned datasource URL, from `grafana.prometheusUrl`) and gets `up` results. The underlying metrics, `sanzu_provenance_duplicate_rows` = 0 on all 4 replicas, `sanzu_rollup_mismatch_hours` = 0.
+Not checked through Grafana: the two ClickHouse-datasource panels ("Duplicate rows by Kafka offset", "Kafka offsets without a stored row") and the Grafana UI itself, because the Grafana admin secret was not read for this check. What was shown instead: the Grafana pod reaches `http://kube-prometheus-stack-prometheus.monitoring.svc:9090` (the provisioned datasource URL, from `grafana.prometheusUrl`) and gets `up` results. The underlying metrics, `sanzu_provenance_duplicate_rows` = 0 on all 4 replicas, `sanzu_rollup_mismatch_hours` = 0.
 
 ## Controlled alert tests
 
@@ -80,9 +80,9 @@ Alert timeline from `/api/v1/alerts`, sampled every 15 s.
 
 No chart or rule change was needed on Kubernetes (the render tests, `tests/helm/run.sh`, pass unchanged). The README now documents the install, the selector choice and the empty-by-design panels.
 
-## Dashboards through Grafana (lead check, 2026-12-11 ~19:05 UTC)
+## Dashboards through Grafana (2026-12-11 ~19:05 UTC)
 
-The panel checks above ran against Prometheus. The lead then ran the repository's live dashboard checks against the cluster,
+The panel checks above ran against Prometheus. The repository's live dashboard checks then ran against the cluster,
 through port-forwards to the Sanzu Grafana Service and the stack's Prometheus (`ENV_FILE` with `GRAFANA_PORT` /
 `PROMETHEUS_PORT`; `tests/monitoring_dashboard.py` with the release's generated admin credentials in place of its Docker
 `admin:admin`):

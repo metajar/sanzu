@@ -88,7 +88,7 @@ tier with key K (the GROUP BY of 0100-0102 without the time bucket: 33 columns, 
 ## Environment
 
 One shared 16-vCPU / 31 GB host (load average 8 to 200 during the runs; irrelevant for counts), docker
-compose stack of this worktree (slot 46), ClickHouse 26.8.55.16, two replicas, 1 shard, ClickHouse
+compose stack, ClickHouse 26.8.55.16, two replicas, 1 shard, ClickHouse
 containers memory-limited to 1.8 GB. Study queries run on `clickhouse-01` over HTTP. Raw outputs:
 
 - `docs/benchmarks/results/20261209T143643Z-T8-flowsA-v2.txt`
@@ -104,7 +104,7 @@ containers memory-limited to 1.8 GB. Study queries run on `clickhouse-01` over H
 All runs: `LOADTEST_KEEP=1 LOADTEST_CARDINALITY=zipf make bench-loadtest` (skew 1.0, 100,000 src/dst
 addresses, 20,000 src ports, 500 dst ports unless stated), then `loadtest/study/dataset.sh --export`
 of `sanzu.flows_local` of `clickhouse-01` (Native, zstd) to
-`/home/henryjc/coding/sanzu-orch/data/wave-b-u1/<name>.native.zst`.
+`data/wave-b-u1/<name>.native.zst`.
 
 | Run | Command settings | Rows used | Enrichers |
 |---|---|---|---|
@@ -116,7 +116,7 @@ of `sanzu.flows_local` of `clickhouse-01` (Native, zstd) to
 Re-run (stack with ClickHouse only is enough: `docker compose up -d --wait clickhouse-ready`):
 
 ```sh
-loadtest/study/dataset.sh --into sanzu_study.enr_raw /home/henryjc/coding/sanzu-orch/data/wave-b/flows_A.native.zst
+loadtest/study/dataset.sh --into sanzu_study.enr_raw data/wave-b/flows_A.native.zst
 python3 loadtest/study/rollup_ratio.py --source sanzu_study.enr_raw --label enr           # prepare + ratio + dims
 python3 loadtest/study/rollup_ratio.py --source sanzu_study.enr_raw --label enr --ratio --crosscheck   # needs the rollup MVs
 ```

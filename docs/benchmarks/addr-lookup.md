@@ -53,7 +53,7 @@ subcommand). The study runs on scratch tables in database `sanzu_study`, never o
 
 ### Dataset
 
-`/home/henryjc/coding/sanzu-orch/data/wave-b/flows_A.native.zst` (3,000,000 rows, zipf defaults, enrichers on;
+`data/wave-b/flows_A.native.zst` (3,000,000 rows, zipf defaults, enrichers on;
 see its README) loaded into `sanzu_study.src`, then scaled to **102,000,000 rows** inside ClickHouse:
 
 ```
@@ -187,14 +187,14 @@ a single 50k INSERT is ~100 ms, rep to rep spread is +-15 %. The run above avera
 the one reported; the projection fails the 10 % gate in all three runs, G4 passes in the one with enough
 averaging, G1 is within 1.3 points of the limit. Background merges are not in these numbers (an index or
 projection is also rebuilt on merge). The tables are `sanzu_study.ins_*`, not the replicated `flows_local` with
-its rollup MVs: those MVs are identical for every variant, so they cancel in the delta. The Connect rows/s
-before/after is the lead's single window for all of wave B.
+its rollup MVs: those MVs are identical for every variant, so they cancel in the delta. Connect rows/s
+before/after was not measured in this study.
 
 ## The exactly-once projection `prov_bm` coexists (condition 4a)
 
 Measured with `prov_bm`, which `prov_units` has since replaced (same projection plus the `sanzu_unit` key; not measured again here).
 
-`prov_bm` from `am/lead-exactly-once`'s `0203_exactly_once.sql` was applied by hand on the scratch stack
+`prov_bm` from the `0203_exactly_once.sql` of that time was applied by hand on the scratch stack
 (never committed), then the bloom filters and projections were added next to it. The sink's offset lookup
 (the query in `enrichers/sink/ch_http.go` `Lookup`) was run through `EXPLAIN indexes = 1, projections = 1`:
 

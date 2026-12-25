@@ -1,4 +1,4 @@
-# Enricher outputs as rollup keys (wave-b U3, T-ENR)
+# Enricher outputs as rollup keys
 
 Question: which enricher outputs may become key columns of `flows_1m`, `flows_5m` and `flows_1h`
 (option `rollup` on an `Out` field), and does adding them keep reconciliation exact, the migration safe
@@ -30,7 +30,7 @@ text, array or high-churn: see above.
 
 ## Numbers (counts, not load sensitive)
 
-Data: `/home/henryjc/coding/sanzu-orch/data/wave-b/flows_A.native.zst` (U1's `LOADTEST_ENRICHERS=1` zipf run,
+Data: `data/wave-b/flows_A.native.zst` (U1's `LOADTEST_ENRICHERS=1` zipf run,
 3,000,000 rows, 11:48:18-11:55:59), loaded into a scratch table of a stack with migrations 0001-0302.
 
 ```
@@ -106,7 +106,7 @@ Before = 3 MVs without the keys; after = 3 MVs with the 7 keys (0303).
 The difference (+5 % CPU, +1 % duration) is inside the spread of the reps; load was higher in the "after" series, so
 no cost can be claimed or ruled out beyond "about 2.7 CPU-seconds and 3.3 s for 50,000 rows, ten times under
 the sink's 30 s INSERT timeout". Limits: before and after were run in sequence, not paired alternating (the
-two states cannot coexist on one table), on a loaded host. The lead's quiet window for Connect rows/s covers the rest.
+two states cannot coexist on one table), on a loaded host. Connect rows/s was not measured here.
 
 Raw: `results/20261209T123851Z-ENR-insert-cost.txt`.
 

@@ -9,8 +9,7 @@ Reproduce with the commands below; the full procedure is in `deploy/helm/README.
 lab-values.yaml pointed `images.connect` at `ghcr.io/metajar/sanzu-connect:rc-5f04c01` (H1 heal fix + H3 exit
 diagnostics); the Connect pods deployed at 19:00 UTC by the backup upgrade (revision 8) run it. Both pods
 `sanzu-connect-74974f78d8-{878lz,vxjqt}`: Ready, 0 restarts. `select count() from sanzu.flows`: 307,600 at 19:06,
-337,216 at 19:15:18 (newest `time_received` 19:15:18), so rows keep arriving. (The check came after the backup
-work, since the lead's message reached this session late.)
+337,216 at 19:15:18 (newest `time_received` 19:15:18), so rows keep arriving.
 
 ## 1. S3 store
 
@@ -31,7 +30,7 @@ backup:
 `helm upgrade sanzu deploy/helm/sanzu -n sanzu -f lab-values.yaml` (revision 8). Enabling the backup adds S3 env
 vars and the `sanzu_backup` named collection to the ClickHouse pods: the operator rolled all four pods, one at a
 time, 18:5x-19:06 UTC (about 5 min per pod). Connect and goflow2 kept running; Kafka buffered.
-An earlier upgrade (revision 7, 18:57) with the worktree chart before this change: Grafana still NodePort 32304.
+An earlier upgrade (revision 7, 18:57) with the chart before this change: Grafana still NodePort 32304.
 
 ## 2. Backup
 

@@ -1,4 +1,4 @@
-# Connect and ClickHouse CPU profiles (task prod-perf, unit PP1)
+# Connect and ClickHouse CPU profiles
 
 Where Connect and ClickHouse spend their CPU, per delivery mode, at 8,000 flows/s and at a saturating 50,000 flows/s
 target. Harness: `loadtest/profile.sh` (+ `loadtest/profile.override.yaml`); raw data and the full generated analysis (top-30 flat and
@@ -16,14 +16,14 @@ the metric scrapes are not the cause. No other process was found (the host was 9
 shared physical host is the likely cause; it was not measured. Consequences for reading this page:
 
 - Shares and ratios inside one run (stage table, GC share, ClickHouse split) are the result. Absolute CPU-us per row are for **this host state**, not comparable
-  with exactly-once.md. The code is the same on both sides of every comparison between the four runs (same image, built from this worktree, commit `1ce00ee`).
+  with exactly-once.md. The code is the same on both sides of every comparison between the four runs (same image, commit `1ce00ee`).
 - Host 1-minute load while the runs were counted was 13-43 on 16 vCPUs (with only this stack up; 4.5 at the start of the script). exactly-once.md's quiet-window
   rule (load <= 4 at the start) was met at the start only. Treat the 50,000 flows/s runs as indicative: Connect, ClickHouse, Kafka and the loader together want more than the 16 vCPUs.
 - No run is invalid in the harness sense (all four ran 90 s warm-up + 30 s window with both replicas profiled, all 8 CPU profiles non-empty; `already_stored` was 0 in both exactly-once runs), but none reached its target rate (table below), so none is a "max sustained" figure.
 
 ## Method
 
-Per (mode, rate): fresh stack (`down -v`), image `sanzu-connect:pp1-<sha>` built from the worktree, 2 Connect replicas x 5 CPUs, 1G memory, ClickHouse 2 x 3 CPUs,
+Per (mode, rate): fresh stack (`down -v`), image `sanzu-connect:pp1-<sha>` 2 Connect replicas x 5 CPUs, 1G memory, ClickHouse 2 x 3 CPUs,
 Kafka 2, loader 1 (`loadtest/compose.override.yaml`), bench fleet data, pool mode, `http.debug_endpoints=true`. Loader started; 90 s after its first record:
 CPU profile of **both** replicas at the same time for 30 s, `/metrics` and cgroup counters before and after, then heap (after a GC), allocs and goroutine
 profiles, and ClickHouse `system.query_log`, `query_views_log`, `part_log` of both replicas over the same window. A `window` is therefore 33-35 s.
@@ -144,7 +144,7 @@ Per-table merge lines, per-view tables and the sample statements of each run are
 
 ## Native sanzu_flow vs Bloblang (same host state)
 
-Second measurement, after merging `am/lead-prod-perf` (commit `51d8445`: the native `sanzu_flow` processor, `CONNECT_PIPELINE=native|bloblang`, default native). Same
+Second measurement, at commit `51d8445` (the native `sanzu_flow` processor, `CONNECT_PIPELINE=native|bloblang`, default native). Same
 harness, same method and warm-up, image `sanzu-connect:pp1-dd88778`, in [results/profile-native-20261212T053620Z/](results/profile-native-20261212T053620Z/)
 (`CONNECT_PIPELINE` reaches Connect through `loadtest/compose.override.yaml`; the directory name carries the pipeline). Cell (a) is the control on this
 image and this host state: the Bloblang pipeline at exactly-once 8,000 flows/s, 464 CPU-us per row (the first measurement on the old image: 418; host load
