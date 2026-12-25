@@ -25,7 +25,8 @@ Versions follow semantic versioning: a schema change that needs a migration, a c
 
 ## Cut
 
-4. Set the new version in `VERSION`, `deploy/helm/sanzu/Chart.yaml` `version` and `appVersion`.
+4. Set the new version in `VERSION`, `deploy/helm/sanzu/Chart.yaml` `version` and `appVersion`, and
+   `ARG SANZU_RELEASE=vX.Y.Z` in `enrichers/build/Dockerfile` and `goflow2/build/Dockerfile`.
 5. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, add a fresh empty
    `## [Unreleased]` above it, and list Added / Changed / Fixed / Removed, every migration added, every
    values key changed or removed (with the upgrade step), and new known limitations.

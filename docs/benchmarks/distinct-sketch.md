@@ -100,8 +100,8 @@ sketch MVs on that replica (the three rollup MVs stay). CPU = UserTime + SystemT
 
 The sketch MVs add about 48 ms CPU per 50,000 rows (+16 %, but rep-to-rep spread is +-30 %, so read it as
 "tens of ms"). The absolute value is far inside the sink's 30 s INSERT timeout. An earlier run at load 48-150
-gave the same order (+19 %, +32 %) and is not kept. Connect rows/s before/after is measured by the lead in
-one window for all of wave-b.
+gave the same order (+19 %, +32 %) and is not kept. Connect rows/s before/after was not measured
+in this study.
 
 ## Edge rows and exactly-once conditions
 
@@ -112,8 +112,8 @@ one window for all of wave-b.
   `IPv6`: nothing can throw on a row raw accepts. `tests/distinct_sketch.py` inserts edge rows (`::`,
   IPv4-mapped, zero interface indexes, empty boundary strings, zero ports, zero bytes, sampling rate 0) and
   checks they land in the sketch.
-- Sketch tables are not counts and are **not covered by reconciliation** (`sanzu.rollup_reconcile` reads only
-  `flows_{1m,5m,1h}`; the test asserts no reconcile object mentions `flows_distinct`).
+- Sketch tables are not counts and are not in `sanzu.rollup_reconcile`, which reads only `flows_{1m,5m,1h}`. Since
+  migration 0218 `sanzu.distinct_reconcile` compares them with raw.
 - New rows only: no backfill (states cannot be rebuilt from the rollups).
 
 ## Dashboard

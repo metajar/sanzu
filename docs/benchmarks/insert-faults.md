@@ -26,7 +26,7 @@ Connect memory limit 1G = the shipped default, no overrides):
 
 - **0 missing in every fault, both modes, both topologies.** No acknowledged record was lost, none was
   dead-lettered without being accounted for (`data-error-bisect`: 1 record in the DLQ, 9,999 stored).
-- **Exactly-once, on the image with the single-block fix (lead d957e22): 0 duplicates in raw on any replica and
+- **Exactly-once, on the image with the single-block fix (commit d957e22): 0 duplicates in raw on any replica and
   every rollup equal to raw in every fault, except two that break a condition on purpose**:
   `replica-down-timeout` (the sink gives up its visibility hold after `CONNECT_SINK_VISIBILITY_TIMEOUT` and stores
   the held blocks again: 11,944 and 96,000 duplicate rows, counted in `unverified_blocks`; `STRICT_EO=1` failed it;
@@ -50,8 +50,8 @@ Connect memory limit 1G = the shipped default, no overrides):
 | matrix B: `keeper-stall`, `keeper-unknown`, `ch-kill`, `sigterm` (graceful, kill) | `sha256:a41372b239d4ba154b38b80abd4da9890dedc39d35bf2858a277f3d8f148d54a` | `57d6703` | + U1 restart fix (graceful stop keeps the retry; heal via part_log/query_log) |
 | matrix C: sigterm x4, at-least-once control, sabotage | `sha256:d4c6e53ca0251aaf28c9f4363192cbbc794749a28d6ee61e3aa4b11f962e157e` | `e4557fc` | + `_block_number` persisted (0205) |
 | 2-shard `group-reset` stalls (`final10`, `final12`) | same `d4c6e53c…` | | unbounded heal retry still present |
-| 2-shard, lead head (`final15`, `final16`) | `sha256:833b76130ad3c8c09a951ce1a2fe11ab07ea9e7019c810a504c72c2a72cc2c13` | `572090a` | + U1d (565b47f: `mv_ok`, age at sight, block reuse, bounded heal reads) |
-| rebalance sequence x2 (`final20`) | `sha256:5722c29ecf67d4cb26c065894d00e2d69b38fbe4e08c79296f99d29f53e5ab01` | `7252055` + `ch-kill` retry | lead d957e22: every sink INSERT is one block (parallel parsing off) |
+| 2-shard, later build (`final15`, `final16`) | `sha256:833b76130ad3c8c09a951ce1a2fe11ab07ea9e7019c810a504c72c2a72cc2c13` | `572090a` | + U1d (565b47f: `mv_ok`, age at sight, block reuse, bounded heal reads) |
+| rebalance sequence x2 (`final20`) | `sha256:5722c29ecf67d4cb26c065894d00e2d69b38fbe4e08c79296f99d29f53e5ab01` | `7252055` + `ch-kill` retry | commit d957e22: every sink INSERT is one block (parallel parsing off) |
 | full `make test-eo-faults` (`final22`, 00:11 start) | `sha256:3eee73929930c32e9ada824090b4864e0b0f5c19e1c67bc599382661728f6b6e` | `cd517ec` | same sources, rebuilt by `make up`; stopped at `group-reset` |
 | `final17-full` (full run before the fix) | `833b7613…` | `572090a` | **before d957e22** |
 
@@ -172,8 +172,8 @@ INSERT that still held 647 + 358 rows the old owner had inserted after that look
 never had), so the two writers' claims had different first offsets, got different first-offset tokens, and Keeper kept
 both. The hole came from Redpanda Connect's `kafka_franz` rebuilding the tracker of a revoked partition.
 **Fix:** tokens are now the unit index of the cell, which fences a stale writer whatever it holds
-([delivery.md](../delivery.md#how-it-works)), and the Connect build is patched
-([delivery.md](../delivery.md#redpanda-connect-patch)). Results with the fix:
+([delivery.md](../delivery.md#how-it-works)), and the Connect build was patched
+(since 0.2.1 the fix is upstream: [delivery.md](../delivery.md#redpanda-connect-version)). Results with the fix:
 
 > **What the cited runs show, fault by fault (2026-12-15; from the evidence audit of every cited run).** A fault counts as shown only where its run met live work of its own: unfinished or re-sent INSERTs, or thousands of `already_stored` rows (live traffic alone gives at most about 850). Not shown, or shown only in part:
 >
@@ -188,7 +188,7 @@ both. The hole came from Redpanda Connect's `kafka_franz` rebuilding the tracker
 >
 > The verdicts rest on `already_stored`, not on the unstored share at the moment of the join. What the other cited faults showed (`connect-kill`, `lost-reply`, `retry-block`, `group-reset`, `replica-down-*`, the rebalance join and stall) met live work. Final runs now print a per-fault `hit:` line.
 
-**The harness clears all deduplication records between faults, symmetrically (exactly-once).** (for the generation design: the harness then raises the generation once per fault, with `usable_from` = now and Connect stopped, instead of clearing records; the paragraph describes the current harness until that lands.) This is test hygiene, not an operator procedure
+**The harness clears all deduplication records between faults, symmetrically (exactly-once).** (Today the harness instead raises the generation after each fault, with Connect stopped; this paragraph describes the earlier harness.) This is test hygiene, not an operator procedure
 ([runbook](../operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)). Between faults, with Connect stopped, the harness sets `replicated_deduplication_window` to 0 on
 `flows_local`, the three rollup locals and the two sketch locals, waits until all six tables hold no record, restores the window, and starts Connect (at window 0 the cleanup thread removes every record within one cleanup period, 46 s measured, and an INSERT at window 0 writes none; if no record is held, nothing is cleared). Empty
 everywhere is the same everywhere, which is what the sink assumes. An operator must not do any of this ([runbook](../operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)).
@@ -197,7 +197,7 @@ everywhere is the same everywhere, which is what the sink assumes. An operator m
 when it cannot prove that the source parts of a merge chain are older than its deduplication window, and counts rather than assumes. The harness
 causes this itself: its cleanup after each fault (`ALTER … DELETE` with `mutations_sync = 2`) rewrites every part of the day as young, and the symmetric
 clear above leaves Keeper without a covering record for about 12 minutes. This is not new (`rebalance-leave-graceful` failed on it on d70c9eb).
-**What the harness requires after every fault** (for the generation design): 0 duplicates. No record of the fault is stored twice (compared ID by ID on every replica, and by the provenance audit), and the whole raw table, live traffic included, has no more duplicate (partition, offset) rows than before the fault (an increase still there 30 s later fails). `keeper-stall-nodedup`, which sets the deduplication window to 0, is reported only; `mv-race` has its own judge.
+**What the harness requires after every fault** (since the sink uses generations): 0 duplicates. No record of the fault is stored twice (compared ID by ID on every replica, and by the provenance audit), and the whole raw table, live traffic included, has no more duplicate (partition, offset) rows than before the fault (an increase still there 30 s later fails). `keeper-stall-nodedup`, which sets the deduplication window to 0, is reported only; `mv-race` has its own judge.
 
 The judge's rule: a fault whose counted heals are all `reason=no_log`, with no rollup finding (the rollups are compared to raw exactly, before any
 rebuild), is noted, not failed. Any finding, any other reason, or `STRICT_EO=1` still fails. Every noted count is listed in the run summary
@@ -307,7 +307,7 @@ The counts here are false counts (see Findings 3): every rollup still equals raw
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | exactly-once | sigterm-during-unknown-insert | 1 | 75000 | 0 | 0 / 0 | +0 / +0 / +0 | 85840 | 11942 | 0 | 0 | 0 | 15 | healed 12, merged 11, not_in_claim 4 | 168 | 164 | 0 | 0 | 367 | 12 -> 11 |
 
-#### 2 shards x 2 replicas, lead head (image `833b7613…`, commit `572090a`, generator live)
+#### 2 shards x 2 replicas, later build (image `833b7613…`, commit `572090a`, generator live)
 
 `rebalance-stall` + `group-reset` in one process (150,000 records; the pair that stalled before the fix); `sigterm-during-unknown-insert` SIGKILL and SIGTERM (100,000); `connect-kill` twice (150,000).
 
@@ -317,7 +317,7 @@ The counts here are false counts (see Findings 3): every rollup still equals raw
 | exactly-once | rebalance-stall | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 155088 | 25676 | 0 | 0 | 0 | 0 | mv_ok 44 | 206 | 190 | 0 | 0 | 823 | 12 -> 9 |
 | exactly-once | sigterm-during-unknown-insert | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 101926 | 8333 | 0 | 0 | 0 | 0 | mv_ok 30 | 200 | 192 | 0 | 0 | 419 | 15 -> 20 |
 
-#### 2 shards, lead head: SIGTERM and connect-kill
+#### 2 shards, later build: SIGTERM and connect-kill
 
 
 
@@ -325,7 +325,7 @@ The counts here are false counts (see Findings 3): every rollup still equals raw
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | exactly-once | sigterm-during-unknown-insert | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 98682 | 0 | 0 | 0 | 0 | 0 | - | 163 | 164 | 0 | 0 | 95 | 17 -> 11 |
 
-#### 2 shards, lead head: `connect-kill` (2 runs)
+#### 2 shards, later build: `connect-kill` (2 runs)
 
 
 
@@ -347,11 +347,11 @@ Same faults, at-least-once pipeline: 0 missing everywhere, duplicates only where
 | at-least-once | retry-block | 1 | 20000 | 0 | 0 / 0 | +0 / +0 / +0 | 0 | 0 | 0 | 0 | 0 | 0 | - | 0 | 0 | 0 | 0 | 62 | 27 -> 9 |
 | at-least-once | stall | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 0 | 0 | 0 | 0 | 0 | 0 | - | 0 | 0 | 0 | 0 | 688 | 27 -> 9 |
 
-#### Full `make test-eo-faults` after the parallel-parsing fix (lead d957e22; 1 shard x 2 replicas)
+#### Full `make test-eo-faults` after the parallel-parsing fix (commit d957e22; 1 shard x 2 replicas)
 
 Image: the sequence runs (`final20`) used `sha256:5722c29ecf67d4cb26c065894d00e2d69b38fbe4e08c79296f99d29f53e5ab01`; the
 full run (`final22`) rebuilt on `make up` and ran `sha256:3eee73929930c32e9ada824090b4864e0b0f5c19e1c67bc599382661728f6b6e`
-(same sources: lead d957e22 plus this branch's harness commits; lead 41d27aa, which only reclassifies codes 164/452 as
+(same sources: commit d957e22 plus this branch's harness commits; commit 41d27aa, which only reclassifies codes 164/452 as
 config errors, was not run). Harness commit of `final22`: `cd517ec`. Generator live, host load 5.5 -> 1.8 (-> 6.1 at the
 end). 24 faults ran in 5,591 s, then the run stopped on a failure at `group-reset`; `replay-late`, `data-error-bisect` and
 `dlq-replay-twice` did not run in it. `make test-eo-faults` therefore did **not** pass as one run; the failing faults were
@@ -413,7 +413,7 @@ Rebalance sequence (join, leave-kill, leave-graceful, stall in one process, DEBU
 run 2 both exit 0, 0 duplicates. Before the fix the same sequence duplicated in `rebalance-leave-graceful` (`final19`, below).
 
 
-#### Verifier round 1 fixes (lead 68fe3db + harness 5b1958c)
+#### Verifier round 1 fixes (commit 68fe3db + harness 5b1958c)
 
 - **Image and changes.** Image `sha256:56f985fb45a99c8f1cc97aead99c40a2222ed38473ba8b8100742e1aabc40f68`, built from 68fe3db. Commit 5b1958c changes only the harness. Since the full run above, three things changed:
   - The heal counts a young merge source that only a DownloadPart shows, instead of skipping it. (Replaced in round 2 by the block-number rule, below.)
@@ -430,7 +430,7 @@ run 2 both exit 0, 0 duplicates. Before the fix the same sequence duplicated in 
   - In the second run `ch-kill` hit on attempt 1 (2 unfinished insert parts). In the first, both kills landed between INSERTs (a miss).
 - **`sigterm-during-unknown-insert` (strict check):** 0 missing, 0 duplicates, no short rollup, `rollups_unverified` 0.
 
-#### Verifier round 2 fixes (lead d54c59b, 988daea, d278311)
+#### Verifier round 2 fixes (commit d54c59b, 988daea, d278311)
 
 - **Change (final, d278311).** For a part, merge source or mutation source with no creating event in part_log, the heal
   reads the shard's Keeper deduplication records. The part is skipped only when the records reach back
@@ -576,19 +576,19 @@ failure lines (first lines of each):
    (the retry is kept); SIGKILL heals the rollups and the counts equal the rollup difference. The counts on images
    before U1d (image `d4c6e53c…`: `rollups_unverified` 22 and 69 in the two SIGKILL runs of one stack, with `not_in_claim` 14 in each) were
    **false counts** (rollups already equalled raw): the heal did not look at the part_log of the creating
-   INSERT; fixed in 565b47f (`mv_ok`). On the lead head, 2 shards x 2 replicas, 100k rows: SIGKILL 30 heals, all
+   INSERT; fixed in 565b47f (`mv_ok`). On the later build, 2 shards x 2 replicas, 100k rows: SIGKILL 30 heals, all
    `mv_ok`, 0 counted, 8,333 rows found already stored, all 12 rollups equal to raw; SIGTERM 0 heals.
 4. **Stall of `group-reset` on 2 shards, found twice and fixed** (2 of 2 runs of `rebalance-stall` then
    `group-reset` on `d4c6e53c`, `final10` and `final12`): partitions stopped being consumed (`final10`, in the
    first drain of `group-reset`'s own backlog: 4 partitions whose lag grew only with live traffic; `final12`, in the replay:
    8 partitions at exactly 20,000 records of lag = the checkpoint size, for 35 minutes) while the others drained; no
-   `claim is waiting`, no ERROR, no OOM; a single group member throughout. Cause (the lead, from my Connect log): the
+   `claim is waiting`, no ERROR, no OOM; a single group member throughout. Cause (from the Connect log): the
    heal's `PartRows` got `block N holds rows of kafka partition X, expected Y`, classified it as transient and retried
    it every 10 s without limit; that held the partition's resolve, so its checkpoint was never acknowledged
    (834 `op=part_rows` WARN lines in `final12`'s `group-reset` log, 84 in `final10`'s). Fixed in 565b47f (a
    reused block number is `ErrBlockReused`: a merge leaf is skipped, any other part is counted as
-   `rowset_mismatch`; every heal read gives up after 3 failures and counts `no_log`). Evidence: the same pair on the lead
-   head (`final15`, 253 s, `group-reset` 148 s, 151,704 rows `already_stored`, heals `mv_ok` 44 and 629, `rollups_unverified`
+   `rowset_mismatch`; every heal read gives up after 3 failures and counts `no_log`). Evidence: the same pair on the later
+   build (`final15`, 253 s, `group-reset` 148 s, 151,704 rows `already_stored`, heals `mv_ok` 44 and 629, `rollups_unverified`
    0, `op=part_rows` 0 lines, `rowset_mismatch` 0 lines, 0 missing, rollups = raw). Alone, `group-reset` passed on
    the old image in 170 s.
 5. **Documented residual at the time, since removed** (the sink now holds instead): `replica-down-timeout` stored a block twice by design after the visibility
@@ -608,15 +608,15 @@ failure lines (first lines of each):
    after everything was committed ("missed its window": a harness miss, not a sink failure; the 2-shard runs with 150,000
    hit).
 
-8. **Same dedup token, different row sets, both stored (fixed by lead d957e22).** `rebalance-stall` in the full run
+8. **Same dedup token, different row sets, both stored (fixed by commit d957e22).** `rebalance-stall` in the full run
    (`final17-full`) and `rebalance-leave-graceful` in the sequence run `final19` (both **before the fix**) left 1,000
    duplicate rows (same partition and offsets, on both replicas, rollups +1,000, `claims_lost` 0, no `:v<n>` token).
    Evidence of `final19` (`CAPTURE/`): partition 17, offsets 14000-14999; two INSERTs started 10 ms apart, both with the
    token `flows-raw:17:14000:1796850787:s1`, one of 1,000 rows (the join clone, block 214) and one of 11,000 rows (the
-   main Connect, offsets 14000-24999, block 215); neither was deduplicated. Root cause (lead, ClickHouse 26.8.55.16):
+   main Connect, offsets 14000-24999, block 215); neither was deduplicated. Root cause (ClickHouse 26.8.55.16):
    with `input_format_parallel_parsing=1` an HTTP INSERT body over 10 MiB (`min_chunk_bytes_for_parallel_parsing`) is
    parsed in chunks and its dedup id is derived per chunk, so a same-token INSERT under 10 MiB gets a different id and both
-   are stored; identical re-sends still deduplicate. Fix: lead d957e22 sets `input_format_parallel_parsing=0`,
+   are stored; identical re-sends still deduplicate. Fix: commit d957e22 sets `input_format_parallel_parsing=0`,
    `max_insert_block_size=1048576` and `max_insert_block_size_bytes=0` on every sink INSERT, with a unit test and a live test
    that fails without it. `rebalance-stall` alone x8 on the old image (`final18`) did not reproduce it: it needs an INSERT over 10 MiB racing a smaller one with the same token, which took the preceding rebalance faults in one process. After the fix the 4-fault rebalance sequence passed twice with 0 duplicates (`final20`).
    Results of `final17-full` and `final19` are before the fix and are kept only as this evidence.
@@ -817,7 +817,7 @@ both replicas):
   rows stored, duplicates included) and recorded no difference.
 - **The provenance audit can**, for raw rows still retained: it reported exactly the duplicate rows
   the ID comparison found.
-- **Preventing them is a separate follow-up task, not done here.**
+- **Exactly-once mode, the default, prevents them** ([delivery.md](../delivery.md)).
 
 The Kubernetes hard-kill run measured the same kind of thing on a kind cluster: 0.67 % duplicates
 over 15,364 acknowledged markers ([deploy/helm/README.md](../../deploy/helm/README.md)). The numbers
@@ -897,7 +897,7 @@ duplicate rows there, do not rebuild until the duplicates are dealt with; no tes
 removing them is given here. Note that "another rollup agrees with raw" does not prove raw right:
 in the mixed cases a rollup (`flows_5m`, once `flows_1m`) agreed with raw and both were wrong.
 
-**Prevention is a separate follow-up, not done here.**
+**Prevention:** at-least-once mode has none; for exactly-once mode see [delivery.md](../delivery.md).
 
 **A failed INSERT without a crash** behaves differently. In a deterministic probe, a temporary
 `CHECK` constraint on `flows_1m_local` made a 1,000-row INSERT into `sanzu.flows` fail after raw was
@@ -1009,7 +1009,7 @@ host.
 ## Reproduce
 
 ```sh
-make test-eo-faults                              # exactly-once, every fault, on a FRESH stack (~2.5 h; one process)
+make test-eo-faults                              # exactly-once, every fault, on a FRESH stack (~1.5 to 2.5 h; one process)
 make test-eo-2shard                              # 2 shards x 2 replicas: retry-block connect-kill rebalance-stall group-reset (~25 min)
 FAULTS="sigterm-during-unknown-insert" SIGTERM_FAULT_KILL=1 SANZU_DELIVERY=exactly-once python3 tests/insert_faults.py  # SIGKILL variant
 FAULTS=catch-up SANZU_DELIVERY=exactly-once python3 tests/insert_faults.py   # 900,000-record backlog at the shipped 1G

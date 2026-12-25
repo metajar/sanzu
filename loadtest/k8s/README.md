@@ -9,8 +9,8 @@ and ClickHouse sustain. nflow-generator and the UDP path are not involved: like 
 measures Kafka -> Connect -> ClickHouse.
 
 Nothing here touches the cluster except `run.sh`, `measure.sh` and your `helm`/`kubectl` calls
-below. Built and checked **offline** (`selftest.sh`); it has **not** run against a cluster yet - see
-"Not verified".
+below. It ran on a 3-node k3s lab on 2026-12-12
+([results](../../docs/benchmarks/k8s-lab-ceiling.md)); `selftest.sh` checks it offline.
 
 ## Files
 
@@ -39,7 +39,7 @@ below. Built and checked **offline** (`selftest.sh`); it has **not** run against
   volume** (`connect.dataVolume.image.reference`, built by `build-data-image.sh`; Kubernetes ImageVolume,
   present in k3s v1.37). The chart renders it as is (checked with `helm template`); **no chart change**.
   GeoIP is the repo's synthetic DB, as in the Docker runs. If the cluster's runtime cannot do image
-  volumes, the fallbacks need a chart change or RWX storage: write that to the lead, do not hack around it.
+  volumes, the fallbacks need a chart change or RWX storage.
 - **Producer identity.** The loader reuses the chart's `sanzu-goflow2` KafkaUser (SCRAM, Write+Describe on
   `flows-raw`) and the Strimzi cluster CA secret: no new users or ACLs.
 - **The loader config goes in a ConfigMap, which holds 1 MiB**, and the Docker one carries a 20,000-record
@@ -170,9 +170,9 @@ the limit: the cell is INVALID and not loaded) and runs `prepare.sh` + `run.sh a
 holds `cells.tsv` (rates, lag slope, cores and CPU-us per row, max node steal, verdict, the lag the cell started
 with), one directory per cell and `values-before.yaml`. It does not restore the release; it prints the commands.
 
-## Not verified (first things to look at in the window)
+## Check first on a new cluster
 
-Built with no cluster access, so these are from the chart's source, not observed:
+Written from the chart's source, before the lab run:
 
 - **Image volumes** work on the cluster (the `connect` pods start with the `data` volume); `run.sh check`
   fails with a clear message if the data is not mounted.
@@ -196,7 +196,7 @@ measures goflow2 (decoded flows, drop counters, producer buffer, kernel UDP loss
 produce rate, Connect lag, the ClickHouse stored rate and CPU per component. The verdict names the first stage that
 falls short (sender, kernel/UDP, goflow2 decode, goflow2 Kafka producer, Connect, ClickHouse). One CPU sends about
 1.1 M flows/s unpaced; a 2,000 flows/s pod needs ~0.1 CPU. Details, sizing, caveats (`sampler_address` is the pod IP, so
-enrichment hit ratios differ from this directory's Kafka-direct run) and the "Not verified" list: `udp/README.md`.
+enrichment hit ratios differ from this directory's Kafka-direct run) and the "Check first" list: `udp/README.md`.
 
 ```sh
 export KUBE_CONTEXT=<k3s context> NS=sanzu RELEASE=sanzu PODS=25

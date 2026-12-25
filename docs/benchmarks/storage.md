@@ -29,7 +29,7 @@ the codecs below are the starting point; this repository keeps the defaults.
 - **Bytes per flow** = `sum(data_compressed_bytes) / rows` over the active parts of a table after
   `OPTIMIZE TABLE ... FINAL`, per column from `system.parts_columns` (`column_data_compressed_bytes`,
   `column_data_uncompressed_bytes`), per rollup row and per raw row covered (rollup bytes / raw rows).
-- **Data**: the shared dataset `/home/henryjc/coding/sanzu-orch/data/wave-b/flows_A.native.zst` (3,000,000
+- **Data**: the shared dataset `data/wave-b/flows_A.native.zst` (not in the repository; 3,000,000
   zipf rows, defaults, with the netbox and customer enrichers on, so the enricher columns are included;
   [rollup-ratio.md](rollup-ratio.md) has the exact command), loaded into `sanzu.flows_local` with
   `loadtest/study/dataset.sh` so the MVs fill the three rollups. The data of one replica is measured.
@@ -59,12 +59,12 @@ the codecs below are the starting point; this repository keeps the defaults.
 
 ## Environment
 
-One shared 16-vCPU / 31 GB host (load average 8 to 200 during the study); stack of this worktree (slot
-46) with ClickHouse 26.8.55.16 (2 replicas, containers limited to 1.8 GB each); measured on
+One shared 16-vCPU / 31 GB host (load average 8 to 200 during the study); Docker stack
+with ClickHouse 26.8.55.16 (2 replicas, containers limited to 1.8 GB each); measured on
 `clickhouse-01`. Commands (stack with ClickHouse only: `docker compose up -d --wait clickhouse-ready`):
 
 ```sh
-loadtest/study/dataset.sh /home/henryjc/coding/sanzu-orch/data/wave-b/flows_A.native.zst   # raw + rollups via the MVs
+loadtest/study/dataset.sh data/wave-b/flows_A.native.zst   # raw + rollups via the MVs
 python3 loadtest/study/bytes_per_flow.py --optimize --sizes            # table and per-column bytes
 python3 loadtest/study/bytes_per_flow.py --codecs                      # one copy per codec variant + the combo
 python3 loadtest/study/bytes_per_flow.py --combos "lean_ip3_times=ipv6_zstd3+times_delta_zstd;ip3_only=ipv6_zstd3"

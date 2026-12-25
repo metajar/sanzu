@@ -1,4 +1,4 @@
-# k3s lab: throughput ceiling at a 50,000 flows/s target (task prod-perf, P3 + P4)
+# k3s lab: throughput ceiling at a 50,000 flows/s target
 
 **Lab ceiling under heavy CPU steal, not a capacity figure.** 2026-12-12, 12:36-13:50 UTC, the 3-VM k3s lab
 (k8s-cp-1 4 vCPU, k8s-worker-1 and k8s-worker-2 16 vCPU each, k3s v1.37.3), release `sanzu`, chart of this branch
@@ -20,7 +20,7 @@ Raw per-cell files: [results/k8s-lab-20261212/](results/k8s-lab-20261212/) (`sum
   replicas: ~612 at 8k flows/s, `connect-profile.md`). Connect used **1.0-1.6 cores** (70-142 us per row).
 - Every loaded cell ran with **17-47 % CPU steal** on the nodes (1 % when idle, with this workstation quiet): the k3s VMs
   together want more physical CPU than the hypervisor gives them, and ClickHouse is most of that demand. Under the
-  orchestrator's rule (steal > 5 % = INVALID) no loaded cell is valid; they are reported as the ceiling **under that steal**.
+  validity rule of this test (steal > 5 % = INVALID) no loaded cell is valid; they are reported as the ceiling **under that steal**.
 - The collector is not the first limit: goflow2 (patched producer: idempotent, acks=all, `maxopenrequests=1`) took
   **50,046 flows/s of NetFlow v9/IPFIX and produced 50,131/s** into `flows-raw` with 0 drops on every counter, on 1.35 cores.
 
@@ -100,13 +100,13 @@ Sizing consequence (extrapolation, not measured): at this lab's 1,073-2,120 CPU-
   (PP5). P3 cells: `helm upgrade -f lab-values.yaml -f values-bench.yaml --set connect.replicas=N` with 2 CPU / 1 GiB per
   replica, 45 s warm-up, 180 s `measure.sh --no-wait-loadgen` on the backlog.
 - UDP (B): `loadtest/k8s/udp/` (PP4b), 25 pods x 2,000 flows/s.
-- `lab-values.yaml` was changed by another task at 12:45 (a data volume ConfigMap that collided with the bench image
+- `lab-values.yaml` was changed at 12:45 (a data volume ConfigMap that collided with the bench image
   volume; upgrade rev 21 failed, live unchanged) and restored byte-for-byte to its rev-19 content at 12:56; all cells ran
   on that content.
 - Disk: a watchdog checked every Kafka and ClickHouse volume every 20 s (stop below 20 % free). No cell went below 20 %;
   during the final backlog drain (13:47, after the last cell) worker-1's root disk (Kafka broker 1 and two ClickHouse
   replicas) reached 17-18 % free ([disk-watchdog.log](results/k8s-lab-20261212/disk-watchdog.log)): Kafka holds the
   bench records for 48 h.
-- Handback 13:50: release on `lab-values.yaml` alone (chart of prod-hardening's de90e5d, values parse equal to the file,
+- End state 13:50: release on `lab-values.yaml` alone (chart of commit de90e5d, values parse equal to the file,
   manifest equal to rev 19 except one alert description), Connect `rc-5f04c01` 2/2, all pods Ready, no loader or sender
   Jobs, lag drained, Grafana NodePort 32304, the lab generators running.

@@ -151,7 +151,7 @@
 <div class="callout callout-note">
   <p class="callout-title">How to read the labels</p>
   <ul>
-    <li>Statements about Sanzu describe release <strong>0.2.0</strong>, which this site documents. <strong>New in 0.2.0</strong> marks what 0.1.1 did not have.</li>
+    <li>Statements about Sanzu describe release <strong>0.2.1</strong>, which this site documents. <strong>New in 0.2.0</strong> marks what 0.1.1 did not have.</li>
     <li>Statements about Druid come from the Apache documentation as of Druid 39.0.0, released 19 Nov 2026 (https://druid.apache.org/downloads/). Source URLs outside GitHub are given as text.</li>
     <li><strong>Not verified</strong> means the study found no source. No number on these pages comes from a test of Druid and Sanzu on the same workload, because no such test exists.</li>
   </ul>
@@ -218,7 +218,7 @@
 </ul>
 
 <h2 id="comparison">The comparison</h2>
-<p>Three columns: Apache Druid self-hosted, Imply (Enterprise, Hybrid or Polaris) and Sanzu 0.2.0. Where a row changed after 0.1.1, the Sanzu cell says so.</p>
+<p>Three columns: Apache Druid self-hosted, Imply (Enterprise, Hybrid or Polaris) and Sanzu 0.2.1. Where a row changed after 0.1.1, the Sanzu cell says so.</p>
 
 <h3 id="run-it">Running it</h3>
 <div class="table-wrap">
@@ -228,7 +228,7 @@
     <tr><th scope="row">Components to run</th>
       <td>Coordinator, Overlord, Broker, Historical, MiddleManager with Peons or Indexer (https://druid.apache.org/docs/latest/design/architecture/); Router &ldquo;if used&rdquo; (https://druid.apache.org/docs/latest/tutorials/cluster/). For flows, also a collector and Kafka.</td>
       <td>Enterprise: Druid plus Imply Manager and Pivot (https://docs.imply.io/2026.10/install/) and Clarity (https://docs.imply.io/lifecycle-policy/), run by you. Hybrid: Imply runs the control plane, the data plane is in your AWS VPC (https://docs.imply.io/2026.10/cloud-overview/). Polaris: Imply runs Druid. In all three you still run a collector and a stream source for flows.</td>
-      <td>goflow2, Kafka, Redpanda Connect, ClickHouse, ClickHouse Keeper, Grafana. Helm defaults: 3 goflow2, 3 Kafka, 3 Connect, 1 shard of 2 ClickHouse replicas, 3 Keeper, 1 Grafana. Docker Compose is for evaluation and is not HA. New in 0.2.0, goflow2 and Connect are Sanzu builds: <code>sanzu-goflow2</code> (goflow2 v2.2.7 with producer flags) and <code>sanzu-connect</code> (upstream Redpanda Connect 4.121.0 plus the enrichers and the native pipeline).</td></tr>
+      <td>goflow2, Kafka, Redpanda Connect, ClickHouse, ClickHouse Keeper, Grafana. Helm defaults: 3 goflow2, 3 Kafka, 3 Connect, 1 shard of 2 ClickHouse replicas, 3 Keeper, 1 Grafana. Docker Compose is for evaluation and is not HA. New in 0.2.0, goflow2 and Connect are Sanzu builds: <code>sanzu-goflow2</code> (goflow2 v2.2.7 with producer flags) and <code>sanzu-connect</code> (upstream Redpanda Connect 4.124.0 plus the enrichers and the native pipeline).</td></tr>
     <tr><th scope="row">External dependencies</th>
       <td>ZooKeeper (3 or 5 nodes), or Kubernetes discovery, labelled EXPERIMENTAL (https://druid.apache.org/docs/latest/development/extensions-core/kubernetes/); a replicated MySQL or PostgreSQL metadata store; deep storage (https://druid.apache.org/docs/latest/operations/high-availability/).</td>
       <td>Enterprise: as Apache. Hybrid: AWS account, VPC peering. Polaris: none to run.</td>
@@ -328,7 +328,7 @@
   <li><strong>Exactly-once delivery into raw</strong>, the default.</li>
   <li><strong>Pinned insert settings.</strong> The <code>sanzu_ingest</code> profile pins <code>async_insert=0</code>, <code>wait_for_async_insert=1</code>, <code>deduplicate_insert=enable</code>, <code>deduplicate_blocks_in_dependent_materialized_views=1</code>, <code>distributed_foreground_insert=1</code> and <code>input_format_skip_unknown_fields=0</code>, so a ClickHouse default change cannot alter deduplication. A row with a field the table has no column for is held and retried until the migration is applied, instead of being stored without the value.</li>
   <li><strong>Insert fault-injection test.</strong> <code>make test-insert-faults</code> kills and pauses Connect, ClickHouse and Keeper during inserts and compares acknowledged IDs with stored IDs, and expected sums with raw and each rollup.</li>
-  <li><strong>Rollup reconciliation.</strong> Every 15 minutes each replica compares flows, bytes and packets of raw with each rollup per closed hour. Alerts: <code>SanzuRollupMismatch</code> and <code>SanzuRollupReconcileStale</code> (<a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a>). It cannot see differences that cancel within an hour, wrong dimension values with right totals, loss before ClickHouse, or crash-replay duplicates, which inflate raw and rollups together.</li>
+  <li><strong>Rollup reconciliation.</strong> Every 15 minutes each replica compares flows, bytes and packets of raw with each rollup per closed hour. Alerts: <code>SanzuRollupMismatch</code> and <code>SanzuRollupReconcileStale</code> (<a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a>). It cannot see differences that cancel within an hour and exporter, wrong dimension values with right totals, loss before ClickHouse, or crash-replay duplicates, which inflate raw and rollups together.</li>
   <li><strong>Kafka provenance and an audit.</strong> Every raw row records <code>kafka_partition</code> and <code>kafka_offset</code>. <code>make audit-provenance</code> reports duplicate rows and missing offsets for a time window. It sees nothing before Kafka, nothing at a window's edges, in a partition with no stored row, or past raw retention, so a clean audit does not prove that nothing was lost (<a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/schema.md</a>).</li>
 </ul>
 <div class="callout callout-warning">

@@ -21,7 +21,7 @@ with the exporter recorded as `10.42.1.6` (a pod IP). This unit adds `goflow2.ki
 
 ## Conditions: which address goflow2 sees on k3s ServiceLB (H11)
 
-Read-only checks by the lead on the lab, 2026-12-12 ~00:40 UTC (`kubectl`, no node access), release in the Deployment state of `lab-values.yaml`.
+Read-only checks on the lab, 2026-12-12 ~00:40 UTC (`kubectl`, no node access), release in the Deployment state of `lab-values.yaml`.
 
 Observed:
 - `kubectl -n sanzu get svc sanzu-goflow2`: `LoadBalancer`, `externalTrafficPolicy: Local`, `sessionAffinity: ClientIP`,
@@ -119,7 +119,7 @@ labelled `pod-security.kubernetes.io/enforce=restricted` (`kubectl get ns sanzu 
 already been replaced, so goflow2 ingest was down about one minute until the lab-values Deployment was restored (revision 19, 01:24:20, pods Running).
 By the Pod Security Standards (kubernetes.io docs, "Pod Security Standards", HostPorts row) `baseline` forbids hostPort as well as `restricted`;
 that is documentation, **not tested here**. So: **a hostPort goflow2 needs a namespace with `enforce=privileged`** (or an exemption), which is a
-conscious relaxation of the chart's `restricted` posture for every pod in the namespace. No packet measurements for hostPort were taken. Lead decision (2026-12-12): the `goflow2.hostPort` option was removed from the chart; the namespace was not relabelled. Side effect: the nflow-generator containers `sanzu-k3s-gen-1/2` exited during the minute without a collector (refused writes) and were restarted at 01:27 UTC.
+conscious relaxation of the chart's `restricted` posture for every pod in the namespace. No packet measurements for hostPort were taken. Decision (2026-12-12): the `goflow2.hostPort` option was removed from the chart; the namespace was not relabelled. Side effect: the nflow-generator containers `sanzu-k3s-gen-1/2` exited during the minute without a collector (refused writes) and were restarted at 01:27 UTC.
 
 ## Part D proof: a wrong sampler_address is detected (Deployment state, 2026-12-12)
 

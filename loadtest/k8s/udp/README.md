@@ -5,8 +5,8 @@ directory loads the other half: **UDP -> goflow2 -> Kafka**, to answer one quest
 patched goflow2 producer (idempotent, acks=all, `maxopenrequests=1`) sustain 50,000 flows/s into `flows-raw` with
 its drop counters at 0, and if not, where does it cap?* It sends NetFlow v9 and IPFIX from `PODS` pods inside the
 cluster to the collector's **ClusterIP Service** (not the LoadBalancer / k3s ServiceLB address: deploy/helm/README.md),
-and measures every stage from the senders to ClickHouse. Built and tested **offline**; it has not run against a
-cluster (see "Not verified").
+and measures every stage from the senders to ClickHouse. It ran on a 3-node k3s lab on 2026-12-12
+([results](../../../docs/benchmarks/k8s-lab-ceiling.md)).
 
 ## Files
 
@@ -171,13 +171,13 @@ waits for the in-sync replicas). The ceiling is then about `batch size / round-t
 leads; `goflow2.flushFreq` (1 s) and sarama's batch limits set the batch. The numbers to quote: decoded/s per pod,
 `buffered_max`, produced/s, and the round trip if known (`kafka-producer` metrics are not scraped here).
 
-## Not verified (first things to look at in the window)
+## Check first on a new cluster
 
-Built with no cluster access, from the chart's source and Docker tests, not observed on the cluster:
+Written from the chart's source and Docker tests, before the lab run:
 
 - That the cluster can pull `python:3.13.18-alpine3.24` (else build `Dockerfile` and set `UDPGEN_IMAGE`).
 - **API-server pod proxy scraping** of ports 8080/9100/9102 (RBAC `pods/proxy`; `run.sh check` tests the goflow2 one) and the
-  `kubectl top`, Kafka-probe and Altinity-label calls inherited from PP4a (see `../README.md`, "Not verified").
+  `kubectl top`, Kafka-probe and Altinity-label calls inherited from PP4a (see `../README.md`, "Check first on a new cluster").
 - The fake-kubectl selftest proves the parsing and the verdict logic on canned metrics; it does not prove the real
   goflow2 series names on the cluster build: the selectors are the ones of `prometheus/rules/sanzu-recording.yaml`
   (`goflow2_flow_process_nf_flowset_records_total{type="DataFlowSet"}`), and the producer's `goflow2_kafka_*` series come

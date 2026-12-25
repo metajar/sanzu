@@ -227,7 +227,7 @@ a dashboard whose refresh is shorter than 60 s.
 > `sanzu-raw-flows` uses `{"type": "grafana-clickhouse-datasource", "uid": "clickhouse-forensics"}`
 > everywhere; the other dashboards use uid `clickhouse`.
 
-**Makefile** (lead): add `python3 tests/query_lanes_static.py` to `test`, and
+**Makefile**: add `python3 tests/query_lanes_static.py` to `test`, and
 
     test-query-cache: up ## Start the stack, then check the query lanes and that the dashboard query cache never serves data older than its TTL (~5 min; docs/benchmarks/query-lanes.md)
     	python3 tests/query_cache.py
