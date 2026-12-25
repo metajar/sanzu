@@ -1,7 +1,7 @@
 // Package sink is the Connect-free core of the exactly-once ClickHouse output:
 // per-partition sequencing of blocks, claim cutting, the lookup/insert loop,
 // bisect on data errors and the ClickHouse HTTP client. See
-// .orchestrator/plans/exactly-once-design.md section 3.
+// docs/delivery.md.
 package sink
 
 import (

@@ -10,9 +10,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 ## [0.2.1] - 2026-12-25
 
 Redpanda Connect 4.124.0 instead of 4.121.0. No migration, no new or changed setting, no change to the stored rows. goflow2 is unchanged; its image
-gets the new tag. From 0.2.0, upgrade with a plain `helm upgrade` or `make up`
-([commands](deploy/helm/README.md#upgrading-an-existing-release)); Connect does not have to be stopped first. From 0.1.1, follow
-[docs/upgrade-0.2.0.md](docs/upgrade-0.2.0.md).
+gets the new tag. From 0.2.0, upgrade with `helm upgrade` or `make up`
+([commands](deploy/helm/README.md#upgrading-an-existing-release)); Connect does not have to be stopped first. All pods restart, one at a time per
+component. A release that came from 0.1.1 needs `helm upgrade --force-conflicts` with Helm 4. From 0.1.1, follow
+[docs/upgrade-0.2.0.md](docs/upgrade-0.2.0.md) first.
 
 ### Changed
 

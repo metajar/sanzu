@@ -169,9 +169,8 @@ cd sanzu</code></pre>
     <p>This runs <code>docker compose -f deploy/docker/compose.yaml up -d --wait --build</code>. Compose pulls the pinned images, builds the Sanzu images, starts the containers and returns only when every service is healthy. Two one-shot jobs run on the way: one creates the <a href="../learn/glossary.html">Kafka</a> topics, the other creates the database tables in <a href="../learn/glossary.html">ClickHouse</a>.</p>
     <p>You should see Compose report each service, and the command exit without an error.</p></li>
   <li><span class="step-title">Check that flows arrive</span>
-    <pre><code>touch .env
-make smoke</code></pre>
-    <p>The check needs a <code>.env</code> file, which can be empty. <code>make smoke</code> runs <code>make up</code> again, then <code>tests/smoke_clickhouse.sh settings</code> and <code>tests/smoke.sh</code>. On a running stack the second <code>make up</code> only runs the two one-shot jobs once more, which is safe. The scripts are quiet on success: after Compose’s status lines, <code>make</code> prints their two command lines, and you should see nothing more and no error. On failure it prints one line starting <code>smoke_clickhouse: FAIL:</code> or <code>smoke: FAIL:</code> with the reason.</p></li>
+    <pre><code>make smoke</code></pre>
+    <p><code>make smoke</code> runs <code>make up</code> again, then <code>tests/smoke_clickhouse.sh settings</code> and <code>tests/smoke.sh</code>. On a running stack the second <code>make up</code> only runs the two one-shot jobs once more, which is safe. The scripts are quiet on success: after Compose’s status lines, <code>make</code> prints their two command lines, and you should see nothing more and no error. On failure it prints one line starting <code>smoke_clickhouse: FAIL:</code> or <code>smoke: FAIL:</code> with the reason.</p></li>
   <li><span class="step-title">Open Grafana</span>
     <p>Open <code>http://localhost:3000</code> and log in with <code>admin</code> / <code>admin</code>. The dashboards are in the folder <strong>Sanzu</strong>. Open <strong>Traffic overview</strong>.</p>
     <p>You should see traffic from the demo sources within the first minute or so.</p></li>

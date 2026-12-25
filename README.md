@@ -13,7 +13,7 @@ Sanzu is a self-hosted NetFlow/IPFIX/sFlow pipeline. **goflow2** collects flows 
 
 ## Quick start
 
-Needs Docker with Compose 2.20 or later (`docker compose`), `make`, `curl`. `make test` also needs `python3` and Go; `make smoke` needs a `.env` file in the repository root, which can be empty (`touch .env`).
+Needs Docker with Compose 2.20 or later (`docker compose`), `make`, `curl`. `make test` also needs `python3` and Go.
 
 ```sh
 make up      # start the stack and wait until every service is healthy

@@ -1,6 +1,6 @@
 package sink
 
-// The counterexamples of the consult on the unit-token design (.orchestrator/consults/sink-handoff-design.md),
+// The counterexamples of the consult on the unit-token design,
 // each a scenario that a naive version of the design gets wrong: counting a unit from one value seen on two
 // replicas or from an OK (CE1), not counting a committed unit seen on one replica only (CE2), rows whose
 // stored identity differs from their metadata (CE4). CE3, a run of deduplication records without rows, can

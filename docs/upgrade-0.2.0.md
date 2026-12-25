@@ -18,7 +18,8 @@ separately; an existing release needs its goflow2 Service deleted first,
 [Collector placement](../deploy/helm/README.md#collector-placement)).
 
 Going to 0.2.1? Finish this guide first, then do the
-[upgrade from 0.2.0 to 0.2.1](../deploy/helm/README.md#upgrading-an-existing-release).
+[upgrade from 0.2.0 to 0.2.1](../deploy/helm/README.md#upgrading-an-existing-release). With Helm 4 that one, and every
+later `helm upgrade` of this release, needs `--force-conflicts`, because step 6 below uses `kubectl apply`.
 
 ## Before you start
 

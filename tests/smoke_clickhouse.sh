@@ -13,10 +13,16 @@ COMPOSE_FILE_PATH="${COMPOSE_FILE_PATH:-$ROOT/deploy/docker/clickhouse.yaml}"
 
 fail() { echo "smoke_clickhouse: FAIL: $*" >&2; exit 1; }
 
-[ -f "$ENV_FILE" ] || fail "no env file at $ENV_FILE (run setup-worktree)"
-PORT=$(sed -n 's/^CLICKHOUSE_HTTP_PORT=//p' "$ENV_FILE" | tail -n 1)
+PORT=""
+[ -f "$ENV_FILE" ] && PORT=$(sed -n 's/^CLICKHOUSE_HTTP_PORT=//p' "$ENV_FILE" | tail -n 1)
 PORT="${PORT:-8123}"
 URL="http://localhost:$PORT/"
+
+if [ -f "$ENV_FILE" ]; then
+    compose() { docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE_PATH" "$@"; }
+else
+    compose() { docker compose -f "$COMPOSE_FILE_PATH" "$@"; }
+fi
 
 # chq USER:PASS SQL [stdin-data-file] -> prints body; returns non-zero on HTTP error
 chq() {
@@ -66,7 +72,7 @@ SELECT count() FROM system.one;
 SELECT count() FROM system.replication_queue;
 SELECT count() FROM system.zookeeper WHERE path = '/'"
 for r in clickhouse-01 clickhouse-02; do
-    out=$(docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE_PATH" exec -T "$r" \
+    out=$(compose exec -T "$r" \
           clickhouse-client --user sanzu_ingest --multiquery --query "$ingest_sql" 2>&1) ||
         fail "sink queries as sanzu_ingest on $r: $out"
 done
@@ -116,7 +122,7 @@ q "SELECT count() FROM sanzu.flows WHERE exporter_name = '$marker'" | grep -qx 1
 
 # 4. Re-running the migrator is a no-op and exits 0.
 before=$(q "SELECT groupArray(version) FROM (SELECT version FROM sanzu.schema_migrations ORDER BY version)")
-out=$(docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE_PATH" run --rm --no-deps clickhouse-migrate 2>&1) \
+out=$(compose run --rm --no-deps clickhouse-migrate 2>&1) \
     || { echo "$out" >&2; fail "re-running clickhouse-migrate exited non-zero"; }
 echo "$out" | grep -q "done: 0 applied" || { echo "$out" >&2; fail "migrator re-run applied something"; }
 after=$(q "SELECT groupArray(version) FROM (SELECT version FROM sanzu.schema_migrations ORDER BY version)")

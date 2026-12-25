@@ -316,7 +316,6 @@
 <h2 id="try-it">Try it</h2>
 <p>You need Docker with Compose 2.20 or later, <code>make</code> and <code>curl</code>. From a clone of the repository:</p>
 <pre><code>make up      # start the stack and wait until every service is healthy
-touch .env   # make smoke needs this file; it can be empty
 make smoke   # check that demo flows reach ClickHouse within 60 s</code></pre>
 <p>Then open Grafana at <code>http://localhost:3000</code> (admin/admin), folder <strong>Sanzu</strong>. Demo exporters inside the stack send traffic from the first minute. The full walk-through, with what each step prints: <a href="start/quick-start.html">Docker quick start</a>.</p>
 

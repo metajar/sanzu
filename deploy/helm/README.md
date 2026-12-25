@@ -259,10 +259,22 @@ From 0.2.0 to 0.2.1 there is no migration and no changed setting. Check out the 
 
 ```sh
 git fetch --tags && git checkout v0.2.1
-helm upgrade <release> deploy/helm/sanzu -n <namespace> -f values.yaml --wait --timeout 20m
+helm upgrade <release> deploy/helm/sanzu -n <namespace> -f values.yaml --force-conflicts --wait --timeout 20m
 ```
 
-If you set `images.connect` or `images.goflow2` yourself, put the new images there first. Connect and goflow2 roll, one pod after the other; Connect does not have to be stopped. With Docker, `git checkout v0.2.1 && make up`.
+**Why `--force-conflicts`:** step 6 of the [0.1.1 to 0.2.0 guide](../../docs/upgrade-0.2.0.md#helm) changes the ClickHouseInstallation with `kubectl apply`, and Helm 4 then refuses to change the same fields: `UPGRADE FAILED: conflict occurred while applying object ... conflicts with "kubectl-client-side-apply"`. The upgrade stops part-way; the same command with `--force-conflicts` completes it. Use the flag on every later upgrade of such a release too, because kubectl stays an owner of some fields. It overwrites changes made to the chart's objects by hand; look for them first with `helm get manifest <release> -n <namespace> | kubectl diff -n <namespace> -f -`. A release installed fresh with 0.2.0 or later does not need it. Helm 3 does not have the flag (Helm 3 is not tested).
+
+If you set `images.connect` or `images.goflow2` yourself, put the new images there first. The version label of every component changes, so all pods restart: Connect, goflow2, Grafana, the Kafka brokers, Keeper and the ClickHouse replicas, each component one pod at a time. Allow about 10 minutes for 2 shards x 2 replicas, and wait for the operators before you call it done; `--wait` does not wait for the ClickHouse replicas:
+
+```sh
+kubectl -n <namespace> wait kafka/<release>-kafka --for=condition=Ready --timeout=15m
+kubectl -n <namespace> wait chk/<release>-keeper --for=jsonpath='{.status.status}'=Completed --timeout=15m
+kubectl -n <namespace> wait chi/<release> --for=jsonpath='{.status.status}'=Completed --timeout=20m
+```
+
+Connect does not have to be stopped for this one: the exactly-once output, the pipeline and the schema are the same in both versions. With Docker, `git checkout v0.2.1 && make up`.
+
+@@LAB@@
 
 From 0.1.1, follow [docs/upgrade-0.2.0.md](../../docs/upgrade-0.2.0.md#helm): the new ClickHouseInstallation has to be applied and Connect stopped around `helm upgrade`, so a plain `helm upgrade` is not enough. Without the ClickHouseInstallation applied first, the migration Job waits, says that the policy is missing, and fails the upgrade after `migrations.waitTimeoutSeconds` with nothing applied. Parts stored before the upgrade stay on the data disk until they expire.
 
