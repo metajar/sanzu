@@ -11,7 +11,7 @@
 
 Sanzu is an internal flow telemetry pipeline. Network devices export NetFlow v9, IPFIX and sFlow to a pool of goflow2 collectors, which publish protobuf to Kafka. A Redpanda Connect pipeline decodes each flow, runs it through a chain of enrichment processors, and inserts it into ClickHouse, where rollup tables keep long history cheap. Grafana is the only UI in v1.
 
-The system is assembled from existing open-source projects. v1 contains no custom services: the `sanzu` repo holds configuration, SQL, pipelines, dashboards and deployment manifests.
+The system is assembled from existing open-source projects. v1 contains no custom services: the `sanzu` repo holds configuration, SQL, pipelines, dashboards and deployment manifests. (Since 0.2.0 it also holds Go code: Sanzu's own builds of goflow2 and Redpanda Connect, see [versions.md](versions.md).)
 
 Every tier scales by adding units (collector replicas, Kafka partitions, ETL replicas, ClickHouse shards) with no redesign.
 
@@ -88,7 +88,7 @@ The 50,000 to 500,000 flows/s range is the agreed working target. It is expected
 
 ### 7.1 Collection (goflow2)
 
-- C1. Run the stock goflow2 v2 binary, configured by flags. No custom mapping file is expected. A custom wrapper built on goflow2 as a library is permitted only if a requirement cannot be met otherwise.
+- C1. Run the stock goflow2 v2 binary, configured by flags. No custom mapping file is expected. A custom wrapper built on goflow2 as a library is permitted only if a requirement cannot be met otherwise. (Since 0.2.0: a Sanzu build of goflow2 v2.2.7 with more Kafka producer settings, and a mapping file that sets the Kafka key: [goflow2/README.md](../goflow2/README.md).)
 - C2. Accept NetFlow v9, IPFIX and sFlow from Cisco, Arista, MikroTik, Juniper and Linux exporters. goflow2 decodes all of these natively.
 - C3. Publish protobuf to the `flows-raw` Kafka topic, keyed by exporter address.
 - C4. Run as a multi-replica Deployment behind an L4 UDP load balancer that hashes on source IP and preserves it (MetalLB or Cilium in BGP mode, `externalTrafficPolicy: Local`). NetFlow v9 and IPFIX templates are per exporter, so all packets from one exporter must reach the same pod.
@@ -120,7 +120,7 @@ The 50,000 to 500,000 flows/s range is the agreed working target. It is expected
 
 - S1. Self-hosted with the Altinity operator and ClickHouse Keeper (3 nodes). Two replicas per shard.
 - S2. All tables are replicated and fronted by distributed tables from day one, including the single-shard Docker setup, so adding shards needs no schema change.
-- S3. Connect writes to the distributed table with random shard distribution. Direct per-shard writes are a documented later optimization.
+- S3. Connect writes to the distributed table with random shard distribution. Direct per-shard writes are a documented later optimization. (Since 0.2.0 `flows` is sharded by Kafka partition and offset, not at random.)
 - S4. Adding a shard requires no rebalancing: new data spreads evenly, old data ages out by TTL.
 - S5. Tables and retention:
 
@@ -250,14 +250,14 @@ No dates. Each milestone has an exit criterion.
 | Decision | Choice | Why |
 |---|---|---|
 | Storage engine | ClickHouse | High-cardinality flow data |
-| Collector | Stock goflow2 v2 | Proven; BSD-3-Clause; decodes all five exporter platforms natively |
+| Collector | Stock goflow2 v2; since 0.2.0 a Sanzu build of it | Proven; BSD-3-Clause; decodes all five exporter platforms natively |
 | Transport | Dedicated Kafka (Strimzi, KRaft) | Decouples tiers; replay buffer |
 | ETL | Redpanda Connect, Apache-2.0 parts, Bento-compatible | Config-driven enrichment; exit path if licensing changes |
 | ETL fallback | Custom Go consumer behind a benchmark gate | Insert throughput through a generic SQL output is the main unknown |
 | Enrichment | All in Connect, one self-contained processor per concern | Each processor owns its source and freshness; easy to add or swap |
 | Schema approach | Akvorado's ideas, DDL written from scratch | AGPL-3.0: reuse concepts, copy nothing |
 | Retention | 15 d raw, 7 d / 90 d / 1 y rollups | Akvorado's defaults; fast queries without storing detail forever |
-| Sharding | Random via distributed table | No rebalancing when shards are added |
+| Sharding | Random via distributed table; since 0.2.0 raw flows by Kafka partition and offset | No rebalancing when shards are added |
 | Delivery | At-least-once (0.1.x); exactly-once into raw is the default since 0.2.0, see [delivery.md](delivery.md) | The original decision: exactly-once cost was not justified for sampled data. Revisited because crash replays measurably double-counted |
 | Time basis | Time received | Exporter clocks and long flows are unreliable for bucketing |
 | AS source | Flow AS, then processor lookup | Routers often report zero |

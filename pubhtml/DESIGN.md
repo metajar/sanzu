@@ -410,10 +410,10 @@ There are no cards. The containers are drawing furniture:
 - **Results:** a floating sheet panel (the only shadowed component besides the drawer) with Barlow location lines, muted snippets and matches highlighted in the selection cyan.
 
 ### Navigation
-- **Masthead:** a solid navy band in both themes (deeper in dark), with the logo, a "rev 0.2.0" revision tag in a ruled box, search, a GitHub link in Barlow 600 and the theme toggle. Under 640px the logo swaps to the mark alone.
+- **Masthead:** a solid navy band in both themes (deeper in dark), with the logo, a "rev 0.2.1" revision tag in a ruled box, search, a GitHub link in Barlow 600 and the theme toggle. Under 640px the logo swaps to the mark alone.
 - **Sheet-index rail:** the signature navigation. Section headings in Barlow 700 navy; items in Public Sans muted. A 1.5px navy process line runs down each list at 35% opacity. Each item has a diamond node: sheets before the current one are solid and the line is drawn solid up to the current node (the travelled path); the current sheet has a larger solid node and navy weight-650 text; sheets after it are hollow, outlined in Ghost Line. Hover takes navy text and a faint rule wash. The rail scrolls itself to the current sheet and fades out over its last 36px.
 - **On-page contents ("On this sheet"):** a 1px rule on the left of every entry; the current section thickens it to 3px navy with weight 600 text.
-- **Pager and billing block:** a 1.5px navy-framed two-cell pager (Previous / Next, a Barlow 600 direction word over a Barlow 700 title, hover fills the inset tone) with the billing block ruled directly beneath it, sharing the frame: Edit this page on GitHub, View page source, Documents Sanzu 0.2.0, separated by short vertical rules.
+- **Pager and billing block:** a 1.5px navy-framed two-cell pager (Previous / Next, a Barlow 600 direction word over a Barlow 700 title, hover fills the inset tone) with the billing block ruled directly beneath it, sharing the frame: Edit this page on GitHub, View page source, Documents Sanzu 0.2.1, separated by short vertical rules.
 - **Footer:** a Rail Wash bar with the mark at 28px, one sentence of description and Barlow 600 links.
 
 ### Title Block

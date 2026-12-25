@@ -314,8 +314,9 @@
 <p>Version 0.2.1 (2026-12-25) is the current release; it updates Redpanda Connect and changes no setting (<a href="releases/index.html#v0.2.1">release notes</a>). Version 0.2.0 (2026-12-24) makes exactly-once delivery into raw and a native Go pipeline the defaults, adds operations monitoring and alerts, moves raw flows to a cold disk after 3 days, gives heavy searches their own query lane, and ships a goflow2 build that rides out a Kafka broker restart (<a href="releases/index.html#v0.2.0">release notes</a>). Upgrading from 0.1.1 needs more than <code>helm upgrade</code>: follow the <a href="https://github.com/metajar/sanzu/blob/main/docs/upgrade-0.2.0.md">upgrade guide</a>.</p>
 <p>The load-test sizing figures are still 0.1.1's, for the at-least-once pipeline: on one 16-vCPU test host it kept up at 16,000 flows/s <span class="badge badge-measured">measured</span>, and the chart defaults are sized for about 5,000 flows/s. What was measured and what is extrapolated: <a href="operate/sizing.html">Sizing and scaling</a>. Everything that is not finished yet: <a href="releases/known-limitations.html">Known limitations</a>.</p>
 <h2 id="try-it">Try it</h2>
-<p>You need Docker with Compose 2.17 or later, <code>make</code> and <code>curl</code>. From a clone of the repository:</p>
+<p>You need Docker with Compose 2.20 or later, <code>make</code> and <code>curl</code>. From a clone of the repository:</p>
 <pre><code>make up      # start the stack and wait until every service is healthy
+touch .env   # make smoke needs this file; it can be empty
 make smoke   # check that demo flows reach ClickHouse within 60 s</code></pre>
 <p>Then open Grafana at <code>http://localhost:3000</code> (admin/admin), folder <strong>Sanzu</strong>. Demo exporters inside the stack send traffic from the first minute. The full walk-through, with what each step prints: <a href="start/quick-start.html">Docker quick start</a>.</p>
 

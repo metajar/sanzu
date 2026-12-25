@@ -84,15 +84,15 @@ store rows twice ([the finding and its fix](benchmarks/insert-faults.md#exactly-
 
 Topology: the full matrix ran on one shard x two replicas, on the image with
 the single-block INSERT. On two shards x two replicas (`make test-eo-2shard`), `retry-block`, `connect-kill`, `rebalance-stall` and `group-reset`
-passed on that image (0 missing, 0 duplicates, rollups = raw; run on 68fe3db, rerun by the verifier on 1bb7366), but its `rebalance-stall` was weak and the `1bb7366` rerun hit (see the note above for what the runs do not show);
+passed on that image (0 missing, 0 duplicates, rollups = raw; run on 68fe3db, rerun on 1bb7366), but its `rebalance-stall` was weak and the `1bb7366` rerun hit (see the note above for what the runs do not show);
 `sigterm-during-unknown-insert` ran on two shards only before that change. The heal's age rule for parts with no log entry (Keeper's
 deduplication records, d278311) ran under faults on one shard x two replicas, and on two shards x two replicas without a ClickHouse
-crash (verifier, 3b0a7da).
+crash (3b0a7da).
 
 ### Conditions
 
 1. Every Connect replica runs the same pipeline version in exactly-once mode against the same schema (dead-letter decisions must agree).
-   Scale Connect to 0 before any upgrade that changes the Connect image, the pipeline or the schema, and before a
+   Scale Connect to 0 before any upgrade that changes the Connect image, the pipeline or the schema (unless its release notes say that Connect can roll, as from 0.2.0 to 0.2.1), and before a
    change of delivery mode in either direction, and before a change of the ClickHouse layout (the number of shards, and their weights if you edited the cluster definition by hand; the chart has no setting for weights): then also follow [Changing the shard layout](operations-runbook.md#changing-the-shard-layout) (Connect stays at 0 until the new layout has its tables and the generation is raised; lag is no condition). Old and new pods writing the same partitions during a rolling update can store
    rows twice.
 2. Raw retention must outlast Kafka retention plus the longest consumer lag. The chart checks `retentionHours` + 24 h against the 15-day raw TTL
@@ -139,7 +139,7 @@ crash (verifier, 3b0a7da).
    block (`SanzuSinkPartitionBlocked`) and lag until Keeper has room; there is no Keeper-memory alert today. The chart's 3Gi limit covers the baseline up to 4 shards and the one-shard worst case; 2 shards at the worst case need 4Gi and 4 shards 6Gi
    ([sizing and arithmetic](../deploy/helm/README.md#memory)). The Docker stack's Keeper (`mem_limit: 512m`, soft limit 460.8 MiB) holds the baseline (one shard 52 MB, the 2-shard compose 104 MB, on top of about 200 MiB of base RSS). Taking base RSS and no
    log cache, it reaches its soft limit at about 25 INSERT/s per shard on one shard and about 12.6 per shard on the 2-shard compose ((460.8 - 201) MiB / 500 B = 545,000 records over 6 tables x shards x 3600 s); the log caches (unmeasured at this size) lower that. Docker is a dev/test stack, not sized for the full window.
-8. Never `ALTER` an insert materialized view (`MODIFY QUERY`, `MODIFY COMMENT`, `SQL SECURITY`, ...) while Connect runs. On ClickHouse 26.8, an MV's deduplication id includes the view's identity, which is its name after CREATE, ATTACH or a restart but its UUID after any ALTER on the MV in that server process (from the ClickHouse 26.8.55.16 source, `InsertDeduplication.cpp`, found in wave-b's work). A block re-sent across the ALTER then counts twice in the rollups. Procedure: stop Connect (scale to 0), ALTER, then RENAME the view away and back (back to the name form), then start Connect. Sanzu's migrations do this, and `make test` rejects a migration that ALTERs an insert MV without the rename pair (`tests/migrations_mv_alter.sh`).
+8. Never `ALTER` an insert materialized view (`MODIFY QUERY`, `MODIFY COMMENT`, `SQL SECURITY`, ...) while Connect runs. On ClickHouse 26.8, an MV's deduplication id includes the view's identity, which is its name after CREATE, ATTACH or a restart but its UUID after any ALTER on the MV in that server process (from the ClickHouse 26.8.55.16 source, `InsertDeduplication.cpp`). A block re-sent across the ALTER then counts twice in the rollups. Procedure: stop Connect (scale to 0), ALTER, then RENAME the view away and back (back to the name form), then start Connect. Sanzu's migrations do this, and `make test` rejects a migration that ALTERs an insert MV without the rename pair (`tests/migrations_mv_alter.sh`).
 9. Do not remove raw rows of a day that Connect still writes or will replay, unless you follow
    [Deleting raw rows and replaying them](#deleting-raw-rows-and-replaying-them). This covers `ALTER TABLE ... DELETE`, `TRUNCATE`,
    `DROP PARTITION` and `DETACH PARTITION`.
@@ -207,7 +207,7 @@ The default stays: Sanzu does not sync raw, and a power cut or a host crash can 
 
 **How to set it.** There is no switch for it in the Helm chart or in Docker Compose. Set it by hand on **every** ClickHouse server: the setting is not replicated. It is stored with the table, so it survives a restart. After you add or rebuild a server, and after an upgrade, read it back there and set it again if it is missing. Tested: the `ALTER` on every server of the Docker stack, and on, read back and off in a throwaway container. Not tested: the shell loops exactly as written, an upgrade with the setting on, a real power cut.
 
-Docker, from the repository's root (with two shards also `clickhouse-03` and `clickhouse-04`); for Kubernetes see the [chart README](../deploy/helm/README.md#syncing-raw-to-disk):
+Docker, from the repository's root (leave out `--env-file .env` if you have no `.env`; with two shards also `clickhouse-03` and `clickhouse-04`); for Kubernetes see the [chart README](../deploy/helm/README.md#syncing-raw-to-disk):
 
 ```sh
 for s in clickhouse-01 clickhouse-02; do
@@ -286,7 +286,7 @@ records, which are re-produced with new offsets and so stored again.
 The sink waits, rather than guess, when it cannot tell what is stored. A held claim shows as
 `sanzu_sink_partition_blocked_seconds{reason="visibility"}` and logs a WARN.
 
-The hold reasons on the gauge are `generation`, `unit_missing`, `unit_history`, `identity` and `visibility`.
+The hold reasons on the gauge are `generation`, `unit_missing`, `unit_history`, `identity`, `layout` and `visibility`.
 
 - **`visibility`**, an evidence gap: a replica does not answer, parts are still being fetched, a unit's part cannot be judged, Keeper lists a
   committed part that no answering replica holds, or a lookup hit or counted unit cannot yet be confirmed.
@@ -326,7 +326,7 @@ partitions for the session timeout. The stop time at the final defaults has not 
 
 ### Cost
 
-**After a Connect restart** the first claim per (day, shard) reads that day's `system.query_log` in slices (hold reason `unit_history`). The first read after a start goes back to the start of the day minus 24 h, or to the time from which the current generation may be used (`usable_from`) minus 1 minute, whichever is later. **Measured** with a synthetic log (48 h, 40.4 million rows, 117 INSERTs per second in total) on one server with a 4 GB memory limit on a heavily loaded host (load 48 to 53 on 16 CPUs): 1 shard 12.5 s; 2 shards at the same time 15 to 16 s; 4 shards 22 to 32 s; the longest single query took 3.2 s. **Scaled, not measured:** if each shard has 117 INSERTs per second and one server logs them all, 2 shards about 32 s and 4 shards 90 to 130 s. **On real stacks** the hold after a Connect restart lasted 1.0 s at most (1 and 2 shards), but with logs of only a few thousand rows; no real log of the size above was measured. The hold gauge restarts after each slice only while the slices of one read have taken less than 5 minutes in all; after that it counts on, also when every slice succeeds, until the read is finished. So `SanzuSinkPartitionBlocked` (reason `unit_history`) gives its warning about 8 minutes after such a read starts and goes critical about 21 minutes after: 5 minutes plus the rule's threshold (120 s warning, 900 s critical) plus its `for: 1m` (computed from the code and the rule in `prometheus/rules/sanzu-alerts.yaml`, not measured). Once per read the Connect log has a WARN, "sink: reading the INSERT history (system.query_log) takes long; the claims of the shard wait for it", with `reading_for`, `still_to_read` and `slice`. The same holds when a server that was silent answers again and the sink reads what it missed (up to 48 h back); such reads had no gauge before. If the claim is already held for another reason, that reason and its time stay. Only the partition whose claim does the reading shows the gauge; the other partitions of the shard wait for the same read without one. A failing slice does not restart it, so a real fault still alerts;.
+**After a Connect restart** the first claim per (day, shard) reads that day's `system.query_log` in slices (hold reason `unit_history`). The first read after a start goes back to the start of the day minus 24 h, or to the time from which the current generation may be used (`usable_from`) minus 1 minute, whichever is later. **Measured** with a synthetic log (48 h, 40.4 million rows, 117 INSERTs per second in total) on one server with a 4 GB memory limit on a heavily loaded host (load 48 to 53 on 16 CPUs): 1 shard 12.5 s; 2 shards at the same time 15 to 16 s; 4 shards 22 to 32 s; the longest single query took 3.2 s. **Scaled, not measured:** if each shard has 117 INSERTs per second and one server logs them all, 2 shards about 32 s and 4 shards 90 to 130 s. **On real stacks** the hold after a Connect restart lasted 1.0 s at most (1 and 2 shards), but with logs of only a few thousand rows; no real log of the size above was measured. The hold gauge restarts after each slice only while the slices of one read have taken less than 5 minutes in all; after that it counts on, also when every slice succeeds, until the read is finished. So `SanzuSinkPartitionBlocked` (reason `unit_history`) gives its warning about 8 minutes after such a read starts and goes critical about 21 minutes after: 5 minutes plus the rule's threshold (120 s warning, 900 s critical) plus its `for: 1m` (computed from the code and the rule in `prometheus/rules/sanzu-alerts.yaml`, not measured). Once per read the Connect log has a WARN, "sink: reading the INSERT history (system.query_log) takes long; the claims of the shard wait for it", with `reading_for`, `still_to_read` and `slice`. The same holds when a server that was silent answers again and the sink reads what it missed (up to 48 h back); such reads had no gauge before. If the claim is already held for another reason, that reason and its time stay. Only the partition whose claim does the reading shows the gauge; the other partitions of the shard wait for the same read without one. A failing slice does not restart it, so a real fault still alerts.
 
 ClickHouse sees one lookup per claim (about 6-7 ms of CPU each) and an INSERT per claim, at most
 active partitions / `blocks.period` INSERTs per second. The extra storage for the lookup projection is about 0.007 bytes per row (that figure and
@@ -354,7 +354,7 @@ modes on that bench, and ClickHouse's per-part cost dominates sizing ([benchmark
 | `sanzu_sink_future_rows_total` | rows whose `time_received` is more than 24 h ahead of the sink's clock (a collector clock ahead; unsupported beyond 24 h) |
 | `sanzu_sink_expired_rows_total`, `sanzu_sink_raw_ttl_seconds`, `sanzu_sink_row_age_limit_seconds` | rows sent to the DLQ as `expired`; the raw DELETE TTL the sink read; the row-age limit it applies |
 | `sanzu_sink_window_reads_total{kind}` | the sink's reads of the INSERT log and Keeper's counters: `units`, `units_partial` (a replica's INSERT log could not be read), `stats`, `edges`, `units_short` (a server's `system.query_log` does not reach back as far as the sink needs, and the INSERTs of a cell are in no server's log; counted with a WARN, at most once an hour per shard; nothing holds), `layout_unread` (a start at which the shard layout of earlier INSERTs could not be compared with the cluster's; Connect started with a WARN; counted once per start attempt; no alert) (kinds from the sink build) |
-| `sanzu_sink_rollup_heals_total{result}` | stored parts whose rollup parts were all logged (`mv_ok`, nothing short), or whose rollups were re-sent (`healed`) or could not be recovered exactly (`no_log`, `foreign_token`, `not_in_claim`, `merged`, `rowset_mismatch`, `insert_failed`: also counted in `rollups_unverified`) |
+| `sanzu_sink_rollup_heals_total{result}` | stored parts whose rollup parts were all logged (`mv_ok`, nothing short), or whose rollups were re-sent (`healed`) or could not be recovered exactly (`no_log`, `foreign_token`, `not_in_claim`, `merged`, `rowset_mismatch`, `insert_failed`, `old_generation`, `window_short`, `other_insert`: also counted in `rollups_unverified`) |
 | `sanzu_sink_rollups_unchecked_total` | the server logs could not tell whether the rollups hold the same rows as raw: not known, not wrong. A server that is down for more than 10 minutes raises it for the INSERTs on its shard. The name is final; it has no label, and the reason is in the WARN. A token also counts as unchecked when a server of the shard restarted in the period, or when its `query_log` or `part_log` does not reach back far enough and only the logs of the other INSERT could have told. It does not rise only after those 10 minutes: the heal counts at once when a claim finds rows stored by another process and the logs cannot exclude another INSERT's rows, for example while a replica is silent or within about 1 h 20 min after a ClickHouse restart (2 x `identical_retry_timeout` + 1 h). |
 | `sanzu_sink_claims_lost_total`, `sanzu_sink_foreign_offsets_total` | races lost to another writer, offsets held by another identity |
 | `sanzu_sink_dedup_window_span_seconds{shard,table}` | how long the count window keeps a record at the INSERT rate measured from Keeper's counters (a fresh or quiet table reports the 1 h cap); `SanzuSinkDedupWindowShort` fires under 32 min (critical under 16; thresholds assume `identical_retry_timeout` 10m) |
@@ -364,7 +364,7 @@ modes on that bench, and ClickHouse's per-part cost dominates sizing ([benchmark
 | `sanzu_provenance_duplicate_rows`, `sanzu_provenance_check_age_seconds` | the scheduled check for duplicate (partition, offset) pairs in raw ([migration 0204](schema.md)) |
 | `sanzu_provenance_cross_shard_copies` | the same record stored on more than one shard (migration 0220), one number for the cluster; replicas of other shards export no series |
 
-Alerts: SanzuSinkPartitionBlocked, SanzuSinkUnverified, SanzuSinkRollupsUnchecked, SanzuSinkConfigError, SanzuSinkForeignOffsets, SanzuProvenanceDuplicates,
+Alerts: SanzuSinkPartitionBlocked, SanzuSinkUnverified, SanzuSinkRollupsUnchecked, SanzuSinkConfigError, SanzuSinkForeignOffsets, SanzuSinkDedupWindowShort, SanzuProvenanceDuplicates,
 SanzuProvenanceCheckStale, SanzuRollupMismatch.
 Each has an entry in the [runbook](operations-runbook.md).
 
@@ -395,7 +395,7 @@ and the [`kafka_franz` fix](#redpanda-connect-version) in the Sanzu Connect imag
 
 ### Upgrading a cluster that ran the pre-release exactly-once sink
 
-Step 1 applies to every upgrade to this version, also from 0.1.1. Steps 2 to 5 are for a cluster that already ran a pre-release 0203 that built the projection
+These steps are for the upgrade to 0.2.0 or later from a version before 0.2.0; from 0.2.0 to 0.2.1 none is needed. Step 1 applies to every such upgrade, also from 0.1.1. Steps 2 to 5 are for a cluster that already ran a pre-release 0203 that built the projection
 `prov_bm` (since replaced by `prov_units`). A fresh install needs none of them: 0203 creates the column and `prov_units`, 0215 does nothing, and 0216 sets the
 windows. An upgrade from 0.1.1 needs no manual `MATERIALIZE` (0203 does it), but still does steps 1 and 2 (stop any DLQ replay, scale Connect to 0).
 

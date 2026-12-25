@@ -13,7 +13,7 @@ Sanzu is a self-hosted NetFlow/IPFIX/sFlow pipeline. **goflow2** collects flows 
 
 ## Quick start
 
-Needs Docker with Compose 2.17 or later (`docker compose`), `make`, `curl`.
+Needs Docker with Compose 2.20 or later (`docker compose`), `make`, `curl`. `make test` also needs `python3` and Go; `make smoke` needs a `.env` file in the repository root, which can be empty (`touch .env`).
 
 ```sh
 make up      # start the stack and wait until every service is healthy
@@ -28,7 +28,7 @@ After `make up`, open Grafana (`http://localhost:3000`, admin/admin; port per `G
 - `flowgen`: sFlow, NetFlow v9 and IPFIX exporters that stand in for the sample exporters edge-2 to edge-5 of `connect/data/exporters.csv` (sFlow edge-2/edge-3, NetFlow v9 edge-4, IPFIX edge-5), on interfaces from `interfaces.csv` (one external, one internal), each sending its own sampling rate. This is the traffic Traffic overview and Top talkers show with their default **Count** ("Entering at the edge"). `FORMATS` selects the formats; `make test-flowgen` checks each one end to end.
 - `generator`: NetFlow v5 records with ifIndex 0 and sampling rate 0 from container addresses that are not in the inventory. It appears on Exporters and interfaces and Raw flow search, but on Traffic overview and Top talkers only with **Count = Every record**, and it makes `SanzuExporterUnknownSamplingRate` and `SanzuUnknownExporter` fire after 15 minutes (correctly: its rate and its address are unknown).
 
-Host ports and the Compose project name come from `./.env` when present. In the agent fleet, `<HUB>/.aitools/bin/setup-worktree` writes a `.env` per worktree so parallel stacks don't collide. Without `.env`, the defaults below apply.
+Host ports and the Compose project name come from `./.env` when present. If you run stacks from several git worktrees, `.aitools/bin/setup-worktree` writes a `.env` per worktree so they don't collide. Without `.env`, the defaults below apply.
 
 | Variable | Default | Service |
 |---|---|---|
@@ -51,7 +51,7 @@ Every published port binds to `127.0.0.1` only: the Docker stack uses fixed demo
 
 To send flows from a real exporter on this host, point it at `localhost:$NETFLOW_PORT` (UDP, NetFlow v5/v9 or IPFIX) or `localhost:$SFLOW_PORT` (sFlow). For an exporter elsewhere on the LAN, set `FLOW_BIND_ADDR` to this host's address (or `0.0.0.0`) and leave `BIND_ADDR` alone. Setting `BIND_ADDR` to a non-loopback address hands ClickHouse admin and Grafana admin to anyone who can reach this host: do it only on an isolated network.
 
-ClickHouse users in the Docker stack (`clickhouse/config/server/users.d/sanzu-users.xml`): `default` (admin, no password: migrations), `sanzu_ingest` (Connect), `grafana`/`grafana` (read-only, `SELECT` on `sanzu`, per-query time and memory caps that cannot be raised), `sanzu_metrics`/`sanzu_metrics` (Prometheus' `clickhouse-tables` and `clickhouse-exporters` scrapes: `system.parts`, plus `SELECT` on only the `flows_1m`/`flows_1h` columns the exporters query reads; cannot read raw flows). The query-text logs (`system.query_log`, `query_thread_log`, `query_views_log`) keep 15 days, like raw flows. `make test-security` checks all of this on a running stack.
+ClickHouse users in the Docker stack (`clickhouse/config/server/users.d/sanzu-users.xml`): `default` (admin, no password: migrations), `sanzu_ingest` (Connect), `grafana`/`grafana` (read-only, `SELECT` on `sanzu`, per-query time and memory caps that cannot be raised), `grafana_forensics`/`grafana_forensics` (the same grants with its own limits, for Raw flow search), `sanzu_metrics`/`sanzu_metrics` (Prometheus' SQL scrapes: `system.parts`, plus `SELECT` on the result tables of the reconciliation and provenance checks and on only the `flows_1m`/`flows_1h` columns the exporters query reads; cannot read raw flows). The query-text logs (`system.query_log`, `query_thread_log`, `query_views_log`) keep 15 days, like raw flows. `make test-security` checks all of this on a running stack.
 
 ## Docker stack
 
@@ -78,7 +78,7 @@ generator x2 --udp 2055--> goflow2 --protobuf--> Kafka flows-raw --> Connect --H
 | `generator` (x2) | nflow-generator | n/a | NetFlow v5 mock exporters, about 40 flows/s total. |
 | `flowgen` | python 3.13 (`generator/flowgen.py`) | n/a | Demo exporters edge-2 to edge-5: sFlow, NetFlow v9, IPFIX with sampling rates and inventory interfaces. |
 | `connect` | Sanzu build of Redpanda Connect 4.124.0 | `connect:4195` (`/ready`, `/metrics`) | Consumer group `sanzu-connect`. |
-| `grafana` | Grafana 13.3.2 + ClickHouse plugin 4.25.0 | `grafana:3000` | Datasources uid `clickhouse` (read-only user `grafana`) and `prometheus`. |
+| `grafana` | Grafana 13.3.2 + ClickHouse plugin 4.25.0 | `grafana:3000` | Datasources uid `clickhouse` (read-only user `grafana`), `clickhouse-forensics` (read-only user `grafana_forensics`) and `prometheus`. |
 | `prometheus` | Prometheus 3.16.0 | `prometheus:9090` | Scrapes every tier; rules from `prometheus/rules/`. |
 | `kafka-exporter` | kafka-exporter 1.11.0 | `kafka-exporter:9308/metrics` | Kafka brokers, topic offsets, consumer-group lag (Kafka has no native Prometheus endpoint). |
 
@@ -111,11 +111,12 @@ Prometheus (`deploy/docker/monitoring.yaml`, config `prometheus/prometheus.yaml`
 | `goflow2` | `goflow2:8080` | `goflow2_flow_process_nf_flowset_total` (v5 records), `goflow2_flow_process_nf_flowset_records_total` (v9/IPFIX), `goflow2_flow_process_sf_samples_total` (sFlow), `goflow2_flow_dropped_packets_total`, `goflow2_flow_decoder_error_total` |
 | `goflow2-udp` | `goflow2:9100` (node-exporter in goflow2's network namespace) | `node_netstat_Udp{,6}_RcvbufErrors` (kernel receive-buffer drops), `..._InDatagrams`, `..._InErrors`, `..._NoPorts`, `node_udp_queues` |
 | `kafka` | `kafka-exporter:9308` | `kafka_brokers`, `kafka_topic_partition_current_offset`, `kafka_consumergroup_lag` (-1 = no committed offset yet) |
-| `connect` | `connect:4195` | `input_received`, `processor_received` (flows into the ClickHouse batch), `output_sent` / `output_error` per output label, `output_latency_ns`, `kafka_lag`, enrichment `sanzu_enrich_*{processor}` |
+| `connect` | `connect:4195` | `input_received`, `sanzu_sink_*` (exactly-once mode), `processor_received` (at-least-once mode: flows into the ClickHouse batch), `output_sent` / `output_error` per output label, `output_latency_ns`, `kafka_lag`, enrichment `sanzu_enrich_*{processor}` |
 | `clickhouse` | `clickhouse-0{1,2}:9363` | `ClickHouseProfileEvents_InsertedRows`, `..._InsertQuery`, `..._InsertQueryTimeMicroseconds`, `ClickHouseAsyncMetrics_ReplicasMaxAbsoluteDelay` |
 | `clickhouse-tables` | `clickhouse-0{1,2}:8123` | `sanzu_clickhouse_table_rows{table}`: active rows per `sanzu` table, from a read-only SQL query in ClickHouse's Prometheus output format |
-| `clickhouse-exporters` (every 60 s) | `clickhouse-01:8123` (one target: the query reads the Distributed rollups) | `sanzu_exporter_last_flow_age_seconds{exporter, exporter_name}`, `sanzu_exporter_unknown_sampling_ratio{exporter, exporter_name}`: per-exporter last flow and unknown-sampling share, from a read-only SQL query on `flows_1m` / `flows_1h`, as `sanzu_metrics` |
-| `clickhouse-rollup-reconcile` (every 60 s) | `clickhouse-0{1,2}:8123` (each replica: the check runs per replica) | `sanzu_rollup_mismatch_hours{rollup, replica}`: closed hours whose two newest reconciliation checks found the same raw/rollup difference; `sanzu_rollup_check_age_seconds{replica}`: age of the newest check. Read from `sanzu.rollup_reconcile` as `sanzu_metrics` ([docs/rollups.md, Reconciliation](docs/rollups.md#reconciliation-raw-against-the-rollups)) |
+| `clickhouse-exporters` (every 60 s) | `clickhouse-01:8123` (one target: the query reads the Distributed rollups) | `sanzu_exporter_last_flow_age_seconds{exporter, exporter_name}`, `sanzu_exporter_unknown_sampling_ratio{exporter, exporter_name}`: per-exporter last flow and unknown-sampling share, and `sanzu_exporter_unknown_flows{exporter, cluster_address}`: flows from addresses that are not in the inventory, from a read-only SQL query on `flows_1m` / `flows_1h`, as `sanzu_metrics` |
+| `clickhouse-rollup-reconcile` (every 60 s) | `clickhouse-0{1,2}:8123` (each replica: the check runs per replica) | `sanzu_rollup_mismatch_hours{rollup, replica}`: closed hours whose two newest reconciliation checks found the same raw/rollup difference; `sanzu_rollup_check_age_seconds{replica}`: age of the newest check, of the two views the one further behind. Read from `sanzu.rollup_reconcile` and `sanzu.distinct_reconcile` as `sanzu_metrics` ([docs/rollups.md, Reconciliation](docs/rollups.md#reconciliation-raw-against-the-rollups)) |
+| `clickhouse-provenance` (every 60 s) | `clickhouse-0{1,2}:8123` | `sanzu_provenance_duplicate_rows{replica}`, `sanzu_provenance_cross_shard_copies{replica}`, `sanzu_provenance_check_age_seconds{replica}`: raw rows stored more than once for one Kafka record, within a shard and across shards ([docs/delivery.md](docs/delivery.md#metrics-and-alerts)) |
 | `kafka-broker` | `kafka:9404` (JMX exporter) | under-replicated, under-min-ISR and offline partitions, ISR shrinks and expands, request latency, log size per partition |
 | `kafka-disk` | `kafka-disk:9100` | `node_filesystem_avail_bytes`, `node_filesystem_size_bytes` of the filesystem under the Kafka data volume. That is the whole filesystem, shared with whatever else Docker keeps there |
 | `keeper` | `clickhouse-keeper:9363` | `ClickHouseMetrics_Keeper*`, `ClickHouseProfileEvents_Keeper*` |
@@ -123,9 +124,9 @@ Prometheus (`deploy/docker/monitoring.yaml`, config `prometheus/prometheus.yaml`
 
 Connect also exports its process CPU, memory and Go runtime metrics (`connect/pipeline.yaml`, `metrics`).
 
-`prometheus/rules/sanzu-recording.yaml` turns these into one flows/s series per tier (`sanzu:collector_flows:rate1m`, `sanzu:kafka_in_flows:rate1m`, `sanzu:connect_in_flows:rate1m`, `sanzu:connect_out_flows:rate1m`, `sanzu:clickhouse_inserted_flows:rate1m`), plus `sanzu:dlq_flows:rate1m` and `sanzu:kafka_consumer_lag:sum`. UDP loss ahead of goflow2 is recorded as `sanzu:collector_udp_rcvbuf_drops:rate1m` and `sanzu:collector_udp_loss:ratio_rate5m`. Connect's `output_sent` counts archived batches, not flows, so Connect out reads the batch processor's input by its path in `connect/pipeline.yaml`; update the rule if the output layout changes.
+`prometheus/rules/sanzu-recording.yaml` turns these into one flows/s series per tier (`sanzu:collector_flows:rate1m`, `sanzu:kafka_in_flows:rate1m`, `sanzu:connect_in_flows:rate1m`, `sanzu:connect_out_flows:rate1m`, `sanzu:clickhouse_inserted_flows:rate1m`), plus `sanzu:dlq_flows:rate1m` and `sanzu:kafka_consumer_lag:sum`. UDP loss ahead of goflow2 is recorded as `sanzu:collector_udp_rcvbuf_drops:rate1m` and `sanzu:collector_udp_loss:ratio_rate5m`. Connect out reads `sanzu_sink_rows_total` in exactly-once mode. In at-least-once mode `output_sent` counts archived batches, not flows, so it reads the batch processor's input by its path in `connect/pipeline-at-least-once.yaml`; update the rule if the output layout changes.
 
-There are two sets of alerts, and thresholds in both are starting points. The [operations alerts](#operations-dashboard-and-alerts) cover lag, data loss risk and capacity. The basic ones are in `prometheus/rules/sanzu-alerts.yaml`:
+There are two sets of alerts, and thresholds in both are starting points. The [operations alerts](#operations-dashboard-and-alerts) cover lag, data loss risk and capacity. The alerts of the optional [enrichers](docs/enrichers.md) are in `prometheus/rules/sanzu-enrichers.yaml`. The basic ones are in `prometheus/rules/sanzu-alerts.yaml`:
 
 | Alert | Fires when |
 |---|---|
@@ -144,7 +145,7 @@ There are two sets of alerts, and thresholds in both are starting points. The [o
 | `SanzuExporterUnknownSamplingRate` | > 1% of an exporter's reported bytes (unscaled) in the last 15 min have `sampling_rate` 0 (not reported and not in `exporters.csv`), for 15 m. Fires in the Docker demo for the two NetFlow generator exporters: they send rate 0 and are not in the inventory. |
 | `SanzuUnknownExporter` | an exporter address that is not in `exporters.csv` (and not inside `monitoring.clusterCIDRs`) sent flows in the last 15 min, for 15 m (warning). Fires in the Docker demo for the NetFlow generators (dynamic container addresses). |
 | `SanzuExporterClusterAddress` | flows recorded with an exporter address inside `monitoring.clusterCIDRs` (a pod or service address: NAT in front of goflow2, so per-exporter data is misattributed), for 5 m (critical). Helm only; needs `monitoring.clusterCIDRs`. |
-| `SanzuRollupMismatch` | on a replica, a closed hour of `flows_1m`, `flows_5m` or `flows_1h` differs from the raw flows in flows, bytes or packets, the same in the two newest checks, for 5 m. Repair: [docs/rollups.md](docs/rollups.md#rebuild-a-rollup-from-raw) |
+| `SanzuRollupMismatch` | on a replica, a closed hour of `flows_1m`, `flows_5m` or `flows_1h` differs from the raw flows in flows, bytes or packets, or one of the distinct-address sketches in its number of addresses, the same in the two newest checks, for 5 m. Repair: [docs/rollups.md](docs/rollups.md#rebuild-a-rollup-from-raw) |
 | `SanzuRollupReconcileStale` | a replica has written no reconciliation check for over 1 h, for 5 m |
 | `SanzuSinkPartitionBlocked` | **exactly-once mode.** The sink holds one `flows-raw` partition back for > 2 m (critical after 15 m); the `reason` label says why. `visibility` can hold with no timeout (act within Kafka's 48 h): WARN `claim is waiting` from about 30 s, ERROR `claim holding past the visibility timeout` at 60 m ([runbook](docs/operations-runbook.md#sanzusinkpartitionblocked)) |
 | `SanzuSinkUnverified` | **exactly-once mode.** The sink could not confirm the rollups of an INSERT in the last 30 m |
@@ -152,8 +153,8 @@ There are two sets of alerts, and thresholds in both are starting points. The [o
 | `SanzuSinkConfigError` | **exactly-once mode.** The ClickHouse sink got a configuration-class error (grant, table, credentials) |
 | `SanzuSinkForeignOffsets` | **exactly-once mode.** In the last 15 m the sink found a block's `flows-raw` partition and offset already held by another row in `sanzu.flows` ([runbook](docs/operations-runbook.md#sanzusinkforeignoffsets)) |
 | `SanzuSinkDedupWindowShort` | **exactly-once mode.** The deduplication count window of a table spans under 32 min (critical: 16) at the INSERT rate the sink measured; below 16 min it counts instead of re-sending ([runbook](docs/operations-runbook.md#sanzusinkdedupwindowshort)) |
-| `SanzuProvenanceDuplicates` | A replica's raw table holds a row beyond the first for one `flows-raw` record in the closed hours of the last 3 days, for 5 m |
-| `SanzuProvenanceCheckStale` | A replica has recorded no provenance duplicate check for over 1 h |
+| `SanzuProvenanceDuplicates` | A replica's raw table holds a row beyond the first for one `flows-raw` record in the closed hours of the last 3 days, or a record is stored on more than one shard (`kind="cross_shard"`), for 5 m |
+| `SanzuProvenanceCheckStale` | A replica has recorded no provenance duplicate check for over 1 h (the older of the two checks counts) |
 
 The two exporter alerts read the `sanzu_exporter_*` gauges of the `clickhouse-exporters` job (`prometheus/prometheus.yaml`). Each scrape reads the last 75 minutes of `flows_1m` and 7 days of `flows_1h`, not the whole 7-day `flows_1m`. On Kubernetes the chart scrapes the same query from one ClickHouse pod (`deploy/helm/sanzu/templates/monitoring/podmonitors.yaml`). The rule files are plain Prometheus rule files (no templating), so the Helm chart loads them as they are. There is no Alertmanager in the Docker stack: alerts show in Prometheus (`/alerts`).
 

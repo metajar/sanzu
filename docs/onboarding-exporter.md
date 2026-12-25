@@ -2,24 +2,24 @@
 
 Follow this page for every router, switch, firewall or host that sends flows to Sanzu. The dashboards are only correct when every exporter follows the same rules, so do not skip steps, and do not count an exporter in reports until step 4 passes.
 
-**Status.** No real exporter has been tested against this repo yet. The Docker demo sends NetFlow v5 (rate 0, ifIndex 0) and, from `flowgen`, sFlow, NetFlow v9 and IPFIX with real sampling rates (v9/IPFIX via a samplingInterval options record) and ifIndexes, one fixed template per format (PRD T2). The router commands below are the vendors' documented settings, not configurations tested here. Check each one against your platform and software release, and record what you used in the pilot notes.
+**Status.** No real exporter has been tested against this repo yet. The Docker demo sends NetFlow v5 (rate 0, ifIndex 0) and, from `flowgen`, sFlow, NetFlow v9 and IPFIX with real sampling rates (v9/IPFIX via a samplingInterval options record) and ifIndexes, one fixed template per format (PRD T2). The router commands below are the vendors' documented settings, not configurations tested here. Check each one against your platform and software release, and record what you used.
 
 ## 1. The rules
 
 | Rule | Value | Why |
 |---|---|---|
 | Collector address | Docker: the host, UDP `2055` (NetFlow v5/v9, IPFIX) and UDP `6343` (sFlow). Kubernetes: the external IP of Service `<release>-goflow2` (type LoadBalancer, same ports; `goflow2.service` in the Helm values). | goflow2 listens on `netflow://:2055,sflow://:6343` ([goflow2/README.md](../goflow2/README.md)). |
-| Export source address | A loopback or other stable address, the same address you put in `exporters.csv`. | Sanzu keys every exporter on the UDP source address of the export packets (`exporter_address`). A source that changes with the egress interface splits one router into several unknown exporters. |
+| Export source address | A loopback or other stable address, the same address you put in `exporters.csv`. | Sanzu keys a NetFlow or IPFIX exporter on the UDP source address of the export packets (`exporter_address`); for sFlow it is the [agent address](#arista-eos-sflow). A source that changes with the egress interface splits one router into several unknown exporters. |
 | Sample on ingress only | Enable sampling in the **input** direction on every interface you monitor, and never also in the output direction. | goflow2 v2.2.7 records no flow direction. With ingress and egress sampling, each packet is recorded twice with the same in/out interfaces and cannot be told apart, so every total doubles. See "Counting each packet once" in [grafana/dashboards/README.md](../grafana/dashboards/README.md). |
 | Active timeout | 60 s or less. | PRD C6. Long flows are reported once per active timeout. The dashboards never bucket finer than the `export_interval` variable (default 60 s); if your exporters use a shorter timeout you may lower it, never set it below the real timeout. |
 | Inactive timeout | 15 s. | Short flows are reported soon after they end. |
 | Template and options refresh (v9, IPFIX) | 60 s or less, by time. Export the sampler options table. | goflow2 learns templates and the sampling rate from the export stream and keeps them in memory. After a collector restart or a load-balancer re-hash, data is lost or arrives without a rate until the next refresh. |
 | Sampling rate | Use one rate per exporter, and write it in `exporters.csv` (step 2) even when the router reports it. | A flow that arrives with no sampling rate gets the rate from the inventory. If neither is known, the flow is counted 1:1 and flagged `sampling` (see [docs/rollups.md](rollups.md)). An unsampled exporter gets rate `1`. |
-| AS numbers | Decide peer AS or origin AS for the whole network and configure every exporter the same way. | Open question for the owner (focus report, question 1). Until then, `src_as`/`dst_as` mean whatever each router exports. |
+| AS numbers | Decide peer AS or origin AS for the whole network and configure every exporter the same way. | `src_as`/`dst_as` mean whatever each router exports. |
 
 ## 2. Router side, per vendor
 
-Replace `<collector>` with the collector address and `<rate>` with your sampling rate. The pilot must confirm each platform: rates reported, timeouts, the export source address goflow2 records, and the ifIndex values.
+Replace `<collector>` with the collector address and `<rate>` with your sampling rate. For each platform, confirm during a pilot: rates reported, timeouts, the export source address goflow2 records, and the ifIndex values.
 
 ### Juniper (Junos, inline J-Flow, IPFIX)
 
@@ -94,7 +94,7 @@ sflow source-interface Loopback0
 sflow run
 ```
 
-sFlow samples packets, so there are no flow timeouts or templates. Bytes are L2 frame lengths, so totals are a few percent above NetFlow figures for the same traffic. goflow2 drops sFlow counter samples. goflow2 v2.2.7 records the sFlow **agent address** from the datagram as the exporter address, not the UDP source (seen in the Docker demo, `deploy/docker/demo.yaml`), so `exporters.csv` needs the agent address; setting the agent and the source interface to the same loopback keeps both in step. The pilot must still check how output ifIndex special values (0, "multiple", "discard") show up.
+sFlow samples packets, so there are no flow timeouts or templates. Bytes are L2 frame lengths, so totals are a few percent above NetFlow figures for the same traffic. goflow2 drops sFlow counter samples. goflow2 v2.2.7 records the sFlow **agent address** from the datagram as the exporter address, not the UDP source (seen in the Docker demo, `deploy/docker/demo.yaml`), so `exporters.csv` needs the agent address; setting the agent and the source interface to the same loopback keeps both in step. A pilot must still check how output ifIndex special values (0, "multiple", "discard") show up.
 
 ### MikroTik RouterOS (Traffic Flow, v9 or IPFIX)
 
@@ -115,7 +115,7 @@ The inventory lives in `connect/data/` ([docs/enrichment.md](enrichment.md) has 
 
 1. Add the exporter to `connect/data/exporters.csv`: `address,name,site,role,sampling_rate`. `address` is the export source address from step 1. `sampling_rate` is the rate configured on the router (`1` if unsampled). Leave it empty only if you rely on the router to report the rate.
 2. Add every monitored interface to `connect/data/interfaces.csv`: `exporter_address,if_index,name,description,speed,boundary`. Set `boundary` to `external` on every port that faces another network: transit, peering, IX, and customer ports if customers count as outside your network. Set `internal` on links between your own routers and on your own LANs and servers. The default dashboard filter ("Count: Entering at the edge") counts each packet once, at the `external` interface where it entered; traffic that starts on an `internal` port shows under "Leaving at the edge" instead. An interface left blank is not counted under either, and its share shows in the overview stat "Traffic not counted: unknown boundary". The full rules are in "Counting each packet once" in [grafana/dashboards/README.md](../grafana/dashboards/README.md). Take ifIndexes from SNMP (`IF-MIB::ifName`).
-3. Run `make enrich-data`, then `make test` (it fails if `gen/` is out of date or an input is invalid).
+3. Run `make enrich-data`, then `make test` (needs Docker, `python3` and Go; it fails if `gen/` is out of date or an input is invalid).
 4. Commit the CSV files and `connect/data/gen/`.
 5. Roll Connect. Docker: `docker compose ... restart connect` (enough for changed files; a changed environment variable such as `GEOIP_DB_EPOCH` needs a recreate, `make up`). Kubernetes with `connect.sampleData`: `helm upgrade` with the new chart files; the pod template checksum changes, so Connect rolls. Kubernetes with your own `connect.dataVolume`: update the volume's contents, then `kubectl rollout restart deployment/<release>-connect`; the chart cannot see the volume, so `helm upgrade` alone does not roll Connect. The Kubernetes ConfigMap holds at most 900 KiB of Connect files (about 8-9k interfaces); beyond that, see `connect.dataVolume` in [deploy/helm/README.md](../deploy/helm/README.md).
 

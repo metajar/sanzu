@@ -7,7 +7,7 @@ theme toggle, the mobile menu and copy buttons are enhancements.
 
 | Path | What it is |
 |---|---|
-| `index.html`, `learn/`, `architecture/`, `start/`, `operate/`, `reference/`, `releases/`, `contributing/` | The pages |
+| `index.html`, `learn/`, `architecture/`, `start/`, `druid/`, `operate/`, `reference/`, `releases/`, `contributing/` | The pages |
 | `404.html` | Not-found page (nginx serves it for any missing path) |
 | `assets/css/site.css`, `assets/js/` | The one stylesheet; `theme.js` (in `<head>`) and `site.js` (deferred) |
 | `assets/fonts/` | Barlow Semi Condensed and Public Sans, WOFF2, SIL Open Font License 1.1 (`assets/fonts/OFL.txt`) |

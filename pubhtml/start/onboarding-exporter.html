@@ -166,7 +166,7 @@
     <tr><td>Inactive timeout</td><td>15 s</td><td>Short flows are reported soon after they end.</td></tr>
     <tr><td>Template and options refresh (v9, IPFIX)</td><td>60 s or less, by time. Export the sampler options table.</td><td>goflow2 learns record templates and the sampling rate from the export stream and keeps them in memory. After a collector restart or a load-balancer re-hash, data is lost or has no rate until the next refresh.</td></tr>
     <tr><td>Sampling rate</td><td>One rate per exporter, also written in <code>exporters.csv</code> even when the router reports it. An unsampled exporter gets <code>1</code>.</td><td>A flow with no rate takes the inventory's. If neither is known, it is counted 1:1 and flagged <code>sampling</code>.</td></tr>
-    <tr><td>AS numbers</td><td>Decide on peer AS or origin AS for the whole network and configure every exporter the same way.</td><td>This is still an open question for the project owner. Until then, <code>src_as</code> and <code>dst_as</code> mean whatever each router exports.</td></tr>
+    <tr><td>AS numbers</td><td>Decide on peer AS or origin AS for the whole network and configure every exporter the same way.</td><td><code>src_as</code> and <code>dst_as</code> mean whatever each router exports.</td></tr>
   </tbody>
 </table>
 </div>
@@ -263,7 +263,7 @@ sflow run</code></pre>
   <li><span class="step-title">Compile and check</span>
     <pre><code>make enrich-data
 make test</code></pre>
-    <p><code>make enrich-data</code> compiles the CSV files into <code>connect/data/gen/</code> and stops with a message on invalid input. <code>make test</code> (needs Docker) fails if <code>gen/</code> is out of date.</p></li>
+    <p><code>make enrich-data</code> compiles the CSV files into <code>connect/data/gen/</code> and stops with a message on invalid input. <code>make test</code> (needs Docker, <code>python3</code> and Go) fails if <code>gen/</code> is out of date.</p></li>
   <li><span class="step-title">Commit the CSV files and connect/data/gen/</span>
     <p>The compiled files are part of the repository.</p></li>
   <li><span class="step-title">Roll Connect so it loads the new data</span>

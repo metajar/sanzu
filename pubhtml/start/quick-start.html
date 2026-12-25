@@ -152,7 +152,7 @@
 
 <h2 id="what-you-need">What you need</h2>
 <ul>
-  <li>Docker with Compose 2.17 or later (the <code>docker compose</code> command).</li>
+  <li>Docker with Compose 2.20 or later (the <code>docker compose</code> command).</li>
   <li><code>make</code> and <code>curl</code>.</li>
   <li><code>git</code>, to clone the repository.</li>
   <li>Internet access on the first start: <code>make up</code> builds the two Sanzu images (Redpanda Connect and goflow2), downloads the Kafka JMX exporter jar, and Grafana installs its ClickHouse plugin.</li>
@@ -169,17 +169,19 @@ cd sanzu</code></pre>
     <p>This runs <code>docker compose -f deploy/docker/compose.yaml up -d --wait --build</code>. Compose pulls the pinned images, builds the Sanzu images, starts the containers and returns only when every service is healthy. Two one-shot jobs run on the way: one creates the <a href="../learn/glossary.html">Kafka</a> topics, the other creates the database tables in <a href="../learn/glossary.html">ClickHouse</a>.</p>
     <p>You should see Compose report each service, and the command exit without an error.</p></li>
   <li><span class="step-title">Check that flows arrive</span>
-    <pre><code>make smoke</code></pre>
-    <p>This runs <code>make up</code> again and then <code>tests/smoke.sh</code>. On a running stack the second <code>make up</code> only runs the two one-shot jobs once more, which is safe. The script is quiet on success: after Compose’s status lines, <code>make</code> prints <code>tests/smoke.sh</code>, and you should see nothing more and no error. On failure it prints one line starting <code>smoke: FAIL:</code> with the reason.</p></li>
+    <pre><code>touch .env
+make smoke</code></pre>
+    <p>The check needs a <code>.env</code> file, which can be empty. <code>make smoke</code> runs <code>make up</code> again, then <code>tests/smoke_clickhouse.sh settings</code> and <code>tests/smoke.sh</code>. On a running stack the second <code>make up</code> only runs the two one-shot jobs once more, which is safe. The scripts are quiet on success: after Compose’s status lines, <code>make</code> prints their two command lines, and you should see nothing more and no error. On failure it prints one line starting <code>smoke_clickhouse: FAIL:</code> or <code>smoke: FAIL:</code> with the reason.</p></li>
   <li><span class="step-title">Open Grafana</span>
     <p>Open <code>http://localhost:3000</code> and log in with <code>admin</code> / <code>admin</code>. The dashboards are in the folder <strong>Sanzu</strong>. Open <strong>Traffic overview</strong>.</p>
     <p>You should see traffic from the demo sources within the first minute or so.</p></li>
 </ol>
 
-<p>The stack runs what 0.2.0 ships by default: <a href="../architecture/delivery.html">exactly-once delivery</a> into the raw table and the native pipeline. A <code>.env</code> file in the repository root can select <code>SANZU_DELIVERY=at-least-once</code> or <code>CONNECT_PIPELINE=bloblang</code> instead; before you change the delivery mode, stop Connect (see <a href="https://github.com/metajar/sanzu/blob/main/docs/upgrade-0.2.0.md">docs/upgrade-0.2.0.md</a>, "Delivery mode"). <code>make up-enrichers</code> starts the stack with the <a href="../operate/enrichers.html">enrichers</a> demo.</p>
+<p>The stack runs what 0.2.1 ships by default: <a href="../architecture/delivery.html">exactly-once delivery</a> into the raw table and the native pipeline. A <code>.env</code> file in the repository root can select <code>SANZU_DELIVERY=at-least-once</code> or <code>CONNECT_PIPELINE=bloblang</code> instead; before you change the delivery mode, stop Connect (see <a href="https://github.com/metajar/sanzu/blob/main/docs/upgrade-0.2.0.md">docs/upgrade-0.2.0.md</a>, "Delivery mode"). <code>make up-enrichers</code> starts the stack with the <a href="../operate/enrichers.html">enrichers</a> demo.</p>
 <h3 id="what-the-smoke-test-checks">What the smoke test checks</h3>
 <p>All of this must be true. For the flow rows to appear, the script waits up to 60 seconds (the default of its <code>TIMEOUT</code> variable).</p>
 <ul>
+  <li>Connect's ClickHouse user has the insert settings and the read access that exactly-once delivery needs, on both replicas.</li>
   <li>Redpanda Connect, the service that decodes and stores flows, answers <code>/ready</code> with HTTP 200.</li>
   <li>Flow rows are in the table <code>sanzu.flows</code>, on both ClickHouse replicas, with a non-zero byte total.</li>
   <li>Every NetFlow v5 <code>generator</code> container shows up as an exporter.</li>

@@ -40,7 +40,8 @@ Host ports: `${NETFLOW_PORT:-2055}/udp`, `${SFLOW_PORT:-6343}/udp`,
   `flowpb.FlowMessage` (protodelim). goflow2 v2.2.7 has no flag to drop the
   prefix, so consumers must strip it.
 - `sampler_address` (field 11) is the UDP source address of the export
-  packet, i.e. the exporter's container IP inside Docker.
+  packet, i.e. the exporter's container IP inside Docker. For sFlow it is
+  the agent address carried in the datagram.
 
 ## Mapping
 
@@ -85,7 +86,8 @@ unbounded goflow2 ([Queue bound](#queue-bound)).
    `/etc/sysctl.d/`). goflow2 v2.2.7 does not set its own buffer size, so its sockets get
    `rmem_default`; raising `rmem_max` alone changes nothing. A container cannot set it
    (`sysctls:` fails for it). Then recreate goflow2, since the size applies when a socket opens:
-   `docker compose --env-file .env -f deploy/docker/compose.yaml up -d --force-recreate goflow2`.
+   `docker compose --env-file .env -f deploy/docker/compose.yaml up -d --force-recreate goflow2`
+   (leave out `--env-file .env` if you have no `.env`).
 3. With many exporters, open more sockets, each with its own buffer:
    `-listen=netflow://:2055?queue_size=1500&count=8,sflow://:6343?queue_size=1500&count=4`.
    One exporter always lands on one socket. A custom `-listen` replaces the shipped one (the
@@ -109,8 +111,8 @@ value (default 1500).
 
 **Memory math.** The queue is per `-listen` URL - its sockets (`count`) share one queue, so
 `count` does not change the bound. Worst case (both listeners' queues full):
-2 x N x ~9.3 kB = 28 MB live heap for N = 1500. Measured 2026-12-08 (slot s20, host load 18-27,
-other agents run stacks on the host) under the hardest flood we could construct - 8900-byte
+2 x N x ~9.3 kB = 28 MB live heap for N = 1500. Measured 2026-12-08 (shared host, load 18-27)
+under the hardest flood we could construct - 8900-byte
 datagrams that cost ~0.2-1 ms of CPU to decode each (NetFlow v9 full of tiny flow sets whose
 templates never arrive), sent at ~40 kpps to both listeners, which is far above what the two
 decode workers drain:
@@ -185,7 +187,7 @@ the lossy forward, so each flow the producer gives up on is counted (alert `Sanz
 **Bounded memory.** `Send` blocks when the producer cannot take a flow: sarama's input channel is
 unbuffered (`async_producer.go:126`), and the buffer is a channel of `buffer.messages` entries. While
 Kafka is away the buffer fills, then the decode pipeline stalls, then the UDP queue (`queue_size`) fills
-and the excess is dropped there and counted (`goflow2_flow_dropped_packets_total`, `SanzuCollectorUdpLoss`).
+and the excess is dropped there and counted (`goflow2_flow_dropped_packets_total`, `SanzuCollectorReceiveDrops`).
 The buffer holds flows, about 0.4 kB each: size it as `rate x outage` and keep it under the pod's memory
 limit. At 10,000 flows/s per collector, 100,000 flows cover 10 s; the rest relies on the UDP queue and
 the kernel buffer, so a longer outage at high rates still loses flows, visibly.

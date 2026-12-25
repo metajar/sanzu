@@ -170,7 +170,7 @@
     </svg>
   </div>
 </figure>
-<p>The router samples one packet in 1000, notes this one in its flow table and, within the <a href="glossary.html#active-timeout">active timeout</a>, sends a record about the flow in an <a href="glossary.html#ipfix">IPFIX</a> datagram to UDP port 2055. The record says 1,500 bytes in 1 packet, in on interface 10, out on interface 20, source AS 64500. It says nothing about router names, countries or who owns the destination.</p>
+<p>The router samples one packet in 1000, notes this one in its flow table and, within the <a href="glossary.html#active-timeout">active timeout</a>, sends a record about the flow in an <a href="glossary.html#ipfix">IPFIX</a> datagram to UDP port 2055. The record says 1,500 bytes in 1 packet, in on interface 3, out on interface 7, source AS 64500. It says nothing about router names, countries or who owns the destination.</p>
 
 <h2 id="2-goflow2-turns-it-into-one-kafka-message"><span class="stream">2</span> goflow2 turns it into one Kafka message</h2>
 <figure class="diagram diagram-strip">
@@ -365,12 +365,12 @@ ORDER BY time</code></pre>
     <tr><td>Decode or normalize fails</td><td>The original bytes go to <code>flows-dlq</code>, marked as a decode failure.</td></tr>
     <tr><td>A lookup that should succeed finds nothing</td><td>Stored, with the processor's name in <code>enrich_missing</code>.</td></tr>
     <tr><td>ClickHouse is down or overloaded</td><td>Retried, 1 to 10 s apart, without limit. The offset stays uncommitted. Nothing goes to the dead-letter topic.</td></tr>
-    <tr><td>ClickHouse rejects the data</td><td>The batch is split and each row inserted alone. A row that is still rejected goes to <code>flows-dlq</code>, marked as an insert failure.</td></tr>
+    <tr><td>ClickHouse rejects the data</td><td>The rows are split in halves and inserted again until the bad row is found. That row goes to <code>flows-dlq</code>, marked as an insert failure.</td></tr>
     <tr><td>Connect crashes after the insert, before the commit</td><td>The record is read again. In exactly-once mode the sink sees it is already in raw and does not store it twice; in at-least-once mode it is stored again: a duplicate, not a loss.</td></tr>
   </tbody>
 </table>
 </div>
-<p>A record in <code>flows-dlq</code> carries headers, named values stored with the message, among them: <code>sanzu_error</code> (what went wrong), <code>sanzu_stage</code> (<code>decode</code> or <code>insert</code>) <code>sanzu_source</code> (the <code>topic:partition:offset</code> it came from) and <code>sanzu_input_batch</code>. Once the cause is fixed, you can <a href="../operate/dlq-replay.html">replay</a> it.</p>
+<p>A record in <code>flows-dlq</code> carries headers, named values stored with the message, among them: <code>sanzu_error</code> (what went wrong), <code>sanzu_stage</code> (<code>decode</code> or <code>insert</code>), <code>sanzu_source</code> (the <code>topic:partition:offset</code> it came from) and <code>sanzu_input_batch</code>. Once the cause is fixed, you can <a href="../operate/dlq-replay.html">replay</a> it.</p>
 <p>The reasoning behind each of these: <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</p>
 
 <h2 id="next">Next</h2>

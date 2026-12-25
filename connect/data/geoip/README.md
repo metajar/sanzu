@@ -49,7 +49,7 @@ python3 connect/data/tools/geoip_compile.py COUNTRY.mmdb ASN.mmdb OUT.mmdb [--ep
 > **SYNTHETIC TEST DATA.** `connect/data/gen/geoip.mmdb` is not real GeoIP data. Its countries and AS numbers are made up, and the DB description says so too.
 
 **Source:** `test-networks.csv`. Its header documents the format and the coverage rule. It holds:
-- the documentation ranges `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32` and `2a00:1450::/32`;
+- the documentation ranges `198.51.100.0/24`, `203.0.113.0/24` and `2001:db8::/32`, and `2a00:1450::/32` (a real, public range);
 - two /24s inside `3fff::/20` (RFC 9637);
 - one rule line that gives every public IPv4 `/8` a country (real ISO codes, round robin) and a private-use AS number `64512 + n`. This is what lets the Docker demo show countries and ASNs.
 
@@ -87,7 +87,7 @@ GEOIP_DB=/connect/data/geoip/dbip/geoip.mmdb
 GEOIP_DB_EPOCH=1796092981
 ```
 
-Put those lines in the Connect service's environment and restart Connect. DB-IP publishes new files monthly; to refresh, re-run the script and restart Connect.
+Put those lines in `./.env` and run `make up`, which recreates Connect (a plain restart keeps the old environment). DB-IP publishes new files monthly; to refresh, re-run the script, update `GEOIP_DB_EPOCH` and run `make up`.
 
 **Licence and attribution.** The DB-IP Lite databases are licensed by [DB-IP](https://db-ip.com) under [Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/). The compiled `geoip.mmdb` is derived from them, so the same licence applies. Wherever the data is shown, such as on a dashboard, give the attribution "IP Geolocation by DB-IP" with a link to https://db-ip.com.
 
@@ -107,10 +107,10 @@ This option needs a MaxMind account and licence key: GeoLite2 is free after sign
    python3 connect/data/tools/geoip_compile.py GeoLite2-Country.mmdb GeoLite2-ASN.mmdb \
      connect/data/geoip/dbip/geoip.mmdb      # prints the epoch
    ```
-3. Set `GEOIP_DB=/connect/data/geoip/dbip/geoip.mmdb` and set `GEOIP_DB_EPOCH` to the printed epoch.
-4. Restart Connect.
+3. Set `GEOIP_DB=/connect/data/geoip/dbip/geoip.mmdb` and set `GEOIP_DB_EPOCH` to the printed epoch, both in `./.env`.
+4. Run `make up`, which recreates Connect.
 
-Do not commit the MaxMind files or the compiled DB. MaxMind updates GeoLite2 twice a week. To refresh, download again, compile, update `GEOIP_DB_EPOCH` and restart Connect.
+Do not commit the MaxMind files or the compiled DB. MaxMind updates GeoLite2 twice a week. To refresh, download again, compile, update `GEOIP_DB_EPOCH` and run `make up`.
 
 ## What gets looked up
 

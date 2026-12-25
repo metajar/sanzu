@@ -2,10 +2,8 @@
 
 <!-- impeccable:product-schema 1 -->
 
-> Written by the docs-site task lead on 2026-12-08 without an interview: the owner's standing
-> instruction for this run is "never ask the user; decide and record". Every fact below comes from
-> the docs-site plan (`.orchestrator/plans/docs-site.md`) or the repo; lines marked *(inferred)* are
-> the lead's reading of that brief, not confirmed answers.
+> Written on 2026-12-08. Every fact below comes from the site's brief or the repo; lines marked
+> *(inferred)* are a reading of that brief, not confirmed answers.
 
 ## Platform
 
@@ -23,8 +21,7 @@ their output is committed.
 
 - **Primary:** an engineer or operator who knows roughly what a router is but not what NetFlow,
   Kafka or ClickHouse are, arriving to learn what Sanzu does and whether to run it. They read at a
-  desk, often with the repo open in another window. *(inferred from "bring someone in that knows
-  very little")*
+  desk, often with the repo open in another window. *(inferred)*
 - **Secondary:** the network engineers who run Sanzu (PRD section 4: internal, single tenant) and
   need reference material: Helm values, alerts and what to do about them, schema columns, sizing.
 
@@ -72,7 +69,7 @@ back to the source file for every claim a reader may want to verify.
 
 Real: the changelog, the PRD, the load test B report with its sizing table, the pinned versions
 list, alert rules, the schema. Absent and not to be fabricated: users or customers, testimonials,
-a license, performance numbers beyond the reports, a hosted demo, screenshots of the Grafana
+performance numbers beyond the reports, a hosted demo, screenshots of the Grafana
 dashboards (none are committed).
 
 ## Product Principles
