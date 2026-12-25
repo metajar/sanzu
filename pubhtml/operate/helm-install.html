@@ -308,7 +308,7 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
 
 <h2 id="upgrades">Upgrades</h2>
 <pre><code>helm upgrade sanzu deploy/helm/sanzu -n sanzu -f my-values.yaml --timeout 20m</code></pre>
-<p>Before any upgrade that changes the Connect image, the pipeline or the schema, and before a change of <code>connect.delivery</code> in either direction, scale Connect to 0, run <code>helm upgrade</code>, then scale it up again: old and new pods writing the same partitions can store rows twice.</p>
+<p>Before any upgrade that changes the Connect image, the pipeline or the schema, and before a change of <code>connect.delivery</code> in either direction, scale Connect to 0, run <code>helm upgrade</code>, then scale it up again: old and new pods writing the same partitions can store rows twice. 0.2.0 to 0.2.1 has its own steps: <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md#upgrading-an-existing-release">chart README</a>.</p>
 <p>Database changes ship as numbered <em>migration</em> files. A Job applies only the new ones. It is a <a href="../learn/glossary.html#helm-hook">Helm hook</a>, a resource Helm runs at a set point of an install or upgrade: <code>post-install,pre-upgrade</code>.</p>
 <ul>
   <li><strong>On upgrade</strong> the Job finishes before Helm applies any upgraded resource, so new Connect pods never meet an old schema. The migrations run against the ClickHouse that is already deployed, while the old Connect is still writing, so they must be additive and backward compatible. A release whose migration needs a newer ClickHouse has to upgrade ClickHouse first. Releases from 0.1.1 work this way; 0.1.0 ran the Job after the upgrade, and rows written to a column that did not exist yet went to the <em>dead-letter topic</em> <code>flows-dlq</code> (DLQ), where records that could not be stored are kept.</li>
@@ -332,7 +332,7 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
 </ul>
 <p>The order for Helm:</p>
 <ol>
-  <li>Get the chart and the two Sanzu images. In your values file set <code>images.connect</code> and <code>images.goflow2</code>, delete <code>connect.pipeline.inputBatchCount</code> and <code>inputBatchPeriod</code>, set <code>monitoring.clusterCIDRs</code> with the Prometheus monitors on, and choose <code>clickhouse.coldStorage.enabled</code>. Never use <code>--reuse-values</code>.</li>
+  <li>Get the chart and the two Sanzu images. In your values file remove <code>images.connect</code> and <code>images.goflow2</code> (the chart's defaults are the public images) or set them to your own copies, delete <code>connect.pipeline.inputBatchCount</code> and <code>inputBatchPeriod</code>, set <code>monitoring.clusterCIDRs</code> with the Prometheus monitors on, and choose <code>clickhouse.coldStorage.enabled</code>. Never use <code>--reuse-values</code>.</li>
   <li>Add the key <code>forensics-password</code> to the ClickHouse users Secret.</li>
   <li>Apply the new ClickHouseInstallation and wait until every replica has the <code>sanzu_tiered</code> storage policy.</li>
   <li>Stop Connect. Kafka keeps the flows meanwhile (48 hours by default), and that is also the deadline for fixing a failed upgrade.</li>

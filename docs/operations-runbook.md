@@ -1,8 +1,8 @@
 # Operations runbook
 
-One section per alert in `prometheus/rules/sanzu-ops-alerts.yaml`, then the alerts of **exactly-once delivery**, `SanzuConnectRestartLoop`, `SanzuFlowNativeFallback` and `SanzuRollupMismatch` from `prometheus/rules/sanzu-alerts.yaml` at the end ([delivery.md](delivery.md)). Thresholds are starting points for the Docker stack; tune them per site. The older alerts in `sanzu-alerts.yaml` (collector drops, DLQ, output errors, exporters) are described in the [README](../README.md#monitoring).
+One section per alert in `prometheus/rules/sanzu-ops-alerts.yaml`, then the alerts of **exactly-once delivery**, `SanzuConnectRestartLoop`, `SanzuFlowNativeFallback`, `SanzuRollupMismatch`, the two provenance alerts, `SanzuExporterClusterAddress` and `SanzuUnknownExporter` from `prometheus/rules/sanzu-alerts.yaml` at the end ([delivery.md](delivery.md)). Thresholds are starting points for the Docker stack; tune them per site. The older alerts in `sanzu-alerts.yaml` (collector drops, DLQ, output errors, exporters) are described in the [README](../README.md#monitoring).
 
-Commands are for the Docker stack, run from the repo root. On Kubernetes use `kubectl -n <namespace> get pods` and `kubectl -n <namespace> logs <pod>`; the Kafka tools are in the broker pods under `/opt/kafka/bin` and need the cluster's TLS/SCRAM client settings ([deploy/helm/README.md](../deploy/helm/README.md)).
+Commands are for the Docker stack, run from the repo root (without a `./.env`, leave out `--env-file .env`). On Kubernetes use `kubectl -n <namespace> get pods` and `kubectl -n <namespace> logs <pod>`; the Kafka tools are in the broker pods under `/opt/kafka/bin` and need the cluster's TLS/SCRAM client settings ([deploy/helm/README.md](../deploy/helm/README.md)).
 
 ```sh
 dc() { docker compose --env-file .env -f deploy/docker/compose.yaml "$@"; }
@@ -38,7 +38,7 @@ Limits:
 - **It needs the history.** **Minimum Prometheus history for the retention alerts: the smallest ladder step above three quarters of the topic retention, 42 h for the default 48 h (Prometheus retention time *and* size; for a retention of whole hours up to 224 h, keeping at least the topic retention is always enough).** [SanzuPrometheusHistoryTooShort](#sanzuprometheushistorytooshort) fires while Prometheus holds less (`sanzu:prometheus_history_seconds` vs `sanzu:prometheus_history_needed_seconds`). In general the age needs history, back to the next ladder step above the age, not just to the age: a record 16 minutes old needs 30 minutes of history, one 25 h old needs 30 h. After a new Prometheus, a lost Prometheus volume, or with Prometheus keeping less than that, there is no upper bound for old records. The estimate then equals the lower bound, and the `:max` upper value and the retention alerts use the lower bound for that partition: they can then **understate** the age. The Docker stack keeps 7 days but also caps storage at 1 GB (`--storage.tsdb.retention.size`), which can shorten that.
 - Ages above 168 h read as 168 h. A retention longer than that is not covered.
 - Values are as of the last scrape (15 s). "Caught up" shows 0 even though a record may have arrived since.
-- Even when Connect keeps up, the age is not 0: rows are written in batches (up to 1 s) and offsets committed every 5 s, so a few seconds to tens of seconds is normal.
+- Even when Connect keeps up, the age is not 0: rows are written in batches (exactly-once: blocks of up to 5 s; at-least-once: up to 1 s) and offsets committed every 5 s, so a few seconds to tens of seconds is normal.
 - **Caught up** therefore means: oldest unread record at most 60 s old (`sanzu:kafka_lag_seconds:max <= 60`). The catch-up estimate is 0 then, even though some records are in flight and even if the backlog is slowly growing; [SanzuKafkaConsumerFallingBehind](#sanzukafkaconsumerfallingbehind) is what reports growth. Above 60 s it is backlog / (consume rate - produce rate), from 5-minute rates, so it lags a sudden change: after Connect restarts it reads `+Inf` and then much too long for the first 5 minutes or more ([lag drill](benchmarks/lag-drill.md#catch-up-estimate)). In the first 2 minutes of a new Prometheus there is too little history to measure the age, so an old backlog can show as caught up.
 - A partition with no committed offset has no lag and no age at all ([SanzuKafkaPartitionUnconsumed](#sanzukafkapartitionunconsumed)).
 - `sanzu:kafka_topic_retention_seconds` is a constant in `prometheus/rules/sanzu-ops-retention.yaml`, not read from Kafka. If you change `retention.ms` on the running topic, change it too.
@@ -163,7 +163,7 @@ sanzu:prometheus_history_needed_seconds / 3600
 
 **Panels.** *Stalled partitions*, *Lag per partition (records)*, *Consume rate per partition*.
 
-**Act.** Fix the failing output if there is one. Otherwise restart Connect (`dc restart connect`; Kubernetes: delete the owning pod). Uncommitted records are read again, so expect duplicates, not loss.
+**Act.** Fix the failing output if there is one. Otherwise restart Connect (`dc restart connect`; Kubernetes: delete the owning pod). In exactly-once mode, first see whether [SanzuSinkPartitionBlocked](#sanzusinkpartitionblocked) fires: a restart does not clear such a hold. Uncommitted records are read again: at-least-once mode can store duplicates, exactly-once mode recognises stored rows; nothing is lost.
 
 ## SanzuKafkaPartitionUnconsumed
 
@@ -193,7 +193,7 @@ sanzu:prometheus_history_needed_seconds / 3600
 
 **Meaning.** The number of group members changed more than 6 times in 30 minutes. A heuristic: three restarts are 6 changes. Rebalances that leave the member count unchanged between two scrapes are not counted.
 
-**Impact on accuracy.** Delayed. Re-reading uncommitted batches can create duplicate rows.
+**Impact on accuracy.** Delayed. In at-least-once mode, re-reading uncommitted batches can create duplicate rows; exactly-once mode recognises stored rows.
 
 **Check.** Restarting or OOM-killed Connect pods (`dc ps -a`, `kubectl get pods`), autoscaler going up and down, "rebalance" / "heartbeat" messages in the Connect log.
 
@@ -278,7 +278,7 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 
 **Panels.** *Max active parts in one partition*, *Merges*.
 
-**Act.** Larger batches (`CONNECT_BATCH_COUNT`), fewer parallel inserts (`CONNECT_MAX_IN_FLIGHT`), more CPU or disk for ClickHouse.
+**Act.** Larger batches, fewer parallel inserts, more CPU or disk for ClickHouse. Exactly-once: `CONNECT_INPUT_BATCH_COUNT` and `CONNECT_INPUT_BATCH_PERIOD` (Helm `connect.blocks.count`, `connect.blocks.period`; a longer period also means fewer inserts). At-least-once: `CONNECT_BATCH_COUNT` and `CONNECT_MAX_IN_FLIGHT`.
 
 ## SanzuClickHouseInsertsDelayed
 
@@ -421,7 +421,7 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 
 **Meaning.** For 15 minutes more than 2% of the flows goflow2 decoded did not show up as new records in `flows-raw` (only evaluated above 1 flow/s). The two counters are scraped separately, so small differences in either direction are normal.
 
-**Impact on accuracy.** **The missing flows are lost**: goflow2 has no durable buffer for records it failed to produce, and it exposes no metric for producer errors.
+**Impact on accuracy.** **The missing flows are lost**: goflow2 has no durable buffer for records it failed to produce. The flows its producer gave up on are counted in `goflow2_kafka_dropped_flows_total` (alert `SanzuCollectorKafkaDrops`).
 
 **Check.** `dc logs goflow2` for Kafka producer errors; broker health and disks; message size limits. `sanzu:collector_loss:ratio_rate5m` covers loss before decoding, which is separate. Other producers writing to `flows-raw` (DLQ replay, load test) raise the append count and can hide a shortfall.
 
@@ -453,7 +453,7 @@ When every replica of a claim's shard is silent and Keeper has not vouched for t
 
 **Check.** The reason named in the alert text first (on the metric it is the `reason` label). Connect's log names the cause (`dc logs connect`; the line carries the partition and the ClickHouse error). For `visibility`: `system.replicas` and `system.replication_queue` on each replica (is a replica down, readonly or far behind?), and `sanzu_sink_replicas_skipped_total{replica}` (a replica the sink could not ask). If the log says `claim holds: the server logs cannot say ...`: `system.part_log` and `system.query_log` enabled, flushing, and readable by `sanzu_ingest` (column `error` of `part_log` included). For `transient`: the ClickHouse alerts (`SanzuClickHouseInsertsRejected`, `SanzuClickHouseTooManyParts`, `SanzuClickHouseReplicaReadonly`).
 
-**Panels.** *Pipeline health*, row *Exactly-once delivery*: *Blocked partitions*; *Consumer lag per partition*.
+**Panels.** *Pipeline health*, row *Exactly-once delivery*: *Blocked partitions*; row *Kafka*: *Lag per partition*.
 
 **Act.** Fix what the reason names; the sink resumes by itself and needs no restart. Do not restart Connect to clear a hold: a restart re-reads the block and waits again, and it restarts the 60-minute clock of the ERROR below. A dropped replica needs no restart either. For `reason="visibility"`, follow the steps below.
 
@@ -531,7 +531,7 @@ It also counts the first counts of a fresh process (the counter exists at 0 from
 
 **Expected after a long Keeper outage** (measured live: 11 and 10 counts after two outages of 12 minutes, reason `gave_up`, and every rollup was exact): the INSERTs ended with their time limit, so the sink cannot vouch for them. Run `clickhouse/verify_rollups.sh` for the hours that the WARN names; if it ends with 0, there is nothing to do.
 
-**Panels.** *Exactly-once delivery* row; *Rollup reconciliation*.
+**Panels.** *Pipeline health*, row *Exactly-once delivery*.
 
 **Act.** Rebuild the rollups of those hours from raw ([rollups.md](rollups.md#rebuild-a-rollup-from-raw); Connect is stopped for it: [the rule](rollups.md#connect-during-a-rebuild-exactly-once-mode)); raw is right.
 
@@ -992,9 +992,9 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
 
 **Impact on accuracy.** None directly: the guarantee is not being watched on that replica. It covers both views, `provenance_check_mv` and `provenance_cross_shard_mv`. The second one fails on purpose while a shard does not answer or all its replicas are more than 5 minutes behind: bring the shard back first.
 
-**Check.** On that replica, `SELECT status, exception, last_success_time FROM system.view_refreshes WHERE view = 'provenance_check_mv'`.
+**Check.** On that replica, `SELECT view, status, exception, last_success_time FROM system.view_refreshes WHERE view IN ('provenance_check_mv', 'provenance_cross_shard_mv')`.
 
-**Act.** Fix the exception (a failed refresh, a replica busy or stopped, the view dropped after a restore). `SYSTEM REFRESH VIEW sanzu.provenance_check_mv` runs a check now. After a new install the first check appears within 15 minutes.
+**Act.** Fix the exception (a failed refresh, a replica busy or stopped, the view dropped after a restore). `SYSTEM REFRESH VIEW sanzu.provenance_check_mv` (or `sanzu.provenance_cross_shard_mv`) runs a check now. After a new install the first check appears within 15 minutes.
 
 ## SanzuExporterClusterAddress
 
@@ -1035,7 +1035,7 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
 - **A rolling restart across the change is not supported.**
 - **Step 6 matters:** an INSERT that was cut off at the stop can have its raw rows without all its rollup rows. Connect repairs that within 10 minutes under the same layout only. After a layout change it does not repair it: if it looks at the INSERT soon enough (about 2 minutes in the test) it counts it (`sanzu_sink_rollups_unverified_total`), and 30 minutes later it neither repairs nor counts it (shown in the simulator, not on real servers). **So step 6 is required, not only advisable.**
 
-**Helm.** Set `NS`, `REL` (release), `CHI` (the ClickHouseInstallation name, by default the release name) and `CLUSTER` (`clickhouse.cluster`, default `sanzu`). `values.yaml` is your values file. The commands use the names the chart creates; the whole procedure is from the code, not run on a cluster yet (the kind run is the first test). **Two cases, the same steps otherwise. CASE 1, `connect.autoscaling.enabled: false` (the default): Connect is stopped and started through `connect.replicas` in `values.yaml`; do not scale by hand, because the next upgrade would start Connect again. CASE 2, `connect.autoscaling.enabled: true`: leave autoscaling and `connect.replicas` in `values.yaml` as they are; the chart then writes no replica number, so a Connect scaled to 0 by hand stays at 0 through every `helm upgrade`, and the autoscaler does nothing at 0. Do not switch autoscaling on or off during the procedure.**
+**Helm.** Set `NS`, `REL` (release), `CHI` (the ClickHouseInstallation name, by default the release name) and `CLUSTER` (`clickhouse.cluster`, default `sanzu`). `values.yaml` is your values file. The commands use the names the chart creates; the whole procedure is from the code, not run on a cluster yet. **Two cases, the same steps otherwise. CASE 1, `connect.autoscaling.enabled: false` (the default): Connect is stopped and started through `connect.replicas` in `values.yaml`; do not scale by hand, because the next upgrade would start Connect again. CASE 2, `connect.autoscaling.enabled: true`: leave autoscaling and `connect.replicas` in `values.yaml` as they are; the chart then writes no replica number, so a Connect scaled to 0 by hand stays at 0 through every `helm upgrade`, and the autoscaler does nothing at 0. Do not switch autoscaling on or off during the procedure.**
 
 1. **Finish any DLQ replay** (delete its Job: `kubectl -n $NS delete job/$REL-dlq-replay configmap/$REL-dlq-replay`), then **stop Connect** (case 1: through the values; case 2: by hand, below) (run these upgrades with the chart version that is running now: with a newer checkout the first `helm upgrade` would be the version upgrade as well, with its migrations while Connect still writes) and check that no INSERT by `sanzu_ingest` runs. Note the time.
 
@@ -1098,12 +1098,13 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
 
 ## Changing a materialized view on `flows_local` (migrations and upgrades)
 
-**Exactly-once delivery mode.** Never `ALTER` an insert materialized view (`MODIFY QUERY`, `MODIFY COMMENT`, `SQL SECURITY`, ...) while Connect runs. On ClickHouse 26.8, an MV's deduplication id includes the view's identity, which is its name after CREATE, ATTACH or a restart but its UUID after any ALTER on the MV in that server process (from the ClickHouse 26.8.55.16 source, `InsertDeduplication.cpp`, found in wave-b's work). A block re-sent across the ALTER then counts twice in the rollups. Procedure: stop Connect (scale to 0), ALTER, then RENAME the view away and back (back to the name form), then start Connect. Sanzu's migrations do this, and `make test` rejects a migration that ALTERs an insert MV without the rename pair (`tests/migrations_mv_alter.sh`).
+**Exactly-once delivery mode.** Never `ALTER` an insert materialized view (`MODIFY QUERY`, `MODIFY COMMENT`, `SQL SECURITY`, ...) while Connect runs. On ClickHouse 26.8, an MV's deduplication id includes the view's identity, which is its name after CREATE, ATTACH or a restart but its UUID after any ALTER on the MV in that server process (from the ClickHouse 26.8.55.16 source, `InsertDeduplication.cpp`). A block re-sent across the ALTER then counts twice in the rollups. Procedure: stop Connect (scale to 0), ALTER, then RENAME the view away and back (back to the name form), then start Connect. Sanzu's migrations do this, and `make test` rejects a migration that ALTERs an insert MV without the rename pair (`tests/migrations_mv_alter.sh`).
 
 ## ClickHouse disks
 
 Raw flows use two disks: `default` (the data directory: raw from the last 3 days, and all other tables)
-and `cold` (`/var/lib/clickhouse-cold`, raw older than 3 days). No alert watches either; check
+and `cold` (`/var/lib/clickhouse-cold`, raw older than 3 days). `SanzuClickHouseDiskFillingUp` watches the
+filesystem of the data directory; no alert watches `cold` when it is a volume of its own. Check
 
 ```sql
 SELECT name, free_space, total_space FROM system.disks;

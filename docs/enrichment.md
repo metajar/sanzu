@@ -49,7 +49,7 @@ The Prometheus alert `SanzuExporterUnknownSamplingRate` fires when more than 1% 
 
 A dual-stack exporter must keep sending from the address (and family) it is registered under: its exporter address is the source address it uses, and a v4 inventory row does not match its v6 address (the flows then count as unknown). Register both addresses if it can use either.
 
-Not tested here: the query's `isIPAddressInRange` on a live ClickHouse (no Docker/ClickHouse window for this unit; run in the cluster window).
+The query and `SanzuExporterClusterAddress` were checked on the k3s lab with a flow recorded under a pod address ([k8s-collector-placement.md](benchmarks/k8s-collector-placement.md), "Part D proof").
 
 ## Metrics (N4)
 
@@ -166,7 +166,7 @@ Processors are independent (N1). Each owns its resource file, its data, its unit
 3. If the processor has data, put the source in `connect/data/` and its builder in `connect/data/tools/build_<name>.py`. The builder takes `--out` and `--epoch`, uses the stdlib only, and writes `gen/<name>.*` plus `gen/<name>.epoch`.
 4. Add `- resource: enrich_<name>` to the `try:` list of `flow_bloblang` in `connect/processors/flow.yaml`, and run Connect with `CONNECT_PIPELINE=bloblang`: the native form does not run Bloblang processors added there. To keep the native form, write the processor as an [enricher](enrichers.md) instead; both forms run enrichers ([Pipeline forms](#pipeline-forms)).
 5. Add `connect/tests/harness/<name>.yaml` and `connect/tests/enrich_<name>_test.yaml`, with full 43-column rows in and every column asserted. Then run `make test`.
-6. **New columns (N5):** add an additive migration `clickhouse/migrations/02NN_<name>.sql` in the reserved range 0200-0299. Use `ALTER TABLE ... ADD COLUMN IF NOT EXISTS ... ON CLUSTER '{cluster}'` on `flows_local` and `flows`. Set normalize's default for the column in `pipeline.yaml`, document it in `docs/schema.md`, and update the 43-column checks. v1 needed no new columns: every enrichment column has existed since `0001_flows.sql`.
+6. **New columns (N5):** add an additive migration `clickhouse/migrations/02NN_<name>.sql` in the reserved range 0200-0299. Use `ALTER TABLE ... ADD COLUMN IF NOT EXISTS ... ON CLUSTER '{cluster}'` on `flows_local` and `flows`. Set normalize's default for the column in `connect/processors/flow.yaml`, document it in `docs/schema.md`, and update the 43-column checks. v1 needed no new columns: every enrichment column has existed since `0001_flows.sql`.
 
 **Replace:** keep the label and columns, swap the file body or the data, and update the unit test.
 
@@ -188,7 +188,7 @@ Measured on 2026-12-05 with `tests/enrichment_bench.sh` (`make bench-enrichment`
 
 An earlier version of this page called the `try` guard's cost run-to-run noise. That was wrong: the A/B above shows a steady 25%.
 
-The bench threshold is soft: 50 k flows/s needs about 4 cores for the four processors, which cost about 75 µs CPU per flow. The hard 50 k flows/s gate (milestone 4, every processor on) belongs to the benchmark task, which scales Connect by pipeline threads and replicas (E7).
+The bench threshold is soft: 50 k flows/s needs about 4 cores for the four processors, which cost about 75 µs CPU per flow. The hard 50 k flows/s gate (milestone 4, every processor on) was measured in the load tests ([load-test-b.md](benchmarks/load-test-b.md)), which scale Connect by pipeline threads and replicas (E7).
 
 The rows are pre-normalized: 70% IPv4 and 30% IPv6, 85% known exporters, a mix of known, unknown and 0 ifindexes, and own-prefix, private-unmatched and public addresses. The bench subtracts a baseline run that feeds the same rows without the processors.
 
@@ -213,7 +213,7 @@ The per-processor lines come from `ENRICH_BENCH_EACH=1`. Most of the cost is in 
   - not found -> 0.
   The mmdb search tree gives the longest match for free, and no custom plugin is needed, so the setup also runs on Bento (N6).
 - **Combined GeoIP DB.** Country and AS live in one ASN-layout file, with the country in the organization field. That makes one `geoip_asn` call per address instead of a separate `geoip_country` call, which alone cost 17-25 µs. `geoip_compile.py` merges any country DB and ASN DB into this layout.
-- **Runtimes.** Everything lints and passes its unit tests in both Redpanda Connect 4.121.0 and Bento 1.23.0 (`tests/smoke_connect.sh`, `tests/enrichment_check.sh`).
+- **Runtimes.** Everything lints and passes its unit tests in both Redpanda Connect 4.124.0 and Bento 1.23.0 (`tests/smoke_connect.sh`, `tests/enrichment_check.sh`).
 
 ## Tests
 

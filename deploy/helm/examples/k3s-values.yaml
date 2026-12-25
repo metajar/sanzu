@@ -94,7 +94,7 @@ monitoring:
 #   service:
 #     type: LoadBalancer
 #     loadBalancerClass: metallb.io/metallb
-#     annotations: {metallb.io/loadBalancerIPs: 192.168.1.240}
+#     annotations: {metallb.io/loadBalancerIPs: 192.0.2.240}
 #
 # Flag NAT'd exporters (k3s pod and service ranges) with SanzuExporterClusterAddress:
 # monitoring:

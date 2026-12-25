@@ -178,7 +178,7 @@
   <tbody>
     <tr><td><code>default</code> (Docker)</td><td>Migrations</td><td>Everything, including managing users</td><td></td><td>none</td></tr>
     <tr><td><code>sanzu_admin</code> (Kubernetes)</td><td>Migrations, backups</td><td>Everything (<code>GRANT ALL</code>)</td><td></td><td>not in Docker</td></tr>
-    <tr><td><code>sanzu_ingest</code></td><td>Connect; the DLQ replay Job on Kubernetes</td><td>INSERT and SELECT on <code>sanzu.*</code></td><td>Touch other databases</td><td>none</td></tr>
+    <tr><td><code>sanzu_ingest</code></td><td>Connect; the DLQ replay Job on Kubernetes</td><td>INSERT and SELECT on <code>sanzu.*</code>; read the few <code>system</code> tables the sink needs</td><td>Write to <code>sanzu.sink_generation</code> or to other databases</td><td>none</td></tr>
     <tr><td><code>grafana</code></td><td>Dashboards</td><td>SELECT on <code>sanzu.*</code>; change query settings within limits</td><td>Write; raise its time or memory cap</td><td><code>grafana</code></td></tr>
     <tr><td><code>grafana_forensics</code></td><td>Raw flow search, ad-hoc queries</td><td>SELECT on <code>sanzu.*</code>; change query settings within limits</td><td>Write; raise its time, memory, thread or concurrency caps</td><td><code>grafana_forensics</code></td></tr>
     <tr><td><code>sanzu_metrics</code></td><td>Prometheus</td><td>SELECT on <code>system.parts</code>, list <code>sanzu</code> tables, read a few columns of <code>flows_1m</code> and <code>flows_1h</code>, and the reconciliation and provenance check results</td><td>Read raw flows, query logs or other rollup columns</td><td><code>sanzu_metrics</code></td></tr>
@@ -246,7 +246,7 @@
   </tbody>
 </table>
 </div>
-<p>The owner still has to decide, with legal or the data protection officer, whether the pilot needs this and which option is enough.</p>
+<p>Whether you need this, and which option is enough, is for you to decide, with legal or your data protection officer.</p>
 
 <h2 id="other-known-gaps">Other known gaps</h2>
 <ul>
