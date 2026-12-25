@@ -184,7 +184,7 @@
     <tr><td class="num">50,000 (E8 gate)</td><td class="num">30</td><td>8 x 4</td><td>2 x 4</td><td>24</td><td><span class="badge badge-extrapolated">extrapolated</span></td></tr>
     <tr><td class="num">100,000</td><td class="num">60</td><td>15 x 4</td><td>2 shards x 2 x 4</td><td>24</td><td><span class="badge badge-extrapolated">extrapolated</span></td></tr>
     <tr><td class="num">200,000</td><td class="num">120</td><td>24 x 5 (partition cap)</td><td>2 shards x 2 x 8, or 4 shards</td><td>24 is the cap: go to 48 first</td><td><span class="badge badge-extrapolated">extrapolated</span></td></tr>
-    <tr><td class="num">500,000 (rollout target)</td><td class="num">295</td><td>74 x 4</td><td>about 70 (e.g. 5 shards x 2 x 8)</td><td>96 or more</td><td><span class="badge badge-extrapolated">extrapolated</span></td></tr>
+    <tr><td class="num">500,000</td><td class="num">295</td><td>74 x 4</td><td>about 70 (e.g. 5 shards x 2 x 8)</td><td>96 or more</td><td><span class="badge badge-extrapolated">extrapolated</span></td></tr>
   </tbody>
 </table>
 </div>
@@ -271,7 +271,7 @@
 <p>The requirements document set a gate: 50,000 flows/s with all enrichment on. If Connect missed it, a custom Go consumer would replace it.</p>
 <ul>
   <li><strong>Result:</strong> not met on the 16-vCPU test host with the 0.1.x pipeline. After tuning, Connect sustained about 32,000 flows/s with input batching on. The host's CPU was the limit; the rate per core stayed flat with 1, 2 and 3 replicas.</li>
-  <li><strong>Decision (owner, 2026-12-05):</strong> keep Connect and add replicas and cores. The Go consumer will not be built.</li>
+  <li><strong>Decision (2026-12-05):</strong> keep Connect and add replicas and cores. The Go consumer will not be built.</li>
 </ul>
 
 </article>

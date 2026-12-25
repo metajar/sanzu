@@ -94,7 +94,7 @@ AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = '
 
 Panel titles show the filter: `(count: ${boundary})` on the narrow stats, `· ${boundary:text}` on the rest.
 
-**Why `in` is the default, and the onboarding rule.** Sample **ingress only, on every interface** of every exporter. Then each packet produces one record at each router it enters, and exactly one of those records has an external input interface: the one where it entered the network. Counting `in_if_boundary = 'external'` counts every packet entering the network once. `edge` ("in OR out external", the focus group's suggestion) counts transit between external ports on two different routers twice: once at the entry router (in external) and once at the exit router (in internal, out external). It counts once only what enters and leaves on one router. Traffic that starts inside the network (from an interface marked `internal`) and leaves is not counted under `in`. Use `out` for it, or mark customer-facing ports `external` if customers should count as outside the network.
+**Why `in` is the default, and the onboarding rule.** Sample **ingress only, on every interface** of every exporter. Then each packet produces one record at each router it enters, and exactly one of those records has an external input interface: the one where it entered the network. Counting `in_if_boundary = 'external'` counts every packet entering the network once. `edge` ("in OR out external") counts transit between external ports on two different routers twice: once at the entry router (in external) and once at the exit router (in internal, out external). It counts once only what enters and leaves on one router. Traffic that starts inside the network (from an interface marked `internal`) and leaves is not counted under `in`. Use `out` for it, or mark customer-facing ports `external` if customers should count as outside the network.
 
 What each panel counts under each option ("record" = one flow record, scaled by sampling rate; a transit flow A to B across two routers leaves one record at A, in external / out internal, and one at B, in internal / out external):
 
@@ -137,7 +137,7 @@ Records whose interfaces are not in the inventory (`connect/data/interfaces.csv`
 - The one exception to scaling is that share. It is exactly `sumIf(bytes, sampling_rate = 0) / greatest(sum(bytes), 1)`, reported bytes on both sides: rate-0 bytes cannot be scaled, so scaling only the other side would shrink the share by about the sampling rate (a 1:1000 exporter that lost its rate on half its records would read 0.1%). The static check allows bare `bytes` only in this expression and requires it in the overview stat and the Exporters table.
 - Always `sum()` the measures, because SummingMergeTree parts may still be unmerged. Count flows with `${flow_count_expr:raw}`.
 - Dashboards 1-3 may use only columns that exist in the rollups: `time_received`, the dimension columns, `bytes`, `packets` and `flow_count`. `src_addr`, `dst_addr`, `src_port`, `dst_port`, `time_flow_start`, `time_flow_end` and `enrich_missing` exist only in `flows`.
-- Show empty strings and AS 0 as `(unknown)`. Enrichment fills these in later.
+- Show empty strings and AS 0 as `(unknown)`.
 
 ## Testing a panel by hand
 

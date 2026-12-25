@@ -263,7 +263,7 @@ SANZU_ENRICH_NETBOX_DEVICE_URL=https://netbox.example.com
 SANZU_ENRICH_NETBOX_DEVICE_TOKEN=...
 EOF
 make up</code></pre>
-<p>Do not commit <code>.env</code>. Cache settings are edited in <code>connect/enrichers/&lt;name&gt;.yaml</code>. The Docker Connect container has a 512 MiB memory limit (<code>deploy/docker/connect.yaml</code>); a NetBox with more than about 100,000 interfaces needs more (<a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md#memory">sizing</a>).</p>
+<p>Do not commit <code>.env</code>. Cache settings are edited in <code>connect/enrichers/&lt;name&gt;.yaml</code>. The Docker Connect container has a 1 GB memory limit (<code>CONNECT_MEMORY_LIMIT</code>, <code>deploy/docker/connect.yaml</code>); a NetBox with more than about 100,000 interfaces needs more (<a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md#memory">sizing</a>).</p>
 <h3 id="kubernetes">Kubernetes</h3>
 <pre><code>enrichers:
   netbox_device:

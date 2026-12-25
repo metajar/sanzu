@@ -128,7 +128,7 @@ Which records are safe to send at all:
 
 - **Insert records were not stored**: the pipeline dead-letters a row only after an INSERT of
   that row alone failed. One exception: with input batching
-  (`CONNECT_INPUT_BATCH_COUNT` / `connect.pipeline.inputBatchCount` > 1) a rejected row takes
+  (`CONNECT_INPUT_BATCH_COUNT` / in 0.1.x `connect.pipeline.inputBatchCount`, > 1) a rejected row takes
   its whole input batch to the DLQ, and the good rows of that batch *were* stored. Nothing in a
   record says which is which, so all of them are `skipped_batched`. `--include-batched` inserts
   them anyway; use it only after checking the rows are missing, or accept duplicates.
@@ -147,10 +147,10 @@ dead-lettering (a `redlq` copy keeps it), with `async_insert=0`, `insert_dedupli
 `deduplicate_blocks_in_dependent_materialized_views=1` (rollups) set on the request. (At-least-once mode; exactly-once mode looks the row up first.) It also
 makes a re-run with a fresh or reset group a no-op, **but only**:
 
-- **within the dedup window**: ClickHouse 26.8 defaults keep a token for **1 hour**
-  (`replicated_deduplication_window_seconds`) and for at most the last 10,000 inserted blocks
-  of the table (`replicated_deduplication_window`), live inserts included, so on a busy cluster
-  much less than an hour;
+- **within the dedup window**: migration 0216 keeps a token for **1 hour**
+  (`replicated_deduplication_window_seconds`) and for at most the last 250,000 inserted blocks
+  of the table (`replicated_deduplication_window`), live inserts included, so on a very busy
+  cluster less than an hour;
 - **on a single-shard cluster**. Before migration 0203 `sanzu.flows` places rows with `rand()` and a shard knows only
   its own tokens (0203, since 0.2.0, shards by `kafka_partition + kafka_offset`, but this mode does not use that). With more than one shard, assume a repeat duplicates. (The tool also pins a
   token to one shard, `insert_shard_id` from `REPLAY_SHARDS`, which Helm sets from

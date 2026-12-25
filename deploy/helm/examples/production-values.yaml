@@ -7,7 +7,7 @@
 # on one 16-vCPU host: docs/benchmarks/exactly-once.md, "50,000 flows/s target"; exactly-once was
 # most likely ClickHouse-bound there, not Connect-bound, see the correction in that section), so
 # its numbers are extrapolations. ClickHouse, not Connect, dominates the sizing: its per-part cost
-# is under study (task ch-efficiency, docs/benchmarks/k8s-lab-ceiling.md). Keeping them as commented overrides beside the measured
+# is under study (docs/benchmarks/k8s-lab-ceiling.md). Keeping them as commented overrides beside the measured
 # ones makes the difference visible and keeps them from being rendered, linted or installed as if
 # they were a tested profile.
 #
@@ -27,7 +27,8 @@
 # The Sanzu builds of Connect (`make connect-image`) and goflow2 (`make goflow2-image`, goflow2/build/:
 # the idempotent acks=all producer; the stock netsampler/goflow2 image is refused): build, tag with a
 # version, push to YOUR registry and PIN the tags (never :latest). The placeholders are on purpose:
-# left as is, the pods fail image pull instead of running some other image. The other images are
+# left as is, the pods fail image pull instead of running some other image. Or delete the whole
+# images: block: the chart's defaults are the same builds, public on ghcr.io. The other images are
 # pinned by the chart (docs/versions.md); mirror them to your registry and override images.* if the
 # cluster cannot pull from the public ones.
 images:
@@ -134,7 +135,7 @@ kafka:
 # CPU steal). The cost is mostly per part (replication fetches, Keeper, merges), so per row it falls as
 # INSERTs grow and is highest at low rates. At 10,000 flows/s the lab figure would need ~11-21 cores
 # across the four replicas, not 4.5: re-check this request on your hardware before go-live
-# (task ch-efficiency studies the per-part cost). Dashboards and searches come on top of ingest: the ingest figure does
+# (the per-part cost is under study). Dashboards and searches come on top of ingest: the ingest figure does
 # not include them (judgement: the query lanes cap them, README "Query lanes").
 # Memory 8Gi (chart default, kept): ingest ran in 2 GB limits at 32,000 rows/s (LB-B, resources
 # table); the rest is for queries, merges of multi-TB tables and the query cache (512 MiB). The
@@ -264,7 +265,7 @@ grafana:
 # Not measured: the shipped configuration stored ~18,000 rows/s on one host (exactly-once most
 # likely ClickHouse-bound, EO correction), the k3s lab stored 8,600-14,600 rows/s under CPU steal
 # (K8S), and 50,000 was not reached. CLICKHOUSE DOMINATES THIS SIZING and its per-part cost is under
-# study (task ch-efficiency): the ClickHouse figure below is a wide range, not a plan. Treat it all
+# study: the ClickHouse figure below is a wide range, not a plan. Treat it all
 # as a starting point for a staged ramp (10k -> 20k -> 35k -> 50k) with lag, Connect CPU and
 # ClickHouse CPU watched at each step, not as a promise.
 # Replace the connect:, clickhouse: and kafka: values above with:

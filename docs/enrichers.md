@@ -77,7 +77,8 @@ before the migration, and rows around it, may carry the empty value for the new 
 **Stop Connect while a rollup migration runs** (the release carrying `0303_enrich_rollups.sql`, and any later
 `03NN_enrich_rollups.sql`). Kafka keeps the flows meanwhile; Connect resumes from its committed offsets.
 
-- Docker: `docker compose --env-file .env -f deploy/docker/compose.yaml stop connect`, then `make up`.
+- Docker: `docker compose --env-file .env -f deploy/docker/compose.yaml stop connect` (without a `./.env`,
+  leave out `--env-file .env`), then `make up`.
   `make up` runs `clickhouse-migrate` and starts Connect only once it has completed (Connect depends on
   it), so Connect is down for the whole migration. Running `make up` with Connect still up would migrate
   under a running Connect. Without rebuilding anything: `stop connect`, `run --rm clickhouse-migrate`,
@@ -259,7 +260,7 @@ make up
 ```
 
 Do not commit `.env`. Cache settings are edited in `connect/enrichers/<name>.yaml`. The Docker
-Connect container has a 512 MiB memory limit (`deploy/docker/connect.yaml`); a NetBox with more than
+Connect container has a 1 GB memory limit (`CONNECT_MEMORY_LIMIT`, `deploy/docker/connect.yaml`); a NetBox with more than
 about 100,000 interfaces needs more ([sizing](../deploy/helm/README.md#memory)).
 
 ### Kubernetes
@@ -372,7 +373,7 @@ package:
 
 - the imports of Connect, Bento and the CLI;
 - `connect/enrichers/exporter_team.yaml`;
-- the migration `clickhouse/migrations/NNNN_enrich_exporter_team.sql` (`NNNN`: the next free number, assigned by the generator);
+- the migration `clickhouse/migrations/03NN_enrich_exporter_team.sql` (`03NN`: the next free number from 0300, assigned by the generator);
 - the docs, the manifest and `deploy/enrichers.env`;
 - the variables Docker Compose passes to Connect;
 - a disabled `enrichers.exporter_team` block in `deploy/helm/sanzu/values.yaml`.

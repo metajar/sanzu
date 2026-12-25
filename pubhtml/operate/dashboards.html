@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dashboards tour · Sanzu</title>
-<meta name="description" content="The five Sanzu dashboards: what each panel answers, how the Count setting avoids double counting, how a table is picked and what the filters do.">
+<meta name="description" content="The six Sanzu dashboards: what each panel answers, how the Count setting avoids double counting, how a table is picked and what the filters do.">
 <meta name="sanzu:source" content="grafana/dashboards/README.md docs/rollups.md grafana/dashboards/traffic-overview.json grafana/dashboards/top-talkers.json grafana/dashboards/exporters-interfaces.json grafana/dashboards/raw-flows.json grafana/dashboards/pipeline-health.json grafana/dashboards/operations.json prometheus/rules/sanzu-ops-recording.yaml docs/operations-runbook.md prometheus/rules/sanzu-recording.yaml deploy/helm/sanzu/templates/grafana/dashboards-configmaps.yaml">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/operate/dashboards.html">
@@ -165,8 +165,8 @@
 </div>
 
 <h2 id="data-sources-and-access">Data sources and access</h2>
-<p>Two data sources are provisioned: <code>clickhouse</code> (the flow database) and <code>prometheus</code> (health metrics). Grafana reads ClickHouse as the user <code>grafana</code>, which can only <code>SELECT</code> from the <code>sanzu</code> database, with caps on time and memory per query that cannot be raised. See <a href="security.html">Security model</a>.</p>
-<p>A third data source, <code>clickhouse-forensics</code> (user <code>grafana_forensics</code>), serves Raw flow search with longer, lower-priority queries and its own limits; pick it in Explore for anything heavy. A lane is a choice of data source, not an access boundary. The other ClickHouse panels are cached for 60 seconds, so an answer can be up to 60 seconds old (Pipeline health, which refreshes every 30 seconds, does not use the cache). The cache's age limit was checked on a Docker stack (<code>make test-query-cache</code>), and on the Helm chart, <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt">installed on kind</a> (single node), both data sources answered; the cache and the limits were not exercised there.</p>
+<p>Three data sources are provisioned: <code>clickhouse</code> (the flow database), <code>prometheus</code> (health metrics) and <code>clickhouse-forensics</code>. Grafana reads ClickHouse as the user <code>grafana</code>, which can only <code>SELECT</code> from the <code>sanzu</code> database, with caps on time and memory per query that cannot be raised. See <a href="security.html">Security model</a>.</p>
+<p>The third, <code>clickhouse-forensics</code> (user <code>grafana_forensics</code>), serves Raw flow search with longer, lower-priority queries and its own limits; pick it in Explore for anything heavy. A lane is a choice of data source, not an access boundary. The other ClickHouse panels are cached for 60 seconds, so an answer can be up to 60 seconds old (Pipeline health, which refreshes every 30 seconds, does not use the cache). The cache's age limit was checked on a Docker stack (<code>make test-query-cache</code>), and on the Helm chart, <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt">installed on kind</a> (single node), both data sources answered; the cache and the limits were not exercised there.</p>
 
 <h2 id="settings-shared-by-the-traffic-dashboards">Settings shared by the traffic dashboards</h2>
 <h3 id="which-table-is-read">Which table is read</h3>

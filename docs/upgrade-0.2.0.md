@@ -17,6 +17,9 @@ resource names), the Docker steps as a whole, Helm 3, a ClickHouse storage drive
 separately; an existing release needs its goflow2 Service deleted first,
 [Collector placement](../deploy/helm/README.md#collector-placement)).
 
+Going to 0.2.1? Finish this guide first, then do the
+[upgrade from 0.2.0 to 0.2.1](../deploy/helm/README.md#upgrading-an-existing-release).
+
 ## Before you start
 
 - [ ] **First, also when you come from 0.1.1: finish (or stop and complete) any [DLQ replay](dlq-replay.md)** and delete its Job or
@@ -71,7 +74,7 @@ it, run step 1 again.
 
 ```sh
 git fetch --tags origin
-git checkout v0.2.0          # before the tag exists: the release candidate commit you were given
+git checkout v0.2.0
 
 NS=sanzu
 REL=sanzu
@@ -290,7 +293,7 @@ Required: migration `0303` must not run under a writing Connect.
 ```sh
 dc stop connect
 git fetch --tags origin
-git checkout v0.2.0          # before the tag exists: the release candidate commit you were given
+git checkout v0.2.0
 ```
 
 ### 3. Start the new stack
