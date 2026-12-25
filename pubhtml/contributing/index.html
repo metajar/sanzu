@@ -231,7 +231,7 @@ make check</code></pre>
 
 <h3 id="full-suite">The full suite</h3>
 <pre><code>ci/run.sh suite</code></pre>
-<p>Brings the whole stack up on your machine, runs <code>make smoke</code> and every <code>test*</code> target, then removes the stack and its volumes (it also runs <code>make down</code> first). It includes the long targets (<code>test-eo-faults</code>, about 1.5 hours; <code>test-sink-property</code>, about 30&ndash;60 minutes). In addition to the checks above it runs, among others (<a href="../reference/make-targets.html">all targets</a>):</p>
+<p>Brings the whole stack up on your machine, runs <code>make smoke</code> and every <code>test*</code> target, then removes the stack and its volumes (it also runs <code>make down</code> first). It includes the long targets (<code>test-eo-faults</code>, about 1.5 to 2.5 hours; <code>test-sink-property</code>, about 30&ndash;60 minutes). In addition to the checks above it runs, among others (<a href="../reference/make-targets.html">all targets</a>):</p>
 <div class="table-wrap">
 <table>
   <thead><tr><th>Test</th><th>Covers</th></tr></thead>
